@@ -1,0 +1,34 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  0.8,
+  2.23,
+  47.2,
+  45.77
+ ],
+ "guides": {
+  "x": [],
+  "y": []
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "EB Garamond",
+  "weight": 600,
+  "cap": 650,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/ebgaramond/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "EB Garamond": "/Users/oeuvars/.cache/make-logo/fonts/ebgaramond/OFL.txt"
+ },
+ "title": "Crowned owl",
+ "idea": "A crowned owl on a branch: the watchful eye on every curve.",
+ "palette": {
+  "ink": "#3b1f4a",
+  "accent": "#c99a2e",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

@@ -1,0 +1,34 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  10.16,
+  0.8,
+  37.84,
+  47.2
+ ],
+ "guides": {
+  "x": [],
+  "y": []
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Cormorant Garamond",
+  "weight": 700,
+  "cap": 625,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/cormorantgaramond/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Cormorant Garamond": "/Users/oeuvars/.cache/make-logo/fonts/cormorantgaramond/OFL.txt"
+ },
+ "title": "Laurel bust",
+ "idea": "A laurelled bust on a plinth: the classical letter that type still answers to.",
+ "palette": {
+  "ink": "#2a2116",
+  "accent": "#b08d3c",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

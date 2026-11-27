@@ -1,0 +1,56 @@
+{
+ "direction": "Laurel bust",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "1.07 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "4 of 2",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "13.77:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "5.06:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.388",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.3877,
+   "ref": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/17529584.jpg"
+  },
+  {
+   "score": 0.2803,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/21324274.png"
+  },
+  {
+   "score": 0.2784,
+   "ref": "refs/royal/animal-logo/animal-logo/8156045.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.533,
+  "32": 0.5225,
+  "64": 0.5316,
+  "512": 0.5303
+ },
+ "ok": false
+}

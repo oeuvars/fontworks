@@ -1,0 +1,34 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  0.8,
+  6.3,
+  47.2,
+  41.7
+ ],
+ "guides": {
+  "x": [],
+  "y": []
+ },
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cinzel",
+  "weight": 700,
+  "cap": 700,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/cinzel/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Cinzel": "/Users/oeuvars/.cache/make-logo/fonts/cinzel/OFL.txt"
+ },
+ "title": "Library lion",
+ "idea": "A stone lion lying on its plinth: the guardian at the door of the type library.",
+ "palette": {
+  "ink": "#1f3a2e",
+  "accent": "#b08d3c",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

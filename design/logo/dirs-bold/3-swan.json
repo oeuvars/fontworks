@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Crowned swan",
+ "idea": "A swan with a crown at its neck: the S-curve every type designer draws first.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/bold_swan.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Libre Caslon Display",
+  "weight": 400,
+  "tracking": 0
+ },
+ "lockup": {
+  "mark_scale": 1.9,
+  "gap": 0.6
+ },
+ "palette": {
+  "ink": "#14213d",
+  "accent": "#c9a227",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

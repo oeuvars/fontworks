@@ -1,0 +1,56 @@
+{
+ "direction": "Crowned swan",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "1.03 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "4 of 2",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "13.90:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "6.60:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.313",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.3133,
+   "ref": "refs/world/logo-typefaces/11220117.png"
+  },
+  {
+   "score": 0.1109,
+   "ref": "refs/world/logo-typefaces/10587671.jpg"
+  },
+  {
+   "score": 0.1064,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/1466524.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.3458,
+  "32": 0.3495,
+  "64": 0.3488,
+  "512": 0.3498
+ },
+ "ok": false
+}

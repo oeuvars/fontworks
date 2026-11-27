@@ -1,0 +1,56 @@
+{
+ "direction": "Crowned owl",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "1.06 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "3 of 2",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "12.34:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "5.50:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.378",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.3776,
+   "ref": "refs/world/logo-typefaces/1201250.jpg"
+  },
+  {
+   "score": 0.3556,
+   "ref": "refs/arena/logotype-logomark/12883564.jpg"
+  },
+  {
+   "score": 0.3543,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/21324274.png"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.3638,
+  "32": 0.3695,
+  "64": 0.3659,
+  "512": 0.3669
+ },
+ "ok": false
+}

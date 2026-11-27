@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Laurel bust",
+ "idea": "A laurelled bust on a plinth: the classical letter that type still answers to.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/bust.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Cormorant Garamond",
+  "weight": 700,
+  "tracking": 10
+ },
+ "lockup": {
+  "mark_scale": 1.9,
+  "gap": 0.6
+ },
+ "palette": {
+  "ink": "#2a2116",
+  "accent": "#b08d3c",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

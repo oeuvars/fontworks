@@ -1,0 +1,56 @@
+{
+ "direction": "Library lion",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "1.31 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "2 of 2",
+   "pass_at": "same as at 512 px",
+   "ok": true
+  },
+  {
+   "check": "ink on paper",
+   "value": "10.73:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "3.95:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.631",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.6306,
+   "ref": "refs/royal/animal-logo/animal-logo/7156704.jpg"
+  },
+  {
+   "score": 0.5433,
+   "ref": "refs/arena/gd-logos-marks-symbols/21883505.png"
+  },
+  {
+   "score": 0.3437,
+   "ref": "refs/world/logo-typefaces/7506835.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.4904,
+  "32": 0.4773,
+  "64": 0.4805,
+  "512": 0.4835
+ },
+ "ok": false
+}

@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Library lion",
+ "idea": "A stone lion lying on its plinth: the guardian at the door of the type library.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/statue_lion.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cinzel",
+  "weight": 700,
+  "tracking": 40
+ },
+ "lockup": {
+  "mark_scale": 1.9,
+  "gap": 0.6
+ },
+ "palette": {
+  "ink": "#1f3a2e",
+  "accent": "#b08d3c",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

@@ -180,7 +180,17 @@ def save(p: pathops.Path, name: str):
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path d="{d48}"/></svg>\n')
     prev = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" width="800" height="800">'
             f'<rect width="480" height="480" fill="#f3efe4"/><path fill="#1c1c1c" d="{d_of(p)}"/></svg>')
-    open(f"/tmp/drawn-{name}.png", "wb").write(bytes(resvg_py.svg_to_bytes(svg_string=prev)))
+    big = bytes(resvg_py.svg_to_bytes(svg_string=prev))
+    # beside it, the mark at 32 and 16 px blown up with hard pixels, to judge it at favicon size
+    import io
+    from PIL import Image
+    sheet = Image.new("RGB", (1300, 800), "#f3efe4")
+    sheet.paste(Image.open(io.BytesIO(big)).convert("RGB"), (0, 0))
+    for i, px in enumerate((32, 16)):
+        small = prev.replace('width="800" height="800"', f'width="{px}" height="{px}"')
+        im = Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=small)))).convert("RGB")
+        sheet.paste(im.resize((px * (14 if px == 16 else 7),) * 2, Image.NEAREST), (820, 20 + i * 400))
+    sheet.save(f"/tmp/drawn-{name}.png")
     print(name, [round(v) for v in p.bounds])
 
 

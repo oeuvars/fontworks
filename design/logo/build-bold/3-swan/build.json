@@ -1,0 +1,34 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  4.18,
+  0.8,
+  43.82,
+  47.2
+ ],
+ "guides": {
+  "x": [],
+  "y": []
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Libre Caslon Display",
+  "weight": 400,
+  "cap": 690,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/librecaslondisplay/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Libre Caslon Display": "/Users/oeuvars/.cache/make-logo/fonts/librecaslondisplay/OFL.txt"
+ },
+ "title": "Crowned swan",
+ "idea": "A swan with a crown at its neck: the S-curve every type designer draws first.",
+ "palette": {
+  "ink": "#14213d",
+  "accent": "#c9a227",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

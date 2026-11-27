@@ -1,0 +1,36 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  6.318,
+  0.8,
+  41.68,
+  47.2
+ ],
+ "guides": {
+  "x": [],
+  "y": []
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Playfair Display",
+  "weight": 700,
+  "cap": 708,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/playfairdisplay/OFL.txt",
+  "reserved_names": [
+   "Playfair Display"
+  ]
+ },
+ "fonts": {
+  "Playfair Display": "/Users/oeuvars/.cache/make-logo/fonts/playfairdisplay/OFL.txt"
+ },
+ "title": "Horse statue",
+ "idea": "A carved horse's head with a flowing mane on a plinth: craft in stone.",
+ "palette": {
+  "ink": "#0f3b3a",
+  "accent": "#b08d3c",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

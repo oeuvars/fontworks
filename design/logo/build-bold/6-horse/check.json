@@ -1,0 +1,56 @@
+{
+ "direction": "Horse statue",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "1.31 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "2 of 1",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "10.71:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "3.94:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.488",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.488,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/21324274.png"
+  },
+  {
+   "score": 0.4138,
+   "ref": "refs/royal/animal-logo/animal-logo/8156045.jpg"
+  },
+  {
+   "score": 0.3726,
+   "ref": "refs/world/logo-typefaces/10296123.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.5239,
+  "32": 0.5183,
+  "64": 0.5167,
+  "512": 0.5181
+ },
+ "ok": false
+}
