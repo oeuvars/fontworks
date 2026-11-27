@@ -26,6 +26,9 @@ pub struct Info {
     pub x_height: f32,
     pub italic_angle: f32,
     pub use_typo_metrics: bool,
+    /// vhea ascender, descender and line gap; all three set means the font
+    /// has vertical metrics, and export writes vhea and vmtx.
+    pub vhea: Option<[f32; 3]>,
 }
 
 /// Every editable field, in screen order, grouped by section.
@@ -49,13 +52,16 @@ pub enum Field {
     XHeight,
     UseTypoMetrics,
     ItalicAngle,
+    VheaAscender,
+    VheaDescender,
+    VheaLineGap,
     Copyright,
     License,
 }
 
 impl Field {
     pub const NAMES: [Field; 6] = [Field::Family, Field::Style, Field::Version, Field::PostscriptName, Field::Designer, Field::WeightClass];
-    pub const METRICS: [Field; 12] = [
+    pub const METRICS: [Field; 15] = [
         Field::UnitsPerEm,
         Field::TypoAscender,
         Field::TypoDescender,
@@ -68,6 +74,9 @@ impl Field {
         Field::XHeight,
         Field::UseTypoMetrics,
         Field::ItalicAngle,
+        Field::VheaAscender,
+        Field::VheaDescender,
+        Field::VheaLineGap,
     ];
     pub const LEGAL: [Field; 2] = [Field::Copyright, Field::License];
 
@@ -91,6 +100,9 @@ impl Field {
             Field::XHeight => "x-height",
             Field::UseTypoMetrics => "Use typo metrics",
             Field::ItalicAngle => "Italic angle",
+            Field::VheaAscender => "vhea ascender",
+            Field::VheaDescender => "vhea descender",
+            Field::VheaLineGap => "vhea line gap",
             Field::Copyright => "Copyright",
             Field::License => "License",
         }
@@ -112,6 +124,7 @@ impl Info {
             Field::Copyright => self.copyright.clone(),
             Field::License => self.license.clone(),
             Field::UseTypoMetrics => if self.use_typo_metrics { "On" } else { "Off" }.to_string(),
+            Field::VheaAscender | Field::VheaDescender | Field::VheaLineGap => self.vhea.map_or(String::new(), |v| num(v[Self::vhea_slot(f)])),
             f => num(*self.number(f).expect("numeric field")),
         }
     }
@@ -132,6 +145,14 @@ impl Info {
             Field::ItalicAngle => &self.italic_angle,
             _ => return None,
         })
+    }
+
+    fn vhea_slot(f: Field) -> usize {
+        match f {
+            Field::VheaAscender => 0,
+            Field::VheaDescender => 1,
+            _ => 2,
+        }
     }
 
     /// Sets a field from text typed on the screen. Numbers accept a leading
@@ -163,6 +184,18 @@ impl Info {
                     "on" | "yes" | "true" | "1" => true,
                     "off" | "no" | "false" | "0" => false,
                     _ => return Err("Use typo metrics is On or Off".into()),
+                }
+            }
+            Field::VheaAscender | Field::VheaDescender | Field::VheaLineGap => {
+                // Empty clears all three: the font drops vertical metrics.
+                if text.is_empty() {
+                    self.vhea = None;
+                } else {
+                    let v = parse()?;
+                    let upm = self.units_per_em;
+                    let mut vhea = self.vhea.unwrap_or([upm / 2.0, -upm / 2.0, 0.0]);
+                    vhea[Self::vhea_slot(f)] = v;
+                    self.vhea = Some(vhea);
                 }
             }
             Field::UnitsPerEm => {
@@ -251,6 +284,10 @@ impl Info {
             x_height: i.x_height.unwrap_or(upm as f64 * 0.5) as f32,
             italic_angle: i.italic_angle.unwrap_or(0.0) as f32,
             use_typo_metrics: i.open_type_os2_selection.as_ref().is_some_and(|s| s.contains(&7)),
+            vhea: match (i.open_type_vhea_vert_typo_ascender, i.open_type_vhea_vert_typo_descender, i.open_type_vhea_vert_typo_line_gap) {
+                (Some(a), Some(d), Some(g)) => Some([a as f32, d as f32, g as f32]),
+                _ => None,
+            },
         }
     }
 
@@ -286,6 +323,8 @@ impl Info {
             sel.push(7);
         }
         i.open_type_os2_selection = Some(sel);
+        let [a, d, g] = self.vhea.map_or([None; 3], |v| v.map(|x| Some(x.round() as i32)));
+        (i.open_type_vhea_vert_typo_ascender, i.open_type_vhea_vert_typo_descender, i.open_type_vhea_vert_typo_line_gap) = (a, d, g);
     }
 }
 
@@ -305,5 +344,10 @@ mod tests {
         assert!(i.set(Field::PostscriptName, "Has Space").is_err());
         i.set(Field::UseTypoMetrics, "on").unwrap();
         assert_eq!(i.get(Field::UseTypoMetrics), "On");
+        i.units_per_em = 1000.0;
+        i.set(Field::VheaLineGap, "100").unwrap();
+        assert_eq!(i.vhea, Some([500.0, -500.0, 100.0]));
+        i.set(Field::VheaAscender, "").unwrap();
+        assert_eq!((i.vhea, i.get(Field::VheaDescender)), (None, String::new()));
     }
 }

@@ -162,6 +162,32 @@ mod tests {
     const GEORGIA: &str = "/System/Library/Fonts/Supplemental/Georgia.ttf";
 
     #[test]
+    fn vertical_metrics_survive_ufo_export_and_truetype_save() {
+        let dir = std::env::temp_dir().join(format!("fontworks-test-{}-vertical", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut font = open(GEORGIA).unwrap();
+        font.info.vhea = Some([1024.0, -1024.0, 0.0]);
+        font.glyphs.iter_mut().for_each(|g| (g.height, g.vertical_origin) = (Some(1000.0), Some(880.0)));
+        let a = font.index_of_char('a').unwrap();
+        font.glyphs[a].vertical_origin = Some(900.0);
+        let ufo = dir.join("V.ufo");
+        save_ufo(&font, &ufo).unwrap();
+        let back = open(&ufo).unwrap();
+        assert_eq!((back.glyphs[a].height, back.glyphs[a].vertical_origin), (Some(1000.0), Some(900.0)));
+        // fontc writes vmtx from them, and the binary reads back the same.
+        let mut bin = open_bytes(&export::compile(&ufo).unwrap()).unwrap();
+        let a = bin.index_of_char('a').unwrap();
+        assert_eq!((bin.glyphs[a].height, bin.glyphs[a].vertical_origin), (Some(1000.0), Some(900.0)));
+        assert_eq!(bin.info.vhea, Some([1024.0, -1024.0, 0.0]));
+        // A TrueType save rebuilds vmtx from edited heights.
+        bin.glyphs[a].height = Some(1100.0);
+        bin.glyphs[a].vertical_origin = Some(950.0);
+        let again = open_bytes(&encode_ttf(&bin).unwrap()).unwrap();
+        assert_eq!((again.glyphs[a].height, again.glyphs[a].vertical_origin), (Some(1100.0), Some(950.0)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn opens_every_glyph_of_a_truetype_font() {
         let font = open(GEORGIA).expect("Georgia ships with macOS");
         let a = font.glyph("a").unwrap();

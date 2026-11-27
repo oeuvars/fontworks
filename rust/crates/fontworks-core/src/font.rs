@@ -30,6 +30,12 @@ pub struct Glyph {
     pub name: String,
     pub unicodes: Vec<char>,
     pub advance: f32,
+    /// Vertical advance (UFO `height`, `vmtx`); None when the font has no
+    /// vertical metrics.
+    pub height: Option<f32>,
+    /// Top of the glyph's vertical layout box (UFO lib
+    /// `public.verticalOrigin`, `VORG`, or `vmtx` top bearing plus yMax).
+    pub vertical_origin: Option<f32>,
     pub contours: Vec<Contour>,
     pub components: Vec<Component>,
     /// The background layer: reference outlines drawn behind the glyph and
@@ -140,6 +146,8 @@ pub struct Font {
     pub format: Format,
     pub source: Source,
     pub kerning: Kerning,
+    /// Vertical kerning (`vkrn`): values adjust the vertical advance.
+    pub vkerning: Kerning,
     /// Hand-edited bitmaps; the rest render from outlines.
     pub strikes: crate::bitmaps::Strikes,
     index: HashMap<String, usize>,
@@ -152,7 +160,7 @@ impl Font {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(info: Info, features: String, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
         let index = glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, strikes: Default::default(), index }
+        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, vkerning: Kerning::default(), strikes: Default::default(), index }
     }
 
     /// A new, empty font with the basic Latin letters, figures and space,
@@ -201,6 +209,7 @@ impl Font {
         self.glyphs[i].edited = true;
         self.glyphs.iter_mut().flat_map(|g| g.components.iter_mut()).filter(|c| c.base == old).for_each(|c| c.base = new.to_string());
         self.kerning.rename_glyph(old, new);
+        self.vkerning.rename_glyph(old, new);
         self.reindex();
         Ok(())
     }
@@ -234,6 +243,7 @@ impl Font {
         });
         self.glyphs.remove(i);
         self.kerning.remove_glyph(name);
+        self.vkerning.remove_glyph(name);
         self.reindex();
         Ok(())
     }

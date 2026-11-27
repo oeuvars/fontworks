@@ -26,6 +26,7 @@ struct Raw {
     refs: Vec<(usize, bool, [f32; 6])>,
     /// (target index, is-orig-pos, value)
     kerns: Vec<(usize, bool, f32)>,
+    vkerns: Vec<(usize, bool, f32)>,
 }
 
 fn nums(s: &str) -> Vec<f32> {
@@ -129,6 +130,7 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
         x_height: upm * 0.5,
         italic_angle: num("ItalicAngle").unwrap_or(0.0),
         use_typo_metrics: false,
+        vhea: None,
     };
 
     // Glyph blocks: StartChar … EndChar.
@@ -163,6 +165,7 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
                     nums(&l[8..]).chunks(3).filter(|c| c.get(1).is_some_and(|vs| *vs < 0.0)).filter_map(|c| char::from_u32(c[0] as u32)).for_each(|u| raw.glyph.unicodes.push(u));
                 }
                 "Width" => raw.glyph.advance = nums(&l[6..]).first().copied().unwrap_or(0.0),
+                "VWidth" => raw.glyph.height = nums(&l[7..]).first().copied(),
                 "Refer" | "Ref" => {
                     let rest = l.split_once(':').map_or("", |(_, r)| r);
                     let toks: Vec<&str> = rest.split_whitespace().collect();
@@ -174,7 +177,9 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
                         raw.refs.push((t, key == "Refer", [m[0], m[1], m[2], m[3], m[4], m[5]]));
                     }
                 }
-                "Kerns2" | "Kerns" | "KernsSLI" | "KernsSLIF" | "KernsSLIFO" => {
+                "Kerns2" | "Kerns" | "KernsSLI" | "KernsSLIF" | "KernsSLIFO" | "VKerns2" | "VKerns" | "VKernsSLI" | "VKernsSLIF" | "VKernsSLIFO" => {
+                    let vertical = key.starts_with('V');
+                    let key = key.trim_start_matches('V');
                     let rest = l.split_once(':').map_or("", |(_, r)| r);
                     // Drop device tables and subtable names, keep the numbers.
                     let mut cleaned = String::new();
@@ -197,7 +202,8 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
                         _ => 4,
                     };
                     let by_orig = key == "Kerns2" || key == "KernsSLIFO";
-                    v.chunks(step).filter(|c| c.len() == step).for_each(|c| raw.kerns.push((c[0] as usize, by_orig, c[1])));
+                    let list = if vertical { &mut raw.vkerns } else { &mut raw.kerns };
+                    v.chunks(step).filter(|c| c.len() == step).for_each(|c| list.push((c[0] as usize, by_orig, c[1])));
                 }
                 _ => {}
             }
@@ -232,21 +238,42 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
     };
     let has_orig = raws.iter().any(|r| r.orig.is_some());
     let mut pairs: BTreeMap<(String, String), f32> = BTreeMap::new();
+    let mut vpairs: BTreeMap<(String, String), f32> = BTreeMap::new();
     raws.iter_mut().for_each(|r| {
         r.glyph.components = r
             .refs
             .iter()
             .filter_map(|(t, orig, m)| Some(Component { base: resolve(*t, *orig, has_orig)?, transform: *m }))
             .collect();
+        // Kern targets are encoding slots unless the keyword says otherwise
+        // (Kerns2, KernsSLIFO), whatever the references use.
         r.kerns.iter().filter(|k| k.2 != 0.0).for_each(|(t, orig, v)| {
-            if let Some(right) = resolve(*t, *orig, has_orig) {
+            if let Some(right) = resolve(*t, *orig, false) {
                 pairs.insert((r.glyph.name.clone(), right), *v);
+            }
+        });
+        r.vkerns.iter().filter(|k| k.2 != 0.0).for_each(|(t, orig, v)| {
+            if let Some(right) = resolve(*t, *orig, false) {
+                vpairs.insert((r.glyph.name.clone(), right), *v);
             }
         });
     });
     raws.sort_by_key(|r| r.orig.unwrap_or(usize::MAX));
     let glyphs: Vec<Glyph> = raws.into_iter().map(|r| r.glyph).collect();
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::new(pairs, BTreeMap::new()));
+    font.vkerning = Kerning::new(vpairs, BTreeMap::new());
+    // Vertical metrics: glyphs without a VWidth take the em, and every
+    // glyph's vertical origin is the font's VerticalOrigin (else the ascent).
+    if num("HasVMetrics") == Some(1.0) || num("VerticalOrigin").is_some() || !font.vkerning.is_empty() {
+        let origin = num("VerticalOrigin").unwrap_or(ascent);
+        font.glyphs.iter_mut().for_each(|g| {
+            g.height = Some(g.height.unwrap_or(upm));
+            g.vertical_origin = Some(origin);
+        });
+        let mut info = font.info.clone();
+        info.vhea = Some([upm / 2.0, -upm / 2.0, 0.0]);
+        font.set_info(info);
+    }
     // Fill x-height and cap height from the outlines, as FontForge does.
     let top = |c: char| font.index_of_char(c).and_then(|i| font.bounds(i)).map(|b| b.3);
     let (x, h) = (top('x'), top('H'));
@@ -294,6 +321,36 @@ mod tests {
         let back = crate::open(dir.join("Caliban.ufo")).unwrap();
         assert_eq!(back.glyph("A").unwrap().contours, cal.glyph("A").unwrap().contours);
         assert_eq!(back.kerning.pairs().len(), cal.kerning.pairs().len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vertical_kerning_reaches_the_ufo_and_the_binary() {
+        let vk = load(&Path::new(DIR).join("VKern.sfd")).unwrap();
+        assert_eq!(vk.kerning.value("A", "V"), -246.0);
+        assert_eq!(vk.vkerning.value("A.vert", "V.vert"), -246.0);
+        assert!(vk.vkerning.pairs().values().all(|v| *v < 0.0));
+        assert_eq!(vk.info.vhea, Some([500.0, -500.0, 0.0]));
+        assert!(vk.glyphs.iter().all(|g| g.height.is_some() && g.vertical_origin == Some(800.0)));
+        let dir = std::env::temp_dir().join(format!("fontworks-test-{}-vkern", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ufo = dir.join("VKern.ufo");
+        crate::save_ufo(&vk, &ufo).unwrap();
+        let back = crate::open(&ufo).unwrap();
+        assert_eq!(back.vkerning.pairs(), vk.vkerning.pairs());
+        // The generated block is stripped on load, so it never doubles.
+        assert!(!back.features.contains("vkrn"));
+        crate::save_ufo(&back, &ufo).unwrap();
+        assert_eq!(std::fs::read_to_string(ufo.join("features.fea")).unwrap().matches("feature vkrn").count(), 1);
+        use read_fonts::TableProvider;
+        let bytes = crate::export::compile(&ufo).unwrap();
+        let font = read_fonts::FontRef::new(&bytes).unwrap();
+        let gpos = font.gpos().unwrap();
+        assert!(gpos.feature_list().unwrap().feature_records().iter().any(|f| f.feature_tag() == read_fonts::types::Tag::new(b"vkrn")));
+        assert!(font.vmtx().is_ok());
+        // Reading the binary back recovers the vertical pairs from GPOS.
+        let bin = crate::open_bytes(&bytes).unwrap();
+        assert_eq!(bin.vkerning.value("A.vert", "V.vert"), -246.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

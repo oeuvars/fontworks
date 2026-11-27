@@ -591,7 +591,11 @@ impl Workbench {
             .border_t_1()
             .border_color(theme::graphite())
             .child(div().flex().child(cell("Glyph", g.name.clone(), false)).child(cell("Unicode", unicode_label(g.unicode()), false)).child(cell("Width", format!("{}", g.advance.round() as i32), false)))
-            .child(div().flex().child(cell("Left", left, false)).child(cell("Right", right, false)).child(cell("Edited", if g.edited { "Yes" } else { "No" }, g.edited)));
+            .child(div().flex().child(cell("Left", left, false)).child(cell("Right", right, false)).child(cell("Edited", if g.edited { "Yes" } else { "No" }, g.edited)))
+            .when_some(g.height, |d, h| {
+                let origin = g.vertical_origin.map_or("None".to_string(), |o| format!("{}", o.round() as i32));
+                d.child(div().flex().child(cell("Height", format!("{}", h.round() as i32), false)).child(cell("Origin", origin, false)).child(cell("", String::new(), false)))
+            });
 
         let uses = (!users.is_empty()).then(|| {
             div()

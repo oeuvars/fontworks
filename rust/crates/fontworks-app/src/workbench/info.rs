@@ -31,7 +31,7 @@ impl Workbench {
             _ => None,
         };
         let value = info.get(field);
-        let shown = if field == Field::TypoDescender || field == Field::HheaDescender { value.replace('-', "−") } else { value.clone() };
+        let shown = if value.parse::<f32>().is_ok() { value.replace('-', "−") } else { value.clone() };
         div()
             .id(SharedString::from(format!("field-{field:?}")))
             .flex_1()

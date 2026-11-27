@@ -27,6 +27,8 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
             name: g.name().to_string(),
             unicodes: g.codepoints.iter().collect(),
             advance: g.width as f32,
+            height: (g.height != 0.0).then_some(g.height as f32),
+            vertical_origin: g.lib.get("public.verticalOrigin").and_then(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64))).map(|v| v as f32),
             contours: contours_in(&g.contours),
             background: background.and_then(|l| l.get_glyph(g.name())).map_or_else(Vec::new, |b| contours_in(&b.contours)),
             mark: g.lib.get("public.markColor").and_then(|v| v.as_string()).map(str::to_string),
@@ -51,7 +53,8 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
             .collect(),
         ufo.groups.iter().map(|(g, m)| (g.to_string(), m.iter().map(|n| n.to_string()).collect())).collect(),
     );
-    let features = ufo.features.clone();
+    let features = crate::kerning::vertical::strip(&ufo.features);
+    let vkerning = ufo.lib.get(crate::kerning::vertical::LIB_KEY).map(crate::kerning::vertical::from_plist).unwrap_or_default();
     let strikes = ufo.lib.get(crate::bitmaps::LIB_KEY).map(crate::bitmaps::from_plist).unwrap_or_default();
     let mut font = Font::new(
         info,
@@ -63,6 +66,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
         kerning,
     );
     font.strikes = strikes;
+    font.vkerning = vkerning;
     Ok(font)
 }
 
@@ -126,7 +130,12 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
     } else {
         ufo.lib.insert(crate::bitmaps::LIB_KEY.into(), crate::bitmaps::to_plist(&font.strikes));
     }
-    ufo.features = font.features.clone();
+    ufo.features = crate::kerning::vertical::with_feature(&font.features, &font.vkerning);
+    if font.vkerning.is_empty() {
+        ufo.lib.remove(crate::kerning::vertical::LIB_KEY);
+    } else {
+        ufo.lib.insert(crate::kerning::vertical::LIB_KEY.into(), crate::kerning::vertical::to_plist(&font.vkerning));
+    }
     // Glyphs removed or renamed in the model leave the UFO too. Each goes
     // through `remove_glyph`: norad's `retain` leaves the file map behind,
     // and saving then panics.
@@ -160,6 +169,15 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         Name::new(&g.name).map_err(|_| SaveError::BadName(g.name.clone()))?;
         let mut out = layer.get_glyph(&g.name).cloned().unwrap_or_else(|| norad::Glyph::new(&g.name));
         out.width = g.advance as f64;
+        out.height = g.height.unwrap_or(0.0) as f64;
+        match g.vertical_origin {
+            Some(o) => {
+                out.lib.insert("public.verticalOrigin".into(), plist::Value::Integer((o.round() as i64).into()));
+            }
+            None => {
+                out.lib.remove("public.verticalOrigin");
+            }
+        }
         out.codepoints = Codepoints::new(g.unicodes.iter().copied());
         out.contours = contours_out(&g.contours);
         match &g.mark {

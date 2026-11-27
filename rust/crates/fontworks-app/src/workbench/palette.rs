@@ -38,17 +38,19 @@ enum ArgKind {
     Slant,
     Stroke,
     Weight,
+    Height,
     Rename,
     Add,
     Color,
 }
 
-const ARG_COMMANDS: [(&str, ArgKind); 8] = [
+const ARG_COMMANDS: [(&str, ArgKind); 9] = [
     ("scale", ArgKind::Scale),
     ("rotate", ArgKind::Rotate),
     ("slant", ArgKind::Slant),
     ("stroke", ArgKind::Stroke),
     ("weight", ArgKind::Weight),
+    ("height", ArgKind::Height),
     ("rename", ArgKind::Rename),
     ("add", ArgKind::Add),
     ("color", ArgKind::Color),
@@ -72,6 +74,7 @@ fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
         ArgKind::Slant => format!("Slant by {}°", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Stroke => format!("Expand stroke, {} units", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Weight => format!("Add weight, {} units", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Height => format!("Set vertical advance to {}", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Rename => format!("Rename glyph to {}", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Add => format!("Add glyph {}", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Color => format!("Color glyph {}", if arg.is_empty() { COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ") } else { arg.clone() }),
@@ -327,6 +330,24 @@ impl Workbench {
             },
             ArgKind::Weight => match number {
                 Ok(n) => glyph_op(self, cx, &|g, q| ops::embolden(g, n, q)),
+                Err(_) => need_number(self),
+            },
+            ArgKind::Height => match number {
+                Ok(n) => {
+                    // A font gains vertical metrics with its first height:
+                    // vhea at half an em each way, origins at the ascender.
+                    let info = self.doc.read(cx).font.info.clone();
+                    let origin = info.typo_ascender;
+                    if info.vhea.is_none() {
+                        let upm = info.units_per_em;
+                        self.doc.update(cx, |doc, _| doc.set_info(fontworks_core::info::Info { vhea: Some([upm / 2.0, -upm / 2.0, 0.0]), ..info }));
+                    }
+                    glyph_op(self, cx, &|g, _| {
+                        g.height = Some(n.round());
+                        g.vertical_origin.get_or_insert(origin);
+                        Ok(())
+                    })
+                }
                 Err(_) => need_number(self),
             },
             ArgKind::Color => {

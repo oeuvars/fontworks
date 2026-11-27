@@ -70,6 +70,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         x_height: o(&|o| o.sx_height().unwrap_or(0) as f32, 0.0),
         italic_angle: font.post().map_or(0.0, |p| p.italic_angle().to_f64() as f32),
         use_typo_metrics: o(&|o| f32::from(u8::from(o.fs_selection().bits() & (1 << 7) != 0)), 0.0) > 0.0,
+        vhea: font.vhea().ok().map(|v| [v.ascender().to_i16() as f32, v.descender().to_i16() as f32, v.line_gap().to_i16() as f32]),
     };
     let count = font.maxp()?.num_glyphs() as u32;
     // skrifa reads names from `post` or, for CFF fonts, the CFF charset,
@@ -95,6 +96,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     unicodes.iter_mut().for_each(|u| u.sort());
 
     let hmtx = font.hmtx()?;
+    let (vmtx, vorg) = (font.vmtx().ok(), font.vorg().ok());
     let glyf = font.glyf().ok().zip(font.loca(None).ok());
     let outlines = font.outline_glyphs();
     let glyphs = (0..count)
@@ -128,6 +130,17 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
                 name: names[gid as usize].clone(),
                 unicodes: std::mem::take(&mut unicodes[gid as usize]),
                 advance: hmtx.advance(id).unwrap_or(0) as f32,
+                height: vmtx.as_ref().and_then(|v| v.advance(id)).map(f32::from),
+                // VORG names the origin outright; otherwise the top bearing
+                // sits above the glyph's yMax.
+                vertical_origin: match (&vorg, &vmtx, &glyf) {
+                    (Some(vorg), _, _) => Some(vorg.vertical_origin_y(id) as f32),
+                    (None, Some(vmtx), Some((glyf, loca))) => {
+                        let y_max = loca.get_glyf(id, glyf).ok().flatten().map_or(0, |g| g.y_max());
+                        vmtx.side_bearing(id).map(|tsb| (tsb + y_max) as f32)
+                    }
+                    _ => None,
+                },
                 contours,
                 components,
                 edited: false,
@@ -137,8 +150,11 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         .collect::<Result<Vec<_>, read_fonts::ReadError>>()?;
     let format = if glyf.is_some() { Format::TrueType } else { Format::Cff };
     // Shapers use the legacy `kern` table only when GPOS has no kerning.
-    let kerning = Some(gpos_kerning(&font, &names)).filter(|k| !k.is_empty()).unwrap_or_else(|| legacy_kerning(&font, &names));
-    Ok(Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning))
+    let vkerning = gpos_kerning(&font, &names, true);
+    let kerning = Some(gpos_kerning(&font, &names, false)).filter(|k| !k.is_empty()).unwrap_or_else(|| legacy_kerning(&font, &names));
+    let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning);
+    font.vkerning = vkerning;
+    Ok(font)
 }
 
 /// Glyph pairs from format 0 subtables of the old `kern` table.
@@ -161,12 +177,12 @@ fn legacy_kerning(font: &FontRef, names: &[String]) -> Kerning {
     Kerning::new(pairs, Default::default())
 }
 
-/// Horizontal pair kerning from the `kern` feature's GPOS lookups, as UFO
+/// Pair kerning from the `kern` (or `vkrn`) feature's GPOS lookups, as UFO
 /// pairs and groups. Format 1 subtables give glyph pairs; format 2 classes
 /// become groups. Earlier subtables win, as they do when shaping. A class
 /// whose glyphs already belong to another group is written out as glyph
 /// pairs instead, since UFO allows one group per glyph and side.
-fn gpos_kerning(font: &FontRef, names: &[String]) -> Kerning {
+fn gpos_kerning(font: &FontRef, names: &[String], vertical: bool) -> Kerning {
     use read_fonts::tables::gpos::{PairPos, PositionSubtables};
     use std::collections::{BTreeMap, BTreeSet, HashMap};
     let Ok(gpos) = font.gpos() else { return Kerning::default() };
@@ -174,7 +190,7 @@ fn gpos_kerning(font: &FontRef, names: &[String]) -> Kerning {
     let wanted: BTreeSet<u16> = features
         .feature_records()
         .iter()
-        .filter(|r| r.feature_tag() == read_fonts::types::Tag::new(b"kern"))
+        .filter(|r| r.feature_tag() == read_fonts::types::Tag::new(if vertical { b"vkrn" } else { b"kern" }))
         .filter_map(|r| r.feature(features.offset_data()).ok())
         .flat_map(|f| f.lookup_list_indices().iter().map(|i| i.get()).collect::<Vec<_>>())
         .collect();
@@ -216,7 +232,8 @@ fn gpos_kerning(font: &FontRef, names: &[String]) -> Kerning {
                 cov.iter().zip(f.pair_sets().iter()).for_each(|(first, set)| {
                     let (Some(l), Ok(set)) = (name(first.to_u32()), set) else { return };
                     set.pair_value_records().iter().flatten().for_each(|rec| {
-                        if let (Some(r), Some(v)) = (name(rec.second_glyph().to_u32()), rec.value_record1().x_advance()) {
+                        let value = rec.value_record1();
+                        if let (Some(r), Some(v)) = (name(rec.second_glyph().to_u32()), if vertical { value.y_advance() } else { value.x_advance() }) {
                             put(&mut pairs, l.clone(), r, v);
                         }
                     });
@@ -235,7 +252,7 @@ fn gpos_kerning(font: &FontRef, names: &[String]) -> Kerning {
                     class2.into_iter().map(|(c, m)| (c, claim(1, &m, &mut groups), m)).collect();
                 lefts.iter().for_each(|(c1, lg, lm)| {
                     rights.iter().for_each(|(c2, rg, rm)| {
-                        let Some(v) = records.get(*c1 as u16, *c2 as u16).and_then(|[a, _]| a.x_advance()).filter(|v| *v != 0) else { return };
+                        let Some(v) = records.get(*c1 as u16, *c2 as u16).and_then(|[a, _]| if vertical { a.y_advance() } else { a.x_advance() }).filter(|v| *v != 0) else { return };
                         let ls: Vec<String> = lg.clone().map_or_else(|| lm.clone(), |g| vec![g]);
                         let rs: Vec<String> = rg.clone().map_or_else(|| rm.clone(), |g| vec![g]);
                         ls.iter().for_each(|l| rs.iter().for_each(|r| put(&mut pairs, l.clone(), r.clone(), v)));
@@ -411,6 +428,31 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
     hhea.min_right_side_bearing = extents.iter().map(|e| e.1).min().unwrap_or(0).into();
     hhea.x_max_extent = extents.iter().map(|e| e.2).max().unwrap_or(0).into();
 
+    // Fonts with vertical metrics get vmtx and vhea rebuilt from the model,
+    // the top bearing measured down from each glyph's vertical origin.
+    let vertical = src.vmtx().ok().zip(src.vhea().ok()).map(|(old, vhea)| {
+        let metrics: Vec<LongMetric> = font
+            .glyphs
+            .iter()
+            .zip(&built)
+            .enumerate()
+            .map(|(gid, (g, w))| {
+                let id = GlyphId::new(gid as u32);
+                let y_max = bbox_of(w).map_or(0, |b| b.y_max);
+                let advance = g.height.map_or_else(|| old.advance(id).unwrap_or(0), |h| h.round() as u16);
+                let tsb = g.vertical_origin.map_or_else(|| old.side_bearing(id).unwrap_or(0), |o| o.round() as i16 - y_max);
+                LongMetric { advance, side_bearing: tsb }
+            })
+            .collect();
+        let mut vhea: write_fonts::tables::vhea::Vhea = vhea.to_owned_table();
+        if let Some([a, d, g]) = font.info.vhea {
+            (vhea.ascender, vhea.descender, vhea.line_gap) = ((a.round() as i16).into(), (d.round() as i16).into(), (g.round() as i16).into());
+        }
+        vhea.number_of_long_ver_metrics = metrics.len() as u16;
+        vhea.advance_height_max = metrics.iter().map(|m| m.advance).max().unwrap_or(0).into();
+        (write_fonts::tables::vmtx::Vmtx { v_metrics: metrics, top_side_bearings: Vec::new() }, vhea)
+    });
+
     let mut head: write_fonts::tables::head::Head = src.head()?.to_owned_table();
     head.index_to_loc_format = loca_format as i16;
     if let Some(b) = built.iter().filter_map(bbox_of).reduce(Bbox::union) {
@@ -430,7 +472,11 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
         maxp.max_contours = Some(cts.max(maxp.max_contours.unwrap_or(0)));
     }
 
-    let bytes = FontBuilder::new()
+    let mut builder = FontBuilder::new();
+    if let Some((vmtx, vhea)) = &vertical {
+        builder.add_table(vmtx)?.add_table(vhea)?;
+    }
+    let bytes = builder
         .add_table(&new_glyf)?
         .add_table(&new_loca)?
         .add_table(&hmtx)?

@@ -322,3 +322,68 @@ pub mod auto {
         }
     }
 }
+
+/// Vertical kerning has no UFO file of its own: it lives in the font lib
+/// and reaches the binary as a generated `vkrn` feature appended to the
+/// features between markers, so other UFO compilers build it too.
+pub mod vertical {
+    use std::collections::BTreeMap;
+
+    use super::Kerning;
+
+    pub const LIB_KEY: &str = "com.fontworks.verticalKerning";
+    const BEGIN: &str = "# Fontworks vertical kerning: generated from the lib, edits here are replaced.";
+    const END: &str = "# End of Fontworks vertical kerning.";
+
+    pub fn to_plist(k: &Kerning) -> plist::Value {
+        let mut nested: BTreeMap<&str, plist::Dictionary> = BTreeMap::new();
+        k.pairs().iter().for_each(|((l, r), v)| {
+            nested.entry(l).or_default().insert(r.clone(), plist::Value::Real(*v as f64));
+        });
+        let pairs: plist::Dictionary = nested.into_iter().map(|(l, d)| (l.to_string(), plist::Value::Dictionary(d))).collect();
+        let groups = k.groups().iter().map(|(g, m)| (g.clone(), plist::Value::Array(m.iter().cloned().map(plist::Value::String).collect()))).collect();
+        plist::Value::Dictionary(plist::Dictionary::from_iter([("pairs", plist::Value::Dictionary(pairs)), ("groups", plist::Value::Dictionary(groups))]))
+    }
+
+    pub fn from_plist(v: &plist::Value) -> Kerning {
+        let dict = |key: &str| v.as_dictionary().and_then(|d| d.get(key)).and_then(plist::Value::as_dictionary);
+        let pairs = dict("pairs").map_or(BTreeMap::new(), |d| {
+            d.iter()
+                .filter_map(|(l, rs)| Some((l, rs.as_dictionary()?)))
+                .flat_map(|(l, rs)| rs.iter().filter_map(move |(r, v)| Some(((l.clone(), r.clone()), v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64))? as f32))))
+                .collect()
+        });
+        let groups = dict("groups").map_or(BTreeMap::new(), |d| {
+            d.iter().filter_map(|(g, m)| Some((g.clone(), m.as_array()?.iter().filter_map(|n| n.as_string().map(str::to_string)).collect()))).collect()
+        });
+        Kerning::new(pairs, groups)
+    }
+
+    /// The features without a generated vertical kerning block.
+    pub fn strip(features: &str) -> String {
+        match (features.find(BEGIN), features.find(END)) {
+            (Some(b), Some(e)) if e > b => {
+                let kept: Vec<&str> = [features[..b].trim_end(), features[e + END.len()..].trim()].into_iter().filter(|s| !s.is_empty()).collect();
+                if kept.is_empty() { String::new() } else { kept.join("\n") + "\n" }
+            }
+            _ => features.to_string(),
+        }
+    }
+
+    /// The features with the vertical kerning block appended.
+    pub fn with_feature(features: &str, k: &Kerning) -> String {
+        let base = strip(features);
+        if k.is_empty() {
+            return base;
+        }
+        let class = |g: &str| format!("@vkern_{}", g.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect::<String>());
+        let side = |n: &str| if k.groups().contains_key(n) { class(n) } else { n.to_string() };
+        let mut out = format!("{base}{}{BEGIN}\n", if base.is_empty() || base.ends_with('\n') { "" } else { "\n" });
+        k.groups().iter().for_each(|(g, m)| out += &format!("{} = [{}];\n", class(g), m.join(" ")));
+        out += "feature vkrn {\n";
+        // Glyph pairs before class pairs, as feature files require.
+        let (glyph, class_pairs): (Vec<_>, Vec<_>) = k.pairs().iter().partition(|((l, r), _)| !k.groups().contains_key(l) && !k.groups().contains_key(r));
+        glyph.iter().chain(&class_pairs).for_each(|((l, r), v)| out += &format!("    pos {} {} {};\n", side(l), side(r), v.round()));
+        out + "} vkrn;\n" + END + "\n"
+    }
+}
