@@ -382,6 +382,25 @@ pub fn transform(g: &mut Glyph, t: [f32; 6]) {
     if t[0] * t[3] - t[1] * t[2] < 0.0 {
         g.contours.iter_mut().for_each(reverse);
     }
+    // Stems follow a scale and move; a slant or rotation leaves no
+    // horizontal or vertical stems to keep.
+    if t[1] == 0.0 && t[2] == 0.0 {
+        let map = |list: &mut Vec<(f32, f32)>, k: f32, d: f32| {
+            list.iter_mut().for_each(|(a, w)| {
+                // Ghost hints (-20, -21) keep their marker widths.
+                if *w >= 0.0 {
+                    (*a, *w) = ((*a * k + d).min(*a * k + d + *w * k), (*w * k).abs());
+                } else {
+                    *a = *a * k + d;
+                }
+            });
+            list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        };
+        map(&mut g.stems.h, t[3], t[5]);
+        map(&mut g.stems.v, t[0], t[4]);
+    } else {
+        g.stems = Default::default();
+    }
 }
 
 /// Mirrors left to right around the middle of the advance.

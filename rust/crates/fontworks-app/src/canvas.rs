@@ -683,6 +683,30 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay
         hdim(sx(0.0), sx(adv), desc_y + px(84.0), &fmt(adv), theme::blue_ink(), window, cx);
     }
 
+    // PostScript stem hints: tinted bands edged in red, horizontal stems
+    // across the sheet and vertical ones from ascender to descender. A
+    // ghost hint (negative width) is its one edge.
+    let band = |x0: Pixels, y0: Pixels, x1: Pixels, y1: Pixels, window: &mut Window| {
+        window.paint_quad(gpui::fill(Bounds::from_corners(point(x0.min(x1), y0.min(y1)), point(x0.max(x1), y0.max(y1))), theme::faded(theme::red(), 0.07)));
+    };
+    let (asc_y, dsc_y) = (view.to_screen(0.0, m.ascender).y, view.to_screen(0.0, m.descender).y);
+    glyph.stems.h.iter().for_each(|&(at, w)| {
+        let (y0, y1) = (view.to_screen(0.0, at).y, view.to_screen(0.0, at + w.max(0.0)).y);
+        if w > 0.0 {
+            band(left_edge, y0, right_edge, y1, window);
+        }
+        let edges: Vec<_> = [y0, y1].iter().take(if w > 0.0 { 2 } else { 1 }).map(|&y| (point(left_edge, y), point(right_edge, y))).collect();
+        stroke(&edges, 1.0, theme::faded(theme::red(), 0.4), window);
+    });
+    glyph.stems.v.iter().for_each(|&(at, w)| {
+        let (x0, x1) = (view.to_screen(at, 0.0).x, view.to_screen(at + w.max(0.0), 0.0).x);
+        if w > 0.0 {
+            band(x0, asc_y, x1, dsc_y, window);
+        }
+        let edges: Vec<_> = [x0, x1].iter().take(if w > 0.0 { 2 } else { 1 }).map(|&x| (point(x, asc_y), point(x, dsc_y))).collect();
+        stroke(&edges, 1.0, theme::faded(theme::red(), 0.4), window);
+    });
+
     // The background layer: a grey outline to trace over.
     let back: Vec<PathEl> = glyph.background.iter().flat_map(|c| c.path()).collect();
     if !back.is_empty() {

@@ -1,7 +1,7 @@
 //! PostScript Type 1 fonts (`.pfb` and `.pfa`): the clear-text header, the
 //! eexec-encrypted private dictionary, and its charstrings run into cubic
 //! outlines. Flex becomes its two curves, `seac` accented glyphs become a
-//! base and an accent component, and hints are dropped.
+//! base and an accent component, and stem hints are kept per glyph.
 
 use std::path::Path;
 
@@ -98,6 +98,9 @@ struct Machine<'a> {
     current: Vec<Point>,
     flex: Option<Vec<(f32, f32)>>,
     seac: Option<(f32, f32, f32, usize, usize)>,
+    stems: crate::pshints::Stems,
+    /// Left sidebearing point from `hsbw`/`sbw`; vstems are relative to it.
+    lsb: f32,
     ops: usize,
 }
 
@@ -176,11 +179,15 @@ impl Machine<'_> {
             let a = |k: usize| s.get(k).copied().unwrap_or(0.0);
             match op {
                 13 => {
-                    (self.x, self.y, self.advance) = (a(0), 0.0, a(1));
+                    (self.x, self.y, self.advance, self.lsb) = (a(0), 0.0, a(1), a(0));
                 }
                 107 => {
-                    (self.x, self.y, self.advance) = (a(0), a(1), a(2));
+                    (self.x, self.y, self.advance, self.lsb) = (a(0), a(1), a(2), a(0));
                 }
+                1 => self.stems.add(true, a(0), a(1)),
+                3 => self.stems.add(false, self.lsb + a(0), a(1)),
+                102 => (0..3).for_each(|k| self.stems.add(true, a(2 * k), a(2 * k + 1))),
+                101 => (0..3).for_each(|k| self.stems.add(false, self.lsb + a(2 * k), a(2 * k + 1))),
                 21 => self.move_to(a(0), a(1)),
                 22 => self.move_to(a(0), 0.0),
                 4 => self.move_to(0.0, a(0)),
@@ -331,7 +338,7 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
     let glyphs: Vec<Glyph> = programs
         .iter()
         .map(|(name, code)| {
-            let mut m = Machine { subrs: &subrs, stack: Vec::new(), ps: Vec::new(), x: 0.0, y: 0.0, advance: 0.0, contours: Vec::new(), current: Vec::new(), flex: None, seac: None, ops: 0 };
+            let mut m = Machine { subrs: &subrs, stack: Vec::new(), ps: Vec::new(), x: 0.0, y: 0.0, advance: 0.0, contours: Vec::new(), current: Vec::new(), flex: None, seac: None, stems: Default::default(), lsb: 0.0, ops: 0 };
             m.run(code, 0);
             m.finish();
             // seac draws a StandardEncoding base and accent, the accent's
@@ -342,7 +349,7 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
                     .filter_map(|(code, dx, dy)| Some(Component { base: crate::agl::standard_encoding(code)?.to_string(), transform: [1.0, 0.0, 0.0, 1.0, dx, dy] }))
                     .collect()
             });
-            Glyph { name: name.clone(), unicodes: crate::agl::unicode(name).into_iter().collect(), advance: m.advance, contours: m.contours, components, ..Default::default() }
+            Glyph { name: name.clone(), unicodes: crate::agl::unicode(name).into_iter().collect(), advance: m.advance, contours: m.contours, components, stems: m.stems, ..Default::default() }
         })
         .collect();
 

@@ -103,6 +103,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     let (vmtx, vorg) = (font.vmtx().ok(), font.vorg().ok());
     let glyf = font.glyf().ok().zip(font.loca(None).ok());
     let outlines = font.outline_glyphs();
+    let mut stems = if glyf.is_none() { cff_stems(&font, count).unwrap_or_default() } else { Vec::new() };
     let glyphs = (0..count)
         .map(|gid| {
             let id = GlyphId::new(gid);
@@ -147,6 +148,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
                 },
                 contours,
                 components,
+                stems: stems.get_mut(gid as usize).map(std::mem::take).unwrap_or_default(),
                 edited: false,
                 ..Default::default()
             })
@@ -464,6 +466,41 @@ impl OutlinePen for ContourPen {
             }
         }
     }
+}
+
+/// Each glyph's `hstem`/`vstem` hints from the CFF charstrings.
+fn cff_stems(font: &FontRef, count: u32) -> Option<Vec<crate::pshints::Stems>> {
+    use read_fonts::ps::charstring::CommandSink;
+    use read_fonts::types::Fixed;
+    #[derive(Default)]
+    struct Sink(crate::pshints::Stems);
+    impl CommandSink for Sink {
+        fn move_to(&mut self, _: Fixed, _: Fixed) {}
+        fn line_to(&mut self, _: Fixed, _: Fixed) {}
+        fn curve_to(&mut self, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed) {}
+        fn close(&mut self) {}
+        // read-fonts passes both edges of the stem, not position and width.
+        fn hstem(&mut self, lo: Fixed, hi: Fixed) {
+            self.0.add(true, lo.to_f32(), hi.to_f32() - lo.to_f32());
+        }
+        fn vstem(&mut self, lo: Fixed, hi: Fixed) {
+            self.0.add(false, lo.to_f32(), hi.to_f32() - lo.to_f32());
+        }
+    }
+    let data = font.table_data(read_fonts::types::Tag::new(b"CFF "))?;
+    let cff = read_fonts::ps::cff::CffFontRef::new(data.as_bytes(), 0, None).ok()?;
+    Some(
+        (0..count)
+            .map(|g| {
+                let gid = GlyphId::new(g);
+                let mut sink = Sink::default();
+                if let Some(sub) = cff.subfont_index(gid).and_then(|i| cff.subfont(i, &[]).ok()) {
+                    let _ = cff.evaluate_charstring(&sub, gid, &[], &mut sink);
+                }
+                sink.0
+            })
+            .collect(),
+    )
 }
 
 fn cff_contours(outlines: &skrifa::outline::OutlineGlyphCollection, id: GlyphId) -> Vec<Contour> {

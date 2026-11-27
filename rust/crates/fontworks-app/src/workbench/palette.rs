@@ -78,9 +78,11 @@ enum ArgKind {
     Face,
     Layer,
     Italic,
+    HStem,
+    VStem,
 }
 
-const ARG_COMMANDS: [(&str, ArgKind); 19] = [
+const ARG_COMMANDS: [(&str, ArgKind); 21] = [
     ("scale", ArgKind::Scale),
     ("rotate", ArgKind::Rotate),
     ("slant", ArgKind::Slant),
@@ -100,6 +102,8 @@ const ARG_COMMANDS: [(&str, ArgKind); 19] = [
     ("face", ArgKind::Face),
     ("layer", ArgKind::Layer),
     ("italic", ArgKind::Italic),
+    ("hstem", ArgKind::HStem),
+    ("vstem", ArgKind::VStem),
 ];
 
 const COLORS: [(&str, &str); 7] =
@@ -134,6 +138,8 @@ fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
             None => format!("Reencode to {}", if arg.is_empty() { "Mac Roman, 1250, 8859-5, KOI8-R…" } else { &arg }),
         },
         ArgKind::Face => format!("Open face {} of the collection", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::HStem => format!("Add horizontal stem hint {}", if arg.is_empty() { "bottom height…" } else { &arg }),
+        ArgKind::VStem => format!("Add vertical stem hint {}", if arg.is_empty() { "left width…" } else { &arg }),
         ArgKind::Italic => format!("Make the font italic at {}°", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Layer => format!("Edit layer {}", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Color => format!("Color glyph {}", if arg.is_empty() { COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ") } else { arg.clone() }),
@@ -149,7 +155,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 54] = [
+const COMMANDS: [Command; 56] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
     Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
@@ -187,6 +193,11 @@ const COMMANDS: [Command; 54] = [
     Command { group: "Spacing", name: "Auto kern lowercase", keys: "", run: Run::AutoKern(false) },
     Command { group: "Hints", name: "Measure PostScript hints", keys: "", run: Run::MeasureHints },
     Command { group: "Hints", name: "Autohint TrueType", keys: "", run: Run::Autohint },
+    Command { group: "Hints", name: "Autohint PostScript stems", keys: "", run: Run::Glyph(|f, g, _| {
+        let outline: Vec<_> = g.contours.iter().flat_map(|c| c.path()).collect();
+        g.stems = fontworks_core::pshints::autohint(&outline, f.info.units_per_em);
+    }) },
+    Command { group: "Hints", name: "Clear PostScript stems", keys: "", run: Run::Glyph(|_, g, _| g.stems = Default::default()) },
     Command { group: "Layers", name: "Edit background layer", keys: "", run: Run::ToggleBackground },
     Command { group: "Layers", name: "Edit foreground", keys: "", run: Run::EditForeground },
     Command { group: "Layers", name: "Copy foreground to background", keys: "", run: Run::Glyph(|_, g, _| g.background = g.contours.clone()) },
@@ -617,6 +628,18 @@ impl Workbench {
                     }),
                     None => self.message = Some((format!("Colors are {}", COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")), true)),
                 }
+            }
+            ArgKind::HStem | ArgKind::VStem => {
+                let v: Vec<f32> = arg.replace('−', "-").split_whitespace().filter_map(|t| t.parse().ok()).collect();
+                let [at, width] = v[..] else {
+                    self.message = Some(("Type a position and a width, as in hstem 0 20".into(), true));
+                    return;
+                };
+                let horizontal = matches!(kind, ArgKind::HStem);
+                glyph_op(self, cx, &|g, _| {
+                    g.stems.add(horizontal, at, width);
+                    Ok(())
+                });
             }
             ArgKind::Italic => {
                 let Ok(angle) = arg.trim().parse::<f32>() else {

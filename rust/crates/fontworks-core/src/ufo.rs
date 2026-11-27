@@ -37,6 +37,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
             background: background.and_then(|l| l.get_glyph(g.name())).map_or_else(Vec::new, |b| contours_in(&b.contours)),
             layers: named.iter().filter_map(|l| l.get_glyph(g.name()).map(|b| (l.name().to_string(), contours_in(&b.contours)))).collect(),
             mark: g.lib.get("public.markColor").and_then(|v| v.as_string()).map(str::to_string),
+            stems: g.lib.get(crate::pshints::GLYPH_KEY).map(crate::pshints::Stems::from_plist).unwrap_or_default(),
             components: g
                 .components
                 .iter()
@@ -240,6 +241,11 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
             None => {
                 out.lib.remove("public.markColor");
             }
+        }
+        if g.stems.is_empty() {
+            out.lib.remove(crate::pshints::GLYPH_KEY);
+        } else {
+            out.lib.insert(crate::pshints::GLYPH_KEY.into(), g.stems.to_plist());
         }
         out.components = g
             .components

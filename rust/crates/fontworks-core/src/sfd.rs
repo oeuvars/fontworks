@@ -287,6 +287,29 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                         }
                     }
                 }
+                "HStem" | "VStem" => {
+                    // `start width[G][<mask overlaps>]`: angle brackets list
+                    // where the stem is active, G marks a ghost hint, kept as
+                    // a negative width the way Type 2 writes it.
+                    let mut text = String::new();
+                    let mut depth = 0;
+                    l[6..].chars().for_each(|c| match c {
+                        '<' => depth += 1,
+                        '>' => {
+                            depth -= 1;
+                            text.push(' ');
+                        }
+                        _ if depth == 0 => text.push(c),
+                        _ => {}
+                    });
+                    let tokens: Vec<&str> = text.split_whitespace().collect();
+                    tokens.chunks(2).filter(|c| c.len() == 2).for_each(|c| {
+                        let ghost = c[1].ends_with('G');
+                        if let (Ok(at), Ok(w)) = (c[0].parse::<f32>(), c[1].trim_end_matches('G').parse::<f32>()) {
+                            raw.glyph.stems.add(key == "HStem", at, if ghost { -w } else { w });
+                        }
+                    });
+                }
                 "Width" => raw.glyph.advance = nums(&l[6..]).first().copied().unwrap_or(0.0),
                 "VWidth" => raw.glyph.height = nums(&l[7..]).first().copied(),
                 "Refer" | "Ref" => {

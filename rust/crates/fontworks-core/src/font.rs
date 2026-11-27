@@ -70,6 +70,9 @@ pub struct Glyph {
     pub layers: std::collections::BTreeMap<String, Vec<Contour>>,
     /// Glyph colour as UFO `public.markColor`: "r,g,b,a", each 0 to 1.
     pub mark: Option<String>,
+    /// PostScript stem hints (UFO glyph lib `public.postscript.hints`,
+    /// CFF and Type 1 `hstem`/`vstem`, SFD `HStem`/`VStem`).
+    pub stems: crate::pshints::Stems,
     /// A TrueType program typed in by hand; `None` keeps the source's.
     pub instructions: Option<Vec<u8>>,
     /// Changed since the font was opened. Saving rewrites only these glyphs

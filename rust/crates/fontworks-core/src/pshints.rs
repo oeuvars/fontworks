@@ -20,6 +20,124 @@ pub struct PsHints {
     pub stem_snap_v: Vec<f32>,
 }
 
+/// The UFO glyph lib key for PostScript hints (as psautohint writes it).
+pub const GLYPH_KEY: &str = "public.postscript.hints";
+
+/// One glyph's stem hints as (position, width): horizontal stems by bottom
+/// edge and height, vertical stems by left edge and width. Ghost hints keep
+/// their negative widths (-20 top, -21 bottom).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stems {
+    pub h: Vec<(f32, f32)>,
+    pub v: Vec<(f32, f32)>,
+}
+
+impl Stems {
+    pub fn is_empty(&self) -> bool {
+        self.h.is_empty() && self.v.is_empty()
+    }
+
+    /// Adds a stem unless it is there already; keeps each list sorted.
+    pub fn add(&mut self, horizontal: bool, at: f32, width: f32) {
+        let list = if horizontal { &mut self.h } else { &mut self.v };
+        if !list.iter().any(|&(a, w)| (a - at).abs() < 0.5 && (w - width).abs() < 0.5) {
+            list.push((at, width));
+            list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+    }
+
+    /// The UFO glyph lib form (`public.postscript.hints`, one hint set).
+    pub fn to_plist(&self) -> plist::Value {
+        let stems: Vec<plist::Value> = self
+            .h
+            .iter()
+            .map(|(a, w)| format!("hstem {} {}", fmt(*a), fmt(*w)))
+            .chain(self.v.iter().map(|(a, w)| format!("vstem {} {}", fmt(*a), fmt(*w))))
+            .map(plist::Value::String)
+            .collect();
+        let mut set = plist::Dictionary::new();
+        set.insert("pointTag".into(), plist::Value::String(String::new()));
+        set.insert("stems".into(), plist::Value::Array(stems));
+        let mut d = plist::Dictionary::new();
+        d.insert("formatVersion".into(), plist::Value::String("1".into()));
+        d.insert("hintSetList".into(), plist::Value::Array(vec![plist::Value::Dictionary(set)]));
+        plist::Value::Dictionary(d)
+    }
+
+    /// Reads every hint set's stems from `public.postscript.hints`.
+    pub fn from_plist(v: &plist::Value) -> Stems {
+        let mut s = Stems::default();
+        v.as_dictionary()
+            .and_then(|d| d.get("hintSetList"))
+            .and_then(|l| l.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|set| set.as_dictionary()?.get("stems")?.as_array())
+            .flatten()
+            .filter_map(|t| t.as_string())
+            .for_each(|t| {
+                let parts: Vec<&str> = t.split_whitespace().collect();
+                if let [kind, a, w] = parts[..]
+                    && let (Ok(a), Ok(w)) = (a.parse(), w.parse())
+                {
+                    match kind {
+                        "hstem" => s.add(true, a, w),
+                        "vstem" => s.add(false, a, w),
+                        _ => {}
+                    }
+                }
+            });
+        s
+    }
+}
+
+fn fmt(v: f32) -> String {
+    if v.fract() == 0.0 { format!("{}", v as i32) } else { format!("{v}") }
+}
+
+/// Finds a glyph's stems from its outline, as Auto Hint does: at every
+/// on-curve point where the outline runs flat (a horizontal edge for
+/// `hstem`, a vertical one for `vstem`), the ink run across that edge is a
+/// stem when it starts or ends there and is at most a quarter em thick.
+pub fn autohint(outline: &[PathEl], units_per_em: f32) -> Stems {
+    let segs = segments(outline);
+    let limit = units_per_em * 0.25;
+    let mut stems = Stems::default();
+    // Flat edges: segments that run (nearly) along one axis, at least 8 units long.
+    [true, false].into_iter().for_each(|horizontal| {
+        let edges: Vec<(f32, f32)> = segs
+            .iter()
+            .filter_map(|&(a, b)| {
+                let (along, across) = if horizontal { ((a.0, b.0), (a.1, b.1)) } else { ((a.1, b.1), (a.0, b.0)) };
+                ((across.0 - across.1).abs() < 0.5 && (along.0 - along.1).abs() >= 8.0).then(|| ((along.0 + along.1) / 2.0, across.0))
+            })
+            .collect();
+        edges.iter().for_each(|&(mid, at)| {
+            spans(&segs, mid, horizontal).into_iter().for_each(|(lo, hi)| {
+                let w = hi - lo;
+                if w >= 1.0 && w <= limit && ((lo - at).abs() < 0.5 || (hi - at).abs() < 0.5) {
+                    stems.add(horizontal, lo.round(), w.round());
+                }
+            });
+        });
+    });
+    // Overlapping hints of one direction conflict without hint
+    // replacement; keep the narrower of any two that overlap.
+    [&mut stems.h, &mut stems.v].into_iter().for_each(|list| {
+        let mut kept: Vec<(f32, f32)> = Vec::new();
+        let mut by_width = list.clone();
+        by_width.sort_by(|a, b| a.1.total_cmp(&b.1));
+        by_width.into_iter().for_each(|(a, w)| {
+            if !kept.iter().any(|&(b, v)| a < b + v && b < a + w) {
+                kept.push((a, w));
+            }
+        });
+        kept.sort_by(|a, b| a.0.total_cmp(&b.0));
+        *list = kept;
+    });
+    stems
+}
+
 /// Flattened outline segments of one glyph.
 pub(crate) fn segments(els: &[PathEl]) -> Vec<((f32, f32), (f32, f32))> {
     let mut out = Vec::new();
@@ -204,5 +322,31 @@ mod tests {
         let (hs, vs) = (h.stem_snap_h[0], h.stem_snap_v[h.stem_snap_v.len() - 1]);
         assert!(vs > hs * 1.5, "h {:?} v {:?}", h.stem_snap_h, h.stem_snap_v);
         assert_eq!(parse_list(&list_text(&h.blue_values)).unwrap(), h.blue_values);
+    }
+
+    #[test]
+    fn glyph_stems_load_from_every_format_round_trip_and_autohint() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fonts/");
+        // CFF charstrings.
+        let stix = crate::open("/System/Library/Fonts/Supplemental/STIXGeneral.otf").unwrap();
+        assert_eq!(stix.glyph("n").unwrap().stems, Stems { h: vec![(0.0, 20.0), (405.0, 55.0)], v: vec![(80.0, 84.0), (340.0, 84.0)] });
+        // FontForge SFD, masks and ghost hints included: Ambrosia's first
+        // glyph with hints lists `0 21G` as a ghost.
+        let sfd = crate::open(format!("{root}Ambrosia.sfd")).unwrap();
+        assert!(sfd.glyphs.iter().any(|g| g.stems.h.iter().any(|&(a, w)| a == 0.0 && w == -21.0)));
+        assert!(sfd.glyphs.iter().any(|g| g.stems.v.contains(&(72.0, 84.0))));
+        // Type 1 charstrings.
+        let t1 = crate::open(format!("{root}cmbsy10.pfb")).unwrap();
+        assert!(t1.glyphs.iter().filter(|g| !g.stems.is_empty()).count() > 50);
+        // UFO glyph lib round trip.
+        let stems = Stems { h: vec![(0.0, 20.0), (700.0, -20.0)], v: vec![(50.5, 80.0)] };
+        assert_eq!(Stems::from_plist(&stems.to_plist()), stems);
+        // Autohint: Georgia H has two vertical stems and a crossbar.
+        let georgia = crate::open("/System/Library/Fonts/Supplemental/Georgia.ttf").unwrap();
+        let i = georgia.index_of_char('H').unwrap();
+        let auto = autohint(&georgia.outline(i), georgia.info.units_per_em);
+        assert_eq!(auto.v.len(), 2, "{auto:?}");
+        assert!(auto.v.iter().all(|s| (150.0..260.0).contains(&s.1)), "{auto:?}");
+        assert!(auto.h.iter().any(|&(a, _)| a > 500.0 && a < 900.0), "crossbar {auto:?}");
     }
 }
