@@ -79,7 +79,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     let glyph_names = font.glyph_names();
     let cid = cid_keyed(&font, count);
     let mut names: Vec<String> = match &cid {
-        Some((_, cids)) => cids.iter().map(|c| format!("cid{c:05}")).collect(),
+        Some((_, cids, _)) => cids.iter().map(|c| format!("cid{c:05}")).collect(),
         None => (0..count).map(|gid| glyph_names.get(GlyphId::new(gid)).map_or_else(|| format!("glyph{gid:05}"), |n| n.as_str().to_string())).collect(),
     };
     // Glyph names must be unique; broken post tables repeat them.
@@ -165,6 +165,9 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     font.vkerning = vkerning;
     font.programs = programs;
     font.glyphs.iter_mut().zip(anchors).for_each(|(g, a)| g.anchors = a);
+    if let Some((_, _, fds)) = &cid {
+        font.glyphs.iter_mut().zip(fds).for_each(|(g, fd)| g.fd = *fd);
+    }
     font.cid = cid.map(|c| c.0);
     (font.math, font.base, font.jstf) = (math, base, jstf);
     Ok(font)
@@ -261,7 +264,7 @@ fn cff_private(font: &FontRef) -> Option<crate::pshints::PsHints> {
 /// For a CID-keyed CFF font: its registry, ordering and supplement, and
 /// each glyph's CID from the charset (glyphs are named `cidNNNNN` after it,
 /// the way AFDKO names them).
-fn cid_keyed(font: &FontRef, count: u32) -> Option<(crate::font::Cid, Vec<u16>)> {
+fn cid_keyed(font: &FontRef, count: u32) -> Option<(crate::font::Cid, Vec<u16>, Vec<Option<u16>>)> {
     use read_fonts::FontRead;
     use read_fonts::ps::cff::dict::{Entry, entries};
     let data = font.table_data(read_fonts::types::Tag::new(b"CFF "))?;
@@ -282,7 +285,18 @@ fn cid_keyed(font: &FontRef, count: u32) -> Option<(crate::font::Cid, Vec<u16>)>
     };
     let charset = fref.charset()?;
     let cids = (0..count).map(|g| charset.string_id(GlyphId::new(g)).map_or(g as u16, |s| s.to_u16())).collect();
-    Some((crate::font::Cid { registry: text(registry), ordering: text(ordering), supplement: supplement.to_f32() as i32 }, cids))
+    // Font dict names from the FDArray, and which one each glyph uses.
+    let fds = entries(top, None)
+        .flatten()
+        .find_map(|e| if let Entry::FdArrayOffset(o) = e { Some(o) } else { None })
+        .and_then(|at| read_fonts::ps::cff::index::Index1::read(read_fonts::FontData::new(data.as_bytes().get(at..)?)).ok())
+        .map_or_else(Vec::new, |index| {
+            (0..index.count() as usize)
+                .map(|i| index.get(i).and_then(|d| entries(d, None).flatten().find_map(|e| if let Entry::FontName(s) = e { Some(text(s)) } else { None })).unwrap_or_else(|| format!("FD {i}")))
+                .collect()
+        });
+    let fd_of = (0..count).map(|g| fref.subfont_index(GlyphId::new(g)).map(|i| i as u16)).collect();
+    Some((crate::font::Cid { registry: text(registry), ordering: text(ordering), supplement: supplement.to_f32() as i32, fds }, cids, fd_of))
 }
 
 /// Glyph pairs from format 0 subtables of the old `kern` table.

@@ -28,6 +28,8 @@ pub enum Filter {
     Empty,
     Composite,
     Script(Script),
+    /// A CID-keyed font's font dict (FontForge's subfont).
+    FontDict(u16),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +79,7 @@ impl Filter {
             Filter::Empty => is_empty(g),
             Filter::Composite => is_composite(g),
             Filter::Script(s) => Script::of(g.category()) == Some(s),
+            Filter::FontDict(fd) => g.fd == Some(fd),
         }
     }
 

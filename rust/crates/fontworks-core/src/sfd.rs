@@ -92,19 +92,69 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
     let text = std::fs::read_to_string(path)?;
     // A Multiple Master file opened as one font is its blended instance,
     // the last subfont.
+    if let Some((header, parts)) = sub_parts(&text, "BeginSubFonts:") {
+        return parse_cid(&header, &parts, path);
+    }
     match mm_parts(&text) {
         Some((_, parts)) => parse(parts.last().map_or("", String::as_str), path),
         None => parse(&text, path),
     }
 }
 
+/// A FontForge CID-keyed SFD: the master header names the character
+/// collection, and each subfont (a font dict) holds the glyphs at their
+/// CIDs, its `Encoding:` lines giving each glyph's CID. Glyphs merge in CID
+/// order, named `cidNNNNN` as in a CID-keyed CFF, each remembering its
+/// font dict.
+fn parse_cid(header: &[&str], parts: &[String], path: &Path) -> Result<Font, LoadError> {
+    let field = |k: &str| header.iter().find_map(|l| l.strip_prefix(k)).map(str::trim).unwrap_or("");
+    let mut master = parse(&header.join("\n"), path)?;
+    let mut glyphs: Vec<(u32, Glyph)> = Vec::new();
+    let mut fds = Vec::new();
+    parts.iter().enumerate().try_for_each(|(fd, part)| {
+        // StartChar name, then its Encoding: CID unicode gid.
+        let mut cids: HashMap<String, u32> = HashMap::new();
+        let mut name = "";
+        part.lines().for_each(|l| {
+            if let Some(n) = l.strip_prefix("StartChar: ") {
+                name = n.trim();
+            } else if let Some(e) = l.strip_prefix("Encoding: ") {
+                if let Some(cid) = e.split_whitespace().next().and_then(|c| c.parse().ok()) {
+                    cids.insert(name.to_string(), cid);
+                }
+            }
+        });
+        let sub = parse(part, path)?;
+        fds.push(if sub.info.postscript_name.is_empty() { format!("FD {fd}") } else { sub.info.postscript_name.clone() });
+        sub.glyphs.into_iter().for_each(|g| {
+            if let Some(&cid) = cids.get(&g.name) {
+                glyphs.push((cid, Glyph { name: format!("cid{cid:05}"), fd: Some(fd as u16), ..g }));
+            }
+        });
+        Ok::<_, LoadError>(())
+    })?;
+    glyphs.sort_by_key(|(cid, _)| *cid);
+    glyphs.dedup_by_key(|(cid, _)| *cid);
+    let mut font = Font::new(master.info.clone(), String::new(), glyphs.into_iter().map(|(_, g)| g).collect(), path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::default());
+    master.glyphs.clear();
+    font.cid = Some(crate::font::Cid { registry: field("Registry:").to_string(), ordering: field("Ordering:").to_string(), supplement: field("Supplement:").parse().unwrap_or(0), fds });
+    Ok(font)
+}
+
 /// The header lines before `BeginMMFonts` and each subfont as its own SFD.
 fn mm_parts(text: &str) -> Option<(Vec<&str>, Vec<String>)> {
+    sub_parts(text, "BeginMMFonts:")
+}
+
+/// The header lines before `marker` and each subfont after it as its own
+/// SFD, up to `EndSubFonts` for CID fonts. A Multiple Master file runs on
+/// past `EndMMFonts` into its blended instance, which becomes the last part.
+fn sub_parts<'a>(text: &'a str, marker: &str) -> Option<(Vec<&'a str>, Vec<String>)> {
     let lines: Vec<&str> = text.lines().collect();
-    let start = lines.iter().position(|l| l.starts_with("BeginMMFonts:"))?;
+    let start = lines.iter().position(|l| l.starts_with(marker))?;
     let mut parts = Vec::new();
     let mut current = vec!["SplineFontDB: 3.0"];
-    lines[start + 1..].iter().for_each(|l| {
+    lines[start + 1..].iter().take_while(|l| **l != "EndSubFonts").for_each(|l| {
         if *l == "EndSplineFont" {
             parts.push(current.join("\n"));
             current = vec!["SplineFontDB: 3.0"];
@@ -435,6 +485,28 @@ mod tests {
     use super::*;
 
     const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fonts/");
+
+    #[test]
+    fn cid_sfd_subfonts_merge_in_cid_order_with_their_font_dicts() {
+        let font = load(Path::new(&format!("{DIR}CidSample.sfd"))).unwrap();
+        let cid = font.cid.as_ref().unwrap();
+        assert_eq!((cid.to_string().as_str(), cid.fds.len()), ("Adobe-Identity-0", 2));
+        assert_eq!(cid.fds[1], "FontworksCIDSample-Regular-Ideographs");
+        let names: Vec<&str> = font.glyphs.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["cid00000", "cid00001", "cid00002", "cid00003", "cid00007"]);
+        let fd: Vec<Option<u16>> = font.glyphs.iter().map(|g| g.fd).collect();
+        assert_eq!(fd, [Some(0), Some(0), Some(1), Some(0), Some(1)]);
+        assert_eq!(font.glyph("cid00002").unwrap().unicode(), Some('\u{4E00}'));
+        assert!(!font.glyph("cid00007").unwrap().contours.is_empty() && !font.glyph("cid00007").unwrap().stems.is_empty());
+        assert_eq!(font.info.postscript_name, "FontworksCIDSample-Regular");
+        // Kept through a UFO.
+        let dir = std::env::temp_dir().join(format!("fontworks-test-{}-cidsfd", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::save_ufo(&font, dir.join("C.ufo")).unwrap();
+        let back = crate::open(dir.join("C.ufo")).unwrap();
+        assert_eq!((back.cid.as_ref(), back.glyphs.iter().map(|g| g.fd).collect::<Vec<_>>()), (Some(cid), fd));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn imports_old_and_new_sfd_with_references_and_kerning() {

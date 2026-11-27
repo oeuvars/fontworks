@@ -16,6 +16,8 @@ use crate::{LoadError, SaveError};
 
 /// The character collection of a CID-keyed font (no UFO standard key).
 const CID_KEY: &str = "com.fontworks.cid";
+/// A CID-keyed glyph's font dict index.
+const FD_KEY: &str = "com.fontworks.fd";
 
 pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     let ufo = norad::Font::load(path)?;
@@ -37,6 +39,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
             background: background.and_then(|l| l.get_glyph(g.name())).map_or_else(Vec::new, |b| contours_in(&b.contours)),
             layers: named.iter().filter_map(|l| l.get_glyph(g.name()).map(|b| (l.name().to_string(), contours_in(&b.contours)))).collect(),
             mark: g.lib.get("public.markColor").and_then(|v| v.as_string()).map(str::to_string),
+            fd: g.lib.get(FD_KEY).and_then(plist::Value::as_unsigned_integer).map(|v| v as u16),
             stems: g.lib.get(crate::pshints::GLYPH_KEY).map(crate::pshints::Stems::from_plist).unwrap_or_default(),
             components: g
                 .components
@@ -83,7 +86,9 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     let jstf = ufo.lib.get(crate::jstf::LIB_KEY).map(crate::jstf::from_plist).unwrap_or_default();
     let cid = ufo.lib.get(CID_KEY).and_then(plist::Value::as_dictionary).map(|d| {
         let text = |k: &str| d.get(k).and_then(plist::Value::as_string).unwrap_or_default().to_string();
-        crate::font::Cid { registry: text("registry"), ordering: text("ordering"), supplement: d.get("supplement").and_then(plist::Value::as_signed_integer).unwrap_or(0) as i32 }
+        crate::font::Cid { registry: text("registry"), ordering: text("ordering"), supplement: d.get("supplement").and_then(plist::Value::as_signed_integer).unwrap_or(0) as i32,
+            fds: d.get("fontDicts").and_then(plist::Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(|n| n.as_string().map(str::to_string)).collect()),
+        }
     });
     let vkerning = ufo.lib.get(crate::kerning::vertical::LIB_KEY).map(crate::kerning::vertical::from_plist).unwrap_or_default();
     let programs = ufo.lib.get(crate::hinting::FONT_KEY).and_then(crate::hinting::Programs::from_plist);
@@ -173,6 +178,7 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
             ("registry", plist::Value::String(c.registry.clone())),
             ("ordering", plist::Value::String(c.ordering.clone())),
             ("supplement", plist::Value::Integer((c.supplement as i64).into())),
+            ("fontDicts", plist::Value::Array(c.fds.iter().cloned().map(plist::Value::String).collect())),
         ]))
     });
     let programs = font.programs.as_ref().map(crate::hinting::Programs::to_plist);
@@ -301,6 +307,10 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         let Some(out) = layer.get_glyph_mut(g.name.as_str()) else { return };
         out.anchors.retain(|a| !a.name.as_ref().is_some_and(|n| n.starts_with("math.")));
         out.lib.remove(crate::tables::MATH_VARIANTS_KEY);
+        match g.fd {
+            Some(fd) => drop(out.lib.insert(FD_KEY.into(), plist::Value::Integer((fd as u64).into()))),
+            None => drop(out.lib.remove(FD_KEY)),
+        }
         if let Some(m) = &anchored {
             crate::tables::math_anchors(m, &g.name, g.advance).into_iter().for_each(|(n, x, y)| out.anchors.push(norad::Anchor::new(x as f64, y as f64, Name::new(&n).ok(), None, None)));
             if let Some(v) = crate::tables::variants_to_plist(m, &g.name) {

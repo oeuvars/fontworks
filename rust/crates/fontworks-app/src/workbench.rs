@@ -480,6 +480,17 @@ impl Workbench {
                             .map(|s| filter_nav(self, s.label(), Filter::Script(*s), cx))
                             .collect::<Vec<_>>(),
                     )
+                    // CID-keyed fonts: one view per font dict, named by the
+                    // part after the font name (`…-Ideographs`).
+                    .when_some(font.cid.as_ref().filter(|c| c.fds.len() > 1), |d, cid| {
+                        d.child(hr()).child(group("Font dicts")).children(
+                            cid.fds
+                                .iter()
+                                .enumerate()
+                                .map(|(i, name)| filter_nav(self, name.rsplit('-').next().unwrap_or(name), Filter::FontDict(i as u16), cx))
+                                .collect::<Vec<_>>(),
+                        )
+                    })
             })
             .into_any_element()
     }

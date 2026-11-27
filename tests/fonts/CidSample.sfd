@@ -1,0 +1,118 @@
+SplineFontDB: 3.0
+FontName: FontworksCIDSample-Regular
+FullName: Fontworks CID Sample Regular
+FamilyName: Fontworks CID Sample
+Weight: Regular
+Version: 1.000
+Ascent: 880
+Descent: 120
+Registry: Adobe
+Ordering: Identity
+Supplement: 0
+CIDVersion: 1
+BeginSubFonts: 2 10
+SplineFontDB: 3.0
+FontName: FontworksCIDSample-Regular-Alphabetic
+FullName: FontworksCIDSample-Regular-Alphabetic
+FamilyName: Fontworks CID Sample
+Weight: Regular
+Ascent: 880
+Descent: 120
+LayerCount: 2
+Layer: 0 0 "Back" 1
+Layer: 1 0 "Fore" 0
+BeginChars: 10 3
+
+StartChar: .notdef
+Encoding: 0 -1 0
+Width: 1000
+Flags: W
+HStem: 0 60
+VStem: 50 70
+Fore
+SplineSet
+50 0 m 1
+ 50 800 l 1
+ 950 800 l 1
+ 950 0 l 1
+ 50 0 l 1
+EndSplineSet
+EndChar
+StartChar: cid-1
+Encoding: 1 65 1
+Width: 1000
+Flags: W
+HStem: 0 60
+VStem: 100 70
+Fore
+SplineSet
+100 0 m 1
+ 100 700 l 1
+ 600 700 l 1
+ 600 0 l 1
+ 100 0 l 1
+EndSplineSet
+EndChar
+StartChar: cid-3
+Encoding: 3 67 3
+Width: 1000
+Flags: W
+HStem: 0 60
+VStem: 120 70
+Fore
+SplineSet
+120 0 m 1
+ 120 700 l 1
+ 640 700 l 1
+ 640 0 l 1
+ 120 0 l 1
+EndSplineSet
+EndChar
+EndChars
+EndSplineFont
+SplineFontDB: 3.0
+FontName: FontworksCIDSample-Regular-Ideographs
+FullName: FontworksCIDSample-Regular-Ideographs
+FamilyName: Fontworks CID Sample
+Weight: Regular
+Ascent: 880
+Descent: 120
+LayerCount: 2
+Layer: 0 0 "Back" 1
+Layer: 1 0 "Fore" 0
+BeginChars: 10 2
+
+StartChar: cid-2
+Encoding: 2 19968 2
+Width: 1000
+Flags: W
+HStem: -60 60
+VStem: 80 70
+Fore
+SplineSet
+80 -60 m 1
+ 80 820 l 1
+ 920 820 l 1
+ 920 -60 l 1
+ 80 -60 l 1
+EndSplineSet
+EndChar
+StartChar: cid-7
+Encoding: 7 20108 7
+Width: 1000
+Flags: W
+HStem: -50 60
+VStem: 90 70
+Fore
+SplineSet
+90 -50 m 1
+ 90 800 l 1
+ 910 800 l 1
+ 910 -50 l 1
+ 90 -50 l 1
+EndSplineSet
+EndChar
+EndChars
+EndSplineFont
+EndSubFonts
+EndSplineFont

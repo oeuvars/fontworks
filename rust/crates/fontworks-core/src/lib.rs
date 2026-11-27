@@ -203,6 +203,10 @@ mod tests {
         let font = open(ttc).unwrap();
         assert_eq!(font.cid.as_ref().map(|c| c.to_string()).as_deref(), Some("Adobe-Japan1-7"));
         assert!(font.glyphs.iter().all(|g| g.name.starts_with("cid")));
+        // Every glyph knows its font dict, and the dicts are named.
+        let fds = &font.cid.as_ref().unwrap().fds;
+        assert!(fds.len() > 1 && font.glyphs.iter().all(|g| g.fd.is_some_and(|fd| (fd as usize) < fds.len())), "{fds:?}");
+        assert!(font.glyphs.iter().filter_map(|g| g.fd).collect::<std::collections::BTreeSet<_>>().len() > 1);
         // A CID-keyed font's hint values come from its first font dict.
         assert!(!font.info.ps.blue_values.is_empty(), "{:?}", font.info.ps);
         // Names come from the charset: some CIDs differ from glyph ids.

@@ -14,6 +14,8 @@ pub struct Cid {
     pub registry: String,
     pub ordering: String,
     pub supplement: i32,
+    /// Font dict (FontForge subfont) names; glyphs point in with `fd`.
+    pub fds: Vec<String>,
 }
 
 impl std::fmt::Display for Cid {
@@ -73,6 +75,8 @@ pub struct Glyph {
     /// PostScript stem hints (UFO glyph lib `public.postscript.hints`,
     /// CFF and Type 1 `hstem`/`vstem`, SFD `HStem`/`VStem`).
     pub stems: crate::pshints::Stems,
+    /// The font dict a CID-keyed font's glyph belongs to (FDSelect).
+    pub fd: Option<u16>,
     /// A TrueType program typed in by hand; `None` keeps the source's.
     pub instructions: Option<Vec<u8>>,
     /// Changed since the font was opened. Saving rewrites only these glyphs
