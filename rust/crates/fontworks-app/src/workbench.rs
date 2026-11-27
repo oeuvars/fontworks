@@ -22,6 +22,7 @@ mod export;
 mod features;
 mod info;
 mod masters;
+mod palette;
 mod preview;
 mod problems;
 mod scripts;
@@ -31,9 +32,10 @@ pub(crate) enum Editing {
     Field(fontworks_core::info::Field, TextEdit),
     Features(TextEdit),
     Script(TextEdit),
+    Palette(TextEdit),
 }
 
-actions!(fontworks, [Open, Save, SaveAsUfo, Undo, Redo, OpenSelected, CloseTab, Export, RunScript]);
+actions!(fontworks, [Open, Save, SaveAsUfo, Undo, Redo, OpenSelected, CloseTab, Export, RunScript, Palette, CopyGlyph, PasteGlyph]);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -85,6 +87,9 @@ pub struct Workbench {
     export: Option<export::Sheet>,
     scripts: scripts::Library,
     ppem: u16,
+    palette: Option<palette::Palette>,
+    clipboard: Option<fontworks_core::Glyph>,
+    clipboard_width: Option<f32>,
     focus: FocusHandle,
 }
 
@@ -117,6 +122,9 @@ impl Workbench {
             export: None,
             scripts: scripts::Library::default(),
             ppem: 24,
+            palette: None,
+            clipboard: None,
+            clipboard_width: None,
             doc,
             editor,
             screen: if glyph.is_some() { Screen::Drawing } else { Screen::Glyphs },
@@ -719,6 +727,10 @@ impl Workbench {
     fn commit_editing(&mut self, cx: &mut Context<Self>) -> bool {
         match self.editing.take() {
             None => true,
+            Some(Editing::Palette(_)) => {
+                self.palette = None;
+                true
+            }
             Some(Editing::Script(t)) => {
                 self.scripts.set_current(t.text);
                 true
@@ -752,11 +764,14 @@ impl Workbench {
     }
 
     fn edit_key(&mut self, e: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if self.palette.is_some() && self.palette_key(e, cx) {
+            return true;
+        }
         let k = &e.keystroke;
         if k.modifiers.platform && k.key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                 match &mut self.editing {
-                    Some(Editing::Field(_, t)) | Some(Editing::Features(t)) | Some(Editing::Script(t)) => t.insert(&text),
+                    Some(Editing::Field(_, t)) | Some(Editing::Features(t)) | Some(Editing::Script(t)) | Some(Editing::Palette(t)) => t.insert(&text),
                     None => {}
                 }
                 cx.notify();
@@ -764,7 +779,15 @@ impl Workbench {
             return true;
         }
         let outcome = match &mut self.editing {
-            Some(Editing::Field(_, t)) | Some(Editing::Features(t)) | Some(Editing::Script(t)) => t.key(k),
+            Some(Editing::Field(_, t)) | Some(Editing::Features(t)) | Some(Editing::Script(t)) | Some(Editing::Palette(t)) => {
+                let o = t.key(k);
+                if matches!(self.editing, Some(Editing::Palette(_))) && o == Outcome::Changed
+                    && let Some(p) = &mut self.palette
+                {
+                    p.selected = 0;
+                }
+                o
+            }
             None => return false,
         };
         match outcome {
@@ -967,7 +990,7 @@ impl Render for Workbench {
         self.all_problems(cx);
         let title_bar = self.title_bar(cx);
         let sidebar = self.sidebar(cx);
-        let export_overlay = self.export_sheet(cx);
+        let export_overlay = self.export_sheet(cx).or_else(|| self.palette_view(cx));
         let content = match self.screen {
             Screen::Glyphs => self.glyphs_screen(window, cx).into_any_element(),
             Screen::Drawing => self.drawing_screen(cx).into_any_element(),
@@ -1023,7 +1046,11 @@ impl Render for Workbench {
 
         div()
             // Enter opens a glyph only on Glyphs; elsewhere it reaches the editors.
-            .key_context(if self.screen == Screen::Glyphs && self.editing.is_none() { "Glyphs" } else { "Workbench" })
+            .key_context(match (self.screen, self.editing.is_some()) {
+                (Screen::Glyphs, false) => "Glyphs",
+                (Screen::Drawing, false) => "Drawing",
+                _ => "Workbench",
+            })
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::save))
@@ -1038,6 +1065,9 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_tab(cx)))
             .on_action(cx.listener(|this, _: &Export, _, cx| this.open_export(cx)))
             .on_action(cx.listener(|this, _: &RunScript, _, cx| this.run_script(cx)))
+            .on_action(cx.listener(|this, _: &Palette, _, cx| this.open_palette(cx)))
+            .on_action(cx.listener(|this, _: &CopyGlyph, _, cx| this.copy_glyph(cx)))
+            .on_action(cx.listener(|this, _: &PasteGlyph, _, cx| this.paste_glyph(cx)))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
                 if this.editing.is_some() {
                     if this.edit_key(e, cx) {

@@ -9,6 +9,7 @@ pub mod family;
 pub mod info;
 pub mod kerning;
 pub mod layout;
+pub mod ops;
 pub mod problems;
 pub mod script;
 mod font;

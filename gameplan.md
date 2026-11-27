@@ -139,19 +139,20 @@ Each milestone ends in a state the user can test in the app on a real font. Do n
 
 **M7: FontForge parity.** SFD import, legacy formats, the remaining FontForge menu commands the user still wants. Make the list from FontForge's menus first, then cut it with the user.
 
-The list was built from the font view's menus in `fontforgeexe/fontview.c` (File, Edit, Element, Tools, Hints, Encoding, View, Metrics, CID, MM; about 300 commands), grouped into 16 areas, and put to the user on 27 Nov 2026. The user kept all 16. Order below is by value per effort; check items off as they ship.
+The list was built from the font view's menus in `fontforgeexe/fontview.c` (File, Edit, Element, Tools, Hints, Encoding, View, Metrics, CID, MM; about 300 commands), grouped into 16 areas, and put to the user on 27 Nov 2026. The user kept all 16. Order below is by value per effort; check items off as they ship (`[~]` is partly shipped, with what is missing).
 
 - [x] SFD import (`sfd.rs`): header names and metrics, glyphs with foreground splines (old `Fore` and new `SplineSet` forms, cubic and `Order2`), references (`Refer`/`Ref`), unicode values (`Encoding`, `AltUni2`), glyph kerning (`Kerns`, `KernsSLI[F[O]]`, `Kerns2`). Saves as a UFO beside the file. Not read yet: kerning classes, lookups and features, anchors, background layers, hints, instructions, `BDFChar` bitmaps.
-- [ ] Start screen, Prefs and the command palette from the v2 drafts
-- [ ] Clipboard: cut, copy, paste glyphs; paste into; copy width and bearings; copy reference
-- [ ] Remove overlap, intersect, find intersections (`linesweeper` or a port of `splineoverlap.c`)
-- [ ] Cleanup: simplify, add extrema, round to integers, correct direction, canonical start points
-- [ ] Transform dialog and expand stroke
-- [ ] Build composites: build accented/composite glyphs, unlink and correct references
-- [ ] Auto spacing: auto width, auto kern, kern by classes, set both bearings, center in width
+- [ ] Start screen and Prefs from the v2 drafts
+- [x] Command palette (Cmd-K): commands filtered as you type, Enter runs on the current glyph, Option-Enter on every glyph, one undo step per run
+- [~] Clipboard: copy and paste glyphs (Cmd-C/V on Glyphs and Drawing), copy and paste width. Not yet: cut, paste into, copy bearings, copy reference, system clipboard
+- [~] Remove overlap through `linesweeper` 0.5 (agrees with kurbo 0.13). Not yet: intersect, find intersections
+- [x] Cleanup: simplify (collinear and stacked points), add extrema, round to integers, correct direction (by nesting depth), canonical start points
+- [~] Transforms: flip horizontal and vertical, rotate 90°, scale 110%/90%, expand stroke (40 units, kurbo). Not yet: a Transform dialog with free values
+- [~] Build composites: build accented glyph from its name (base + mark, centred by bounds, `.case` marks for capitals), unlink references. Not yet: anchors, correct references, non-Latin composites
+- [~] Auto spacing: center in width. Not yet: auto width, auto kern, kern by classes
 - [ ] Layers: background layer, copy foreground to background, layer switching in Drawing
 - [ ] Encoding: reencode, add and remove slots, rename glyphs, namelists, glyph colors
-- [ ] Style effects: change weight, italic, oblique, condense/extend, small caps, sub/superscripts, outline, inline, shadow
+- [~] Style effects: oblique 12°, condense to 90%. Not yet: change weight, italic, small caps, sub/superscripts, outline, inline, shadow
 - [ ] Merge, interpolate and compare fonts
 - [ ] Legacy imports: Type 1 (`.pfa`/`.pfb`), BDF, Glyphs
 - [ ] Vertical metrics and vertical kerning
