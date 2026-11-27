@@ -1,0 +1,56 @@
+{
+ "direction": "Serpent of Cadmus",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "1.93 px",
+   "pass_at": ">= 1.5 px",
+   "ok": true
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "0 of 1",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "10.73:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "3.95:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.127",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.1269,
+   "ref": "refs/royal/animal-logo/animal-logo/25301964.jpg"
+  },
+  {
+   "score": 0.0998,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/14997403.jpg"
+  },
+  {
+   "score": 0.098,
+   "ref": "refs/arena/design-logomark-wordmark-symbol/29159057.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.3444,
+  "32": 0.3461,
+  "64": 0.3468,
+  "512": 0.3468
+ },
+ "ok": false
+}

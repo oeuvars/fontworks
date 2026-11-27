@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Crane of Hermes",
+ "idea": "Animal. Hyginus records that Mercury made the letters after watching cranes, whose flight draws letters across the sky. A crane in flight, neck straight, primaries fanned.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/crane.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "EB Garamond",
+  "weight": 500,
+  "tracking": 160
+ },
+ "lockup": {
+  "mark_scale": 2.0,
+  "gap": 0.7
+ },
+ "palette": {
+  "ink": "#14213d",
+  "accent": "#c9a227",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

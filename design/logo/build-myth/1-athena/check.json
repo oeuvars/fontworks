@@ -1,0 +1,56 @@
+{
+ "direction": "Athena Ergane",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "1.97 px",
+   "pass_at": ">= 1.5 px",
+   "ok": true
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "0 of 0",
+   "pass_at": "same as at 512 px",
+   "ok": true
+  },
+  {
+   "check": "ink on paper",
+   "value": "12.70:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "4.62:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.654",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.6538,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/21324274.png"
+  },
+  {
+   "score": 0.5467,
+   "ref": "refs/royal/animal-logo/animal-logo/25301964.jpg"
+  },
+  {
+   "score": 0.4236,
+   "ref": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/31795029.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.5441,
+  "32": 0.5444,
+  "64": 0.5438,
+  "512": 0.5447
+ },
+ "ok": true
+}

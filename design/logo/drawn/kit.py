@@ -201,3 +201,31 @@ def outline(p, w):
     q.stroke(w, ROUND, RJOIN, 4)
     q.convertConicsToQuads()
     return U(q, p)
+
+
+def bez(p0, p1, p2, p3, t):
+    u = 1 - t
+    return (u**3 * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t**3 * p3[0],
+            u**3 * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t**3 * p3[1])
+
+
+def taper(segs, wfun, n=80):
+    """A filled stroke along a chain of cubic segments [(p0, p1, p2, p3), ...] whose width at arc fraction
+    s in [0, 1] is wfun(s): for swelling necks, tapering tails and calligraphic strokes."""
+    pts = []
+    for k, sg in enumerate(segs):
+        for i in range(n + (1 if k == len(segs) - 1 else 0)):
+            pts.append(bez(*sg, i / n))
+    L = [0.0]
+    for a, b in zip(pts, pts[1:]):
+        L.append(L[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+    left, right = [], []
+    for i, (x, y) in enumerate(pts):
+        a, b = pts[max(i - 1, 0)], pts[min(i + 1, len(pts) - 1)]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        m = math.hypot(dx, dy) or 1
+        nx, ny = -dy / m, dx / m
+        w = wfun(L[i] / L[-1]) / 2
+        left.append((x + nx * w, y + ny * w))
+        right.append((x - nx * w, y - ny * w))
+    return poly(left + right[::-1])

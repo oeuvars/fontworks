@@ -1,0 +1,56 @@
+{
+ "direction": "Crane of Hermes",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "0.56 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "1 of 0",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "13.90:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "6.60:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.099",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.0989,
+   "ref": "refs/royal/animal-logo/animal-logo/5319842.png"
+  },
+  {
+   "score": 0.0651,
+   "ref": "refs/royal/animal-logo/animal-logo/6482887.jpg"
+  },
+  {
+   "score": 0.058,
+   "ref": "refs/royal/animal-logo/animal-logo/42884783.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.2337,
+  "32": 0.2329,
+  "64": 0.2327,
+  "512": 0.2327
+ },
+ "ok": false
+}

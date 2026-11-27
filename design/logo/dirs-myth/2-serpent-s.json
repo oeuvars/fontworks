@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Serpent of Cadmus",
+ "idea": "Mythic creature. Cadmus carried the alphabet to Greece after slaying the serpent that guarded the spring. Here the serpent coils into the letter itself, an S with a Didone's stress and a square eye: the on-curve point.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/cadmus.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Bodoni Moda",
+  "weight": 600,
+  "tracking": 120
+ },
+ "lockup": {
+  "mark_scale": 2.0,
+  "gap": 0.7
+ },
+ "palette": {
+  "ink": "#1f3a2e",
+  "accent": "#b08d3c",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

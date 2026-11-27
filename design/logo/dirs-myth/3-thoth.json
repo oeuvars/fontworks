@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Ibis of Thoth",
+ "idea": "Animal and god. Thoth, scribe of the Egyptian gods and inventor of writing, was drawn as a sacred ibis. One curve for the beak; the eye is a square node, as in the editor.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/thoth.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cormorant Garamond",
+  "weight": 600,
+  "tracking": 140
+ },
+ "lockup": {
+  "mark_scale": 2.0,
+  "gap": 0.7
+ },
+ "palette": {
+  "ink": "#2a2116",
+  "accent": "#c99a2e",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

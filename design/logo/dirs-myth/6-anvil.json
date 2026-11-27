@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Anvil and handle",
+ "idea": "Object, abstract. The forge stays, reforged: an anvil whose horn is a drawn curve, its handle running out to the control point that shapes it.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/anvil.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Bodoni Moda",
+  "weight": 700,
+  "tracking": 100
+ },
+ "lockup": {
+  "mark_scale": 2.0,
+  "gap": 0.7
+ },
+ "palette": {
+  "ink": "#151515",
+  "accent": "#b8892d",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

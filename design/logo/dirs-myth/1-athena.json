@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Athena Ergane",
+ "idea": "Human statue. Athena Ergane was the Greek patron of craftsmen, struck on the coins of Athens in a crested helmet. The editor takes her as its patron: craft over decoration.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/athena.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cinzel",
+  "weight": 600,
+  "tracking": 120
+ },
+ "lockup": {
+  "mark_scale": 2.0,
+  "gap": 0.7
+ },
+ "palette": {
+  "ink": "#1b2a3a",
+  "accent": "#b8892d",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

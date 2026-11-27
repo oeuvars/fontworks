@@ -1,0 +1,56 @@
+{
+ "direction": "Phoenix",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "1.15 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "6 of 3",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "11.75:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "5.58:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.158",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.1581,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/29365915.jpg"
+  },
+  {
+   "score": 0.1567,
+   "ref": "refs/royal/animal-logo/animal-logo/31203987.jpg"
+  },
+  {
+   "score": 0.1182,
+   "ref": "refs/world/logo-typefaces/11577642.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.2894,
+  "32": 0.2897,
+  "64": 0.29,
+  "512": 0.2903
+ },
+ "ok": false
+}

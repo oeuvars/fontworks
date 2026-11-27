@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Phoenix",
+ "idea": "Mythic creature, abstract. Fontworks replaces FontForge: the forge's editor burned down and rebuilt in Rust. A single flame whose side tongues are wings and whose centre tongue becomes the bird.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/phoenix.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Marcellus",
+  "weight": 400,
+  "tracking": 140
+ },
+ "lockup": {
+  "mark_scale": 2.0,
+  "gap": 0.7
+ },
+ "palette": {
+  "ink": "#5a1420",
+  "accent": "#c9a227",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

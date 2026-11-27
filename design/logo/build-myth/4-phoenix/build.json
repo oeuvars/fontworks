@@ -1,0 +1,36 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  2.14,
+  0.8,
+  45.86,
+  47.2
+ ],
+ "guides": {
+  "x": [],
+  "y": []
+ },
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Marcellus",
+  "weight": 400,
+  "cap": 1434,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/marcellus/OFL.txt",
+  "reserved_names": [
+   "Marcellus"
+  ]
+ },
+ "fonts": {
+  "Marcellus": "/Users/oeuvars/.cache/make-logo/fonts/marcellus/OFL.txt"
+ },
+ "title": "Phoenix",
+ "idea": "Mythic creature, abstract. Fontworks replaces FontForge: the forge's editor burned down and rebuilt in Rust. A single flame whose side tongues are wings and whose centre tongue becomes the bird.",
+ "palette": {
+  "ink": "#5a1420",
+  "accent": "#c9a227",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}
