@@ -18,6 +18,7 @@ enum Change {
     Features { before: String, after: String },
     /// MATH constants and BASE baselines.
     Tables { before: Box<(Option<crate::tables::MathInfo>, Option<crate::tables::Base>)>, after: Box<(Option<crate::tables::MathInfo>, Option<crate::tables::Base>)> },
+    Jstf { before: Vec<crate::jstf::JstfScript>, after: Vec<crate::jstf::JstfScript> },
     /// The TrueType `fpgm`, `prep` and `cvt`.
     Programs { before: Box<Option<crate::hinting::Programs>>, after: Box<Option<crate::hinting::Programs>> },
     /// One glyph's bitmap at one size; `None` means rendered from the outline.
@@ -245,8 +246,18 @@ impl Document {
         self.push(Change::Features { before, after: text });
     }
 
-    /// Replaces the MATH constants and BASE baselines as one undo step.
-    /// These save to UFO only; TrueType saving copies the tables unchanged.
+    /// Replaces the JSTF scripts as one undo step.
+    pub fn set_jstf(&mut self, jstf: Vec<crate::jstf::JstfScript>) {
+        self.end();
+        if jstf == self.font.jstf {
+            return;
+        }
+        let before = std::mem::replace(&mut self.font.jstf, jstf);
+        self.push(Change::Jstf { before, after: self.font.jstf.clone() });
+    }
+
+    /// Replaces MATH and BASE as one undo step. A TrueType save rebuilds
+    /// the tables that changed.
     pub fn set_tables(&mut self, math: Option<crate::tables::MathInfo>, base: Option<crate::tables::Base>) {
         self.end();
         if (&math, &base) == (&self.font.math, &self.font.base) {
@@ -297,6 +308,10 @@ impl Document {
             }
             Change::Tables { before, after } => {
                 (self.font.math, self.font.base) = (**if forward { after } else { before }).clone();
+                None
+            }
+            Change::Jstf { before, after } => {
+                self.font.jstf = (if forward { after } else { before }).clone();
                 None
             }
             Change::Programs { before, after } => {

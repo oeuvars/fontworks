@@ -159,7 +159,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     let vkerning = gpos_kerning(&font, &names, true);
     let programs = crate::hinting::Programs::read(&font);
     let anchors = gpos_anchors(&font, count as usize, info.x_height);
-    let (math, base, jstf) = (crate::tables::read_math(&font, &names), crate::tables::read_base(&font), crate::tables::read_jstf(&font));
+    let (math, base, jstf) = (crate::tables::read_math(&font, &names), crate::tables::read_base(&font), crate::jstf::read(&font, &names));
     let kerning = Some(gpos_kerning(&font, &names, false)).filter(|k| !k.is_empty()).unwrap_or_else(|| legacy_kerning(&font, &names));
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning);
     font.vkerning = vkerning;
@@ -662,6 +662,21 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
         let table = crate::tables::compile_math(m, &|n| font.index_of(n).map(|i| i as u16), &|n| font.index_of(n).and_then(|i| font.bounds(i))).map_err(SaveError::Write)?;
         builder.add_raw(read_fonts::types::Tag::new(b"MATH"), table);
     }
+    // BASE likewise; a font whose baselines were all removed drops it (a
+    // BASE that could not be read is copied as it was).
+    let source_base = crate::tables::read_base(&src);
+    if source_base != font.base
+        && let Some(b) = &font.base
+    {
+        builder.add_raw(read_fonts::types::Tag::new(b"BASE"), crate::tables::compile_base(b).map_err(SaveError::Write)?);
+    }
+    let mut dropped: Vec<&[u8; 4]> = if font.base.is_none() && source_base.is_some() { vec![b"BASE"] } else { Vec::new() };
+    if crate::jstf::read(&src, &names) != font.jstf {
+        match font.jstf.is_empty() {
+            true => dropped.push(b"JSTF"),
+            false => drop(builder.add_raw(read_fonts::types::Tag::new(b"JSTF"), crate::jstf::write(&font.jstf, &|n| font.index_of(n).map(|i| i as u16)))),
+        }
+    }
     let bytes = builder
         .add_table(&new_glyf)?
         .add_table(&new_loca)?
@@ -672,7 +687,7 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
     // The model's programs replace the source's whole: an empty one is
     // left out, not copied back from the source.
     let replaced: &[&[u8; 4]] = if font.programs.is_some() { &[b"fpgm", b"prep", b"cvt "] } else { &[] };
-    let missing: Vec<_> = src.table_directory().table_records().iter().map(|r| r.tag()).filter(|t| !bytes.contains(*t) && !replaced.iter().any(|r| read_fonts::types::Tag::new(r) == *t)).collect();
+    let missing: Vec<_> = src.table_directory().table_records().iter().map(|r| r.tag()).filter(|t| !bytes.contains(*t) && !replaced.iter().chain(dropped.iter()).any(|r| read_fonts::types::Tag::new(r) == *t)).collect();
     missing.into_iter().for_each(|tag| {
         if let Some(data) = src.data_for_tag(tag) {
             bytes.add_raw(tag, data);

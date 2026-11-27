@@ -1,6 +1,6 @@
 //! The layout tables FontForge edits beside GSUB and GPOS: MATH (math
-//! constants, italic corrections, accent attachments), BASE (baselines per
-//! script) and JSTF (justification scripts, listed only).
+//! constants and glyph data) and BASE (baselines per script). JSTF is in
+//! `jstf.rs`.
 //!
 //! In a UFO, MATH constants live in the font lib under `com.nagwa.MathTable`
 //! (the key ufo2ft compiles) and BASE is kept in the lib and written into the
@@ -248,14 +248,6 @@ pub fn read_base(font: &FontRef) -> Option<Base> {
     Some(Base { horizontal: axis(base.horiz_axis()), vertical: axis(base.vert_axis()) })
 }
 
-/// JSTF script tags; read-fonts has no JSTF parser, so the header is read
-/// by hand (version, script count, then tag and offset records).
-pub fn read_jstf(font: &FontRef) -> Vec<String> {
-    let Some(data) = font.table_data(read_fonts::types::Tag::new(b"JSTF")) else { return Vec::new() };
-    let b = data.as_bytes();
-    let count = b.get(4..6).map_or(0, |c| u16::from_be_bytes([c[0], c[1]]) as usize);
-    (0..count).filter_map(|i| b.get(6 + i * 6..10 + i * 6)).map(|t| String::from_utf8_lossy(t).trim_end().to_string()).collect()
-}
 
 /// MATH as editable text: the constants as `Name value` lines, then one
 /// line per piece of glyph data:
@@ -434,6 +426,29 @@ pub fn compile_math(m: &MathInfo, gid: &dyn Fn(&str) -> Option<u16>, bounds: &dy
         h.into_iter().map(|x| x.1).collect(),
     );
     write_fonts::dump_table(&w::Math::new(constants, info, variants)).map_err(|e| e.to_string())
+}
+
+/// Builds the BASE table: format 1 coordinates, scripts in tag order.
+pub fn compile_base(b: &Base) -> Result<Vec<u8>, String> {
+    use write_fonts::tables::base as w;
+    use write_fonts::types::Tag;
+    let tag = |t: &str| Tag::new_checked(format!("{t:<4}").as_bytes()).map_err(|_| format!("{t} is not a tag"));
+    let axis = |a: &Option<BaseAxis>| -> Result<Option<w::Axis>, String> {
+        let Some(a) = a else { return Ok(None) };
+        let tags = a.tags.iter().map(|t| tag(t)).collect::<Result<Vec<_>, _>>()?;
+        let mut scripts = a.scripts.clone();
+        scripts.sort_by(|x, y| x.0.cmp(&y.0));
+        let records = scripts
+            .iter()
+            .map(|(script, default, coords)| {
+                let index = a.tags.iter().position(|t| t == default).ok_or_else(|| format!("{default} is not in the tag list"))? as u16;
+                let values = w::BaseValues::new(index, coords.iter().map(|&c| w::BaseCoord::Format1(w::BaseCoordFormat1::new(c as i16))).collect());
+                Ok(w::BaseScriptRecord::new(tag(script)?, w::BaseScript::new(Some(values), None, Vec::new())))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Some(w::Axis::new(Some(w::BaseTagList::new(tags)), w::BaseScriptList::new(records))))
+    };
+    write_fonts::dump_table(&w::Base::new(axis(&b.horizontal)?, axis(&b.vertical)?)).map_err(|e| e.to_string())
 }
 
 /// Puts the font's MATH table into compiled font bytes (fontc does not
@@ -715,9 +730,6 @@ mod tests {
         assert_eq!((back.constants, back.italics.len(), back.kerns.len(), back.vertical.get("parenleft")), (m.constants.clone(), m.italics.len(), m.kerns.len(), Some(paren)));
         let _ = std::fs::remove_dir_all(&dir);
 
-        let times = crate::open("/System/Library/Fonts/Supplemental/Times New Roman.ttf").unwrap();
-        assert!(!times.jstf.is_empty(), "Times New Roman carries JSTF");
-        assert!(times.jstf.iter().all(|t| t.len() == 4));
 
         // Baselines compile through the features and read back from BASE.
         let text = "HorizAxis.BaseTagList ideo romn;\nHorizAxis.BaseScriptList cyrl romn -120 0,\n    latn romn -120 0;\n";
@@ -734,7 +746,14 @@ mod tests {
         assert_eq!(back.base, Some(base.clone()));
         assert!(!back.features.contains("BASE"), "the generated block is stripped on load");
         let bin = crate::open_bytes(&crate::export::compile(&ufo).unwrap()).unwrap();
-        assert_eq!(bin.base, Some(base));
+        assert_eq!(bin.base, Some(base.clone()));
+        // A TrueType save writes edited baselines into BASE, and drops it
+        // when they are removed.
+        let saved = crate::open_bytes(&crate::binary::save(&font).unwrap()).unwrap();
+        assert_eq!(saved.base, Some(base));
+        let mut bare = saved;
+        bare.base = None;
+        assert_eq!(crate::open_bytes(&crate::binary::save(&bare).unwrap()).unwrap().base, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

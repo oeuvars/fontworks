@@ -13,6 +13,7 @@ pub mod family;
 pub mod hinting;
 pub mod info;
 pub mod italic;
+pub mod jstf;
 pub mod kerning;
 pub mod layout;
 pub mod legacy;

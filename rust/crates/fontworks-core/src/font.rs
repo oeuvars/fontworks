@@ -195,7 +195,7 @@ pub struct Font {
     pub math: Option<crate::tables::MathInfo>,
     pub base: Option<crate::tables::Base>,
     /// Scripts with JSTF data; the table itself is copied on TrueType save.
-    pub jstf: Vec<String>,
+    pub jstf: Vec<crate::jstf::JstfScript>,
     /// Set for CID-keyed fonts; glyph names are then `cidNNNNN`.
     pub cid: Option<Cid>,
     /// Hand-edited bitmaps; the rest render from outlines.

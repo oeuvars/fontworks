@@ -60,7 +60,7 @@ impl Workbench {
             // A font without MATH shows blank constants; editing them adds the table.
             Program::Math => fontworks_core::tables::math_text(&font.math.clone().unwrap_or_else(fontworks_core::tables::blank_math)),
             Program::Base => font.base.as_ref().map_or(String::new(), fontworks_core::tables::base_text),
-            Program::Jstf => font.jstf.iter().map(|s| format!("{s}\n")).collect(),
+            Program::Jstf => fontworks_core::jstf::text(&font.jstf),
             Program::Glyph => hinting::disassemble(&hinting::glyph_program(&self.doc.read(cx).font, self.editor.read(cx).index)),
             Program::Fpgm => hinting::disassemble(&p.fpgm),
             Program::Prep => hinting::disassemble(&p.prep),
@@ -82,7 +82,15 @@ impl Workbench {
             (f.math.clone(), f.base.clone())
         };
         let result = match self.shown_program(cx) {
-            Program::Jstf => Err("Line 1: JSTF is listed, not edited".to_string()),
+            Program::Jstf => {
+                let parsed = {
+                    let f = &self.doc.read(cx).font;
+                    fontworks_core::jstf::parse(&t.text, &f.jstf, &|n| f.index_of(n).is_some())
+                };
+                parsed.map(|j| {
+                    self.doc.update(cx, |doc, _| doc.set_jstf(j));
+                })
+            }
             Program::Math => {
                 let parsed = {
                     let f = &self.doc.read(cx).font;
@@ -163,7 +171,7 @@ impl Workbench {
         let layout = [
             Some(row(Program::Math, "MATH".into(), font.math.as_ref().map_or("None".into(), |m| format!("{} glyphs", m.italics.len() + m.accents.len() + m.kerns.len() + m.vertical.len() + m.horizontal.len())))),
             Some(row(Program::Base, "BASE".into(), font.base.as_ref().map_or("None".into(), |b| format!("{} axes", b.horizontal.is_some() as usize + b.vertical.is_some() as usize)))),
-            (!font.jstf.is_empty()).then(|| row(Program::Jstf, "JSTF".into(), format!("{} scripts", font.jstf.len()))),
+            Some(row(Program::Jstf, "JSTF".into(), if font.jstf.is_empty() { "None".into() } else { format!("{} script{}", font.jstf.len(), if font.jstf.len() == 1 { "" } else { "s" }) })),
         ];
         div()
             .flex()

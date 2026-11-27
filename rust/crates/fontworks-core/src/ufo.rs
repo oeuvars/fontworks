@@ -80,6 +80,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     );
     let features = crate::tables::strip(&crate::kerning::vertical::strip(&ufo.features));
     let base = ufo.lib.get(crate::tables::BASE_KEY).and_then(crate::tables::base_from_plist);
+    let jstf = ufo.lib.get(crate::jstf::LIB_KEY).map(crate::jstf::from_plist).unwrap_or_default();
     let cid = ufo.lib.get(CID_KEY).and_then(plist::Value::as_dictionary).map(|d| {
         let text = |k: &str| d.get(k).and_then(plist::Value::as_string).unwrap_or_default().to_string();
         crate::font::Cid { registry: text("registry"), ordering: text("ordering"), supplement: d.get("supplement").and_then(plist::Value::as_signed_integer).unwrap_or(0) as i32 }
@@ -101,7 +102,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     font.layers = layers;
     font.vkerning = vkerning;
     font.programs = programs;
-    (font.math, font.base, font.cid) = (math, base, cid);
+    (font.math, font.base, font.cid, font.jstf) = (math, base, cid, jstf);
     Ok(font)
 }
 
@@ -175,7 +176,8 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         ]))
     });
     let programs = font.programs.as_ref().map(crate::hinting::Programs::to_plist);
-    lib.into_iter().chain([(CID_KEY, cid), (crate::hinting::FONT_KEY, programs)]).for_each(|(key, value)| match value {
+    let jstf = (!font.jstf.is_empty()).then(|| crate::jstf::to_plist(&font.jstf));
+    lib.into_iter().chain([(CID_KEY, cid), (crate::hinting::FONT_KEY, programs), (crate::jstf::LIB_KEY, jstf)]).for_each(|(key, value)| match value {
         Some(v) => {
             ufo.lib.insert(key.into(), v);
         }
