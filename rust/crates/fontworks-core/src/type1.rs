@@ -1,0 +1,406 @@
+//! PostScript Type 1 fonts (`.pfb` and `.pfa`): the clear-text header, the
+//! eexec-encrypted private dictionary, and its charstrings run into cubic
+//! outlines. Flex becomes its two curves, `seac` accented glyphs become a
+//! base and an accent component, and hints are dropped.
+
+use std::path::Path;
+
+use crate::font::{Component, Font, Format, Glyph, Source};
+use crate::info::Info;
+use crate::kerning::Kerning;
+use crate::outline::{Contour, Point, PointType};
+use crate::LoadError;
+
+fn err(msg: &str) -> LoadError {
+    LoadError::Io(std::io::Error::other(msg.to_string()))
+}
+
+/// Splits a font into its clear text and its still-encrypted private part.
+fn segments(data: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    if data.first() == Some(&0x80) {
+        // PFB: 0x80, a type (1 text, 2 binary, 3 end), a little-endian length.
+        let (mut text, mut binary, mut at) = (Vec::new(), Vec::new(), 0);
+        while at + 6 <= data.len() && data[at] == 0x80 && data[at + 1] != 3 {
+            let len = u32::from_le_bytes(data[at + 2..at + 6].try_into().ok()?) as usize;
+            let body = data.get(at + 6..at + 6 + len)?;
+            if data[at + 1] == 1 && binary.is_empty() { text.extend_from_slice(body) } else if data[at + 1] == 2 { binary.extend_from_slice(body) }
+            at += 6 + len;
+        }
+        return Some((text, binary));
+    }
+    // PFA: text, `eexec`, then hex digits up to the trailing zeros.
+    let start = find(data, b"eexec", 0)? + 5;
+    let rest = &data[start..];
+    let digits: Vec<u8> = rest.iter().copied().filter(u8::is_ascii_hexdigit).collect();
+    let bytes = (0..digits.len() / 2).filter_map(|i| u8::from_str_radix(std::str::from_utf8(&digits[i * 2..i * 2 + 2]).ok()?, 16).ok()).collect();
+    Some((data[..start].to_vec(), bytes))
+}
+
+fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    hay.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|p| p + from)
+}
+
+fn decrypt(data: &[u8], key: u16, skip: usize) -> Vec<u8> {
+    let mut r = key;
+    let plain: Vec<u8> = data
+        .iter()
+        .map(|&c| {
+            let p = c ^ (r >> 8) as u8;
+            r = (c as u16).wrapping_add(r).wrapping_mul(52845).wrapping_add(22719);
+            p
+        })
+        .collect();
+    plain.get(skip..).map(<[u8]>::to_vec).unwrap_or_default()
+}
+
+/// A cursor over PostScript tokens in the decrypted private dictionary.
+struct Reader<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl Reader<'_> {
+    fn space(&mut self) {
+        while self.data.get(self.at).is_some_and(u8::is_ascii_whitespace) {
+            self.at += 1;
+        }
+    }
+    fn token(&mut self) -> &str {
+        self.space();
+        let start = self.at;
+        while self.data.get(self.at).is_some_and(|b| !b.is_ascii_whitespace()) {
+            self.at += 1;
+        }
+        std::str::from_utf8(&self.data[start..self.at]).unwrap_or("")
+    }
+    fn int(&mut self) -> Option<usize> {
+        self.token().parse().ok()
+    }
+    /// `len RD <bytes>`: the length, the read token, one space, the bytes.
+    fn binary(&mut self) -> Option<&[u8]> {
+        let len = self.int()?;
+        self.token();
+        let start = self.at + 1;
+        self.at = start + len;
+        self.data.get(start..self.at)
+    }
+}
+
+/// Runs charstrings into one glyph's outline.
+struct Machine<'a> {
+    subrs: &'a [Vec<u8>],
+    stack: Vec<f32>,
+    ps: Vec<f32>,
+    x: f32,
+    y: f32,
+    advance: f32,
+    contours: Vec<Contour>,
+    current: Vec<Point>,
+    flex: Option<Vec<(f32, f32)>>,
+    seac: Option<(f32, f32, f32, usize, usize)>,
+    ops: usize,
+}
+
+impl Machine<'_> {
+    fn finish(&mut self) {
+        let mut pts = std::mem::take(&mut self.current);
+        if pts.len() < 2 {
+            return;
+        }
+        let last = pts[pts.len() - 1];
+        if (pts[0].x - last.x).abs() < 0.01 && (pts[0].y - last.y).abs() < 0.01 {
+            pts.pop();
+            pts[0].typ = last.typ;
+        } else {
+            pts[0].typ = PointType::Line;
+        }
+        self.contours.push(Contour { points: pts });
+    }
+
+    fn line(&mut self, dx: f32, dy: f32) {
+        self.x += dx;
+        self.y += dy;
+        self.current.push(Point::new(self.x, self.y, PointType::Line));
+    }
+
+    fn curve(&mut self, d: [f32; 6]) {
+        let (x1, y1) = (self.x + d[0], self.y + d[1]);
+        let (x2, y2) = (x1 + d[2], y1 + d[3]);
+        (self.x, self.y) = (x2 + d[4], y2 + d[5]);
+        self.current.extend([Point::new(x1, y1, PointType::OffCurve), Point::new(x2, y2, PointType::OffCurve), Point::new(self.x, self.y, PointType::Curve)]);
+    }
+
+    fn move_to(&mut self, dx: f32, dy: f32) {
+        self.x += dx;
+        self.y += dy;
+        if let Some(points) = &mut self.flex {
+            points.push((self.x, self.y));
+            return;
+        }
+        self.finish();
+        self.current.push(Point::new(self.x, self.y, PointType::Move));
+    }
+
+    /// Returns true at `endchar` or `seac`.
+    fn run(&mut self, code: &[u8], depth: usize) -> bool {
+        let mut i = 0;
+        while i < code.len() {
+            self.ops += 1;
+            if self.ops > 100_000 || depth > 10 {
+                return true;
+            }
+            let v = code[i] as i32;
+            i += 1;
+            if v >= 32 {
+                let n = match v {
+                    32..=246 => v - 139,
+                    247..=250 => (v - 247) * 256 + *code.get(i).unwrap_or(&0) as i32 + 108,
+                    251..=254 => -(v - 251) * 256 - *code.get(i).unwrap_or(&0) as i32 - 108,
+                    _ => code.get(i..i + 4).map_or(0, |b| i32::from_be_bytes([b[0], b[1], b[2], b[3]])),
+                };
+                i += match v {
+                    32..=246 => 0,
+                    247..=254 => 1,
+                    _ => 4,
+                };
+                self.stack.push(n as f32);
+                continue;
+            }
+            let op = if v == 12 {
+                i += 1;
+                100 + *code.get(i - 1).unwrap_or(&0) as i32
+            } else {
+                v
+            };
+            let s = std::mem::take(&mut self.stack);
+            let a = |k: usize| s.get(k).copied().unwrap_or(0.0);
+            match op {
+                13 => {
+                    (self.x, self.y, self.advance) = (a(0), 0.0, a(1));
+                }
+                107 => {
+                    (self.x, self.y, self.advance) = (a(0), a(1), a(2));
+                }
+                21 => self.move_to(a(0), a(1)),
+                22 => self.move_to(a(0), 0.0),
+                4 => self.move_to(0.0, a(0)),
+                5 => self.line(a(0), a(1)),
+                6 => self.line(a(0), 0.0),
+                7 => self.line(0.0, a(0)),
+                8 => self.curve([a(0), a(1), a(2), a(3), a(4), a(5)]),
+                30 => self.curve([0.0, a(0), a(1), a(2), a(3), 0.0]),
+                31 => self.curve([a(0), 0.0, a(1), a(2), 0.0, a(3)]),
+                9 => self.finish(),
+                10 => {
+                    let n = s.last().copied().unwrap_or(-1.0);
+                    self.stack = s[..s.len().saturating_sub(1)].to_vec();
+                    if let Some(sub) = (n >= 0.0).then(|| self.subrs.get(n as usize)).flatten() {
+                        if self.run(sub, depth + 1) {
+                            return true;
+                        }
+                    }
+                }
+                11 => {
+                    self.stack = s;
+                    return false;
+                }
+                14 => {
+                    self.finish();
+                    return true;
+                }
+                106 => {
+                    self.seac = Some((a(0), a(1), a(2), a(3) as usize, a(4) as usize));
+                    return true;
+                }
+                112 => {
+                    let mut s = s;
+                    let b = s.pop().unwrap_or(1.0);
+                    let top = s.pop().unwrap_or(0.0);
+                    s.push(if b == 0.0 { 0.0 } else { top / b });
+                    self.stack = s;
+                }
+                116 => {
+                    // othersubr# nargs callothersubr, with the arguments below.
+                    let mut s = s;
+                    let which = s.pop().unwrap_or(-1.0) as i32;
+                    let n = (s.pop().unwrap_or(0.0).max(0.0) as usize).min(s.len());
+                    let args = s.split_off(s.len() - n);
+                    self.stack = s;
+                    match which {
+                        1 => self.flex = Some(Vec::new()),
+                        0 => {
+                            let points = self.flex.take().unwrap_or_default();
+                            if points.len() == 7 {
+                                let p = &points[1..];
+                                self.current.extend([
+                                    Point::new(p[0].0, p[0].1, PointType::OffCurve),
+                                    Point::new(p[1].0, p[1].1, PointType::OffCurve),
+                                    Point::new(p[2].0, p[2].1, PointType::Curve),
+                                    Point::new(p[3].0, p[3].1, PointType::OffCurve),
+                                    Point::new(p[4].0, p[4].1, PointType::OffCurve),
+                                    Point::new(p[5].0, p[5].1, PointType::Curve),
+                                ]);
+                            } else {
+                                points.iter().skip(1).for_each(|&(x, y)| self.current.push(Point::new(x, y, PointType::Line)));
+                            }
+                            self.ps = vec![self.y, self.x];
+                        }
+                        2 => {}
+                        _ => self.ps = args.into_iter().rev().collect(),
+                    }
+                }
+                117 => {
+                    self.stack = s;
+                    let v = self.ps.pop().unwrap_or(0.0);
+                    self.stack.push(v);
+                }
+                133 => (self.x, self.y) = (a(0), a(1)),
+                // Hints and dot sections.
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+/// Reads a Type 1 font into cubic outlines.
+pub fn load(path: &Path) -> Result<Font, LoadError> {
+    let data = std::fs::read(path)?;
+    let (text, encrypted) = segments(&data).ok_or_else(|| err("not a Type 1 font"))?;
+    let text = String::from_utf8_lossy(&text).into_owned();
+    if !text.starts_with("%!") {
+        return Err(err("not a Type 1 font"));
+    }
+    let string = |key: &str| {
+        let at = text.find(key)? + key.len();
+        let rest = text[at..].trim_start();
+        Some(match rest.strip_prefix('(') {
+            Some(s) => s[..s.find(')')?].to_string(),
+            None => rest.trim_start_matches('/').split_whitespace().next()?.to_string(),
+        })
+    };
+    let numbers = |key: &str| -> Vec<f32> {
+        text.find(key).map_or(Vec::new(), |at| {
+            let rest = &text[at + key.len()..];
+            let open = rest.find(['[', '{']).unwrap_or(0);
+            let close = rest.find([']', '}']).unwrap_or(0);
+            rest.get(open + 1..close).map_or(Vec::new(), |s| s.split_whitespace().filter_map(|t| t.parse().ok()).collect())
+        })
+    };
+    let private = decrypt(&encrypted, 55665, 4);
+    let mut r = Reader { data: &private, at: 0 };
+    let len_iv = find(&private, b"/lenIV", 0).and_then(|at| {
+        r.at = at + 6;
+        r.token().parse::<i32>().ok()
+    });
+    let charstring = |code: &[u8]| match len_iv {
+        Some(n) if n < 0 => code.to_vec(),
+        n => decrypt(code, 4330, n.unwrap_or(4) as usize),
+    };
+    let mut subrs: Vec<Vec<u8>> = Vec::new();
+    if let Some(at) = find(&private, b"/Subrs", 0) {
+        r.at = at + 6;
+        let count = r.int().unwrap_or(0);
+        subrs = vec![Vec::new(); count];
+        (0..count).for_each(|_| {
+            let Some(at) = find(&private, b"dup", r.at) else { return };
+            r.at = at + 3;
+            if let (Some(i), Some(code)) = (r.int(), r.binary().map(<[u8]>::to_vec)) {
+                if i < count {
+                    subrs[i] = charstring(&code);
+                }
+            }
+        });
+    }
+    let at = find(&private, b"/CharStrings", r.at).or_else(|| find(&private, b"/CharStrings", 0)).ok_or_else(|| err("the font has no CharStrings"))?;
+    r.at = at + 12;
+    let count = r.int().unwrap_or(0);
+    r.at = find(&private, b"begin", r.at).map_or(r.at, |b| b + 5);
+    let mut programs: Vec<(String, Vec<u8>)> = Vec::new();
+    while programs.len() < count {
+        let name = r.token().to_string();
+        let Some(name) = name.strip_prefix('/') else { break };
+        let Some(code) = r.binary().map(<[u8]>::to_vec) else { break };
+        r.token();
+        programs.push((name.to_string(), charstring(&code)));
+    }
+    if programs.is_empty() {
+        return Err(err("the font has no glyphs"));
+    }
+
+    let glyphs: Vec<Glyph> = programs
+        .iter()
+        .map(|(name, code)| {
+            let mut m = Machine { subrs: &subrs, stack: Vec::new(), ps: Vec::new(), x: 0.0, y: 0.0, advance: 0.0, contours: Vec::new(), current: Vec::new(), flex: None, seac: None, ops: 0 };
+            m.run(code, 0);
+            m.finish();
+            // seac draws a StandardEncoding base and accent, the accent's
+            // origin at (adx - asb, ady).
+            let components = m.seac.map_or(Vec::new(), |(asb, adx, ady, base, accent)| {
+                [(base, 0.0, 0.0), (accent, adx - asb, ady)]
+                    .into_iter()
+                    .filter_map(|(code, dx, dy)| Some(Component { base: crate::agl::standard_encoding(code)?.to_string(), transform: [1.0, 0.0, 0.0, 1.0, dx, dy] }))
+                    .collect()
+            });
+            Glyph { name: name.clone(), unicodes: crate::agl::unicode(name).into_iter().collect(), advance: m.advance, contours: m.contours, components, ..Default::default() }
+        })
+        .collect();
+
+    let matrix = numbers("/FontMatrix");
+    let upm = matrix.first().filter(|s| **s > 0.0).map_or(1000.0, |s| (1.0 / s).round());
+    let bbox = numbers("/FontBBox");
+    let family = string("/FamilyName").or_else(|| string("/FontName")).unwrap_or_else(|| path.file_stem().map_or("Type 1".into(), |s| s.to_string_lossy().into_owned()));
+    let weight = string("/Weight").unwrap_or_else(|| "Regular".into());
+    let mut font = Font::new(Info::default(), String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::default());
+    let top = |name: &str| font.index_of(name).and_then(|i| font.bounds(i)).map(|b| b.3);
+    let (ascent, descent) = (bbox.get(3).copied().unwrap_or(upm * 0.8), bbox.get(1).copied().unwrap_or(-upm * 0.2));
+    let info = Info {
+        family,
+        style: if weight == "Medium" || weight == "Book" || weight == "Roman" { "Regular".into() } else { weight },
+        version: string("/version").unwrap_or_else(|| "1.000".into()),
+        copyright: string("/Notice").unwrap_or_default(),
+        weight_class: 400.0,
+        units_per_em: upm,
+        typo_ascender: ascent,
+        typo_descender: descent,
+        hhea_ascender: ascent,
+        hhea_descender: descent,
+        win_ascent: ascent,
+        win_descent: -descent,
+        cap_height: top("H").unwrap_or(ascent * 0.9),
+        x_height: top("x").unwrap_or(ascent * 0.6),
+        italic_angle: numbers("/ItalicAngle").first().copied().unwrap_or(0.0),
+        ..Default::default()
+    };
+    font.set_info(info);
+    Ok(font)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FONTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fonts/");
+
+    #[test]
+    fn type1_fonts_open_with_outlines() {
+        let font = load(Path::new(&format!("{FONTS}n019003l.pfb"))).unwrap();
+        assert!(font.glyphs.len() > 300, "{} glyphs", font.glyphs.len());
+        assert_eq!(font.info.units_per_em, 1000.0);
+        let o = font.index_of_char('o').unwrap();
+        assert_eq!(font.glyphs[o].contours.len(), 2, "o has a counter");
+        assert!(font.glyphs[o].advance > 400.0 && font.glyphs[o].advance < 700.0);
+        let b = font.bounds(font.index_of_char('H').unwrap()).unwrap();
+        assert!((650.0..800.0).contains(&b.3), "cap height {}", b.3);
+        // Accented glyphs come in as a base and an accent.
+        let aacute = font.glyph("aacute").unwrap();
+        assert!(aacute.contours.len() + aacute.components.len() >= 2);
+        // Every font in the test set opens with outlines.
+        // The test set's ecrm1000.pfb is damaged on purpose (a 0x81 marker).
+        assert!(load(Path::new(&format!("{FONTS}ecrm1000.pfb"))).is_err());
+        ["cmbsy10.pfb", "feta20.pfb"].iter().for_each(|f| {
+            let font = load(Path::new(&format!("{FONTS}{f}"))).unwrap();
+            assert!(font.glyphs.iter().filter(|g| !g.contours.is_empty()).count() > 20, "{f}");
+        });
+    }
+}

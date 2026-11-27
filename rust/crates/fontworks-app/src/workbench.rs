@@ -1021,7 +1021,13 @@ impl Render for Workbench {
             Format::Ufo => "UFO 3",
             Format::TrueType => "TrueType",
             Format::Cff => "OpenType CFF",
-            Format::Sfd => "FontForge SFD, saves as UFO",
+            // Every imported source is Format::Sfd; the extension names it.
+            Format::Sfd => match font.path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
+                Some("pfb" | "pfa" | "t1") => "Type 1, saves as UFO",
+                Some("bdf") => "BDF, saves as UFO",
+                Some("glyphs" | "glyphspackage") => "Glyphs, saves as UFO",
+                _ => "FontForge SFD, saves as UFO",
+            },
         };
         let state = if self.masters.iter().any(|m| m.read(cx).is_dirty()) { "unsaved changes" } else { "saved" };
         let edited = font.edited_count();

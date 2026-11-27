@@ -1,6 +1,7 @@
 //! Font data model for Fontworks, independent of any UI.
 
 mod binary;
+mod agl;
 pub mod bitmaps;
 mod document;
 pub mod edit;
@@ -16,6 +17,7 @@ pub mod script;
 mod font;
 mod outline;
 pub mod sfd;
+mod type1;
 mod ufo;
 
 use std::fmt;
@@ -127,6 +129,8 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
         legacy::load_glyphs(path)
     } else if ext == "bdf" {
         legacy::load_bdf(path)
+    } else if ext == "pfb" || ext == "pfa" || ext == "t1" {
+        type1::load(path)
     } else if path.is_dir() {
         ufo::load(path)
     } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfd")) {

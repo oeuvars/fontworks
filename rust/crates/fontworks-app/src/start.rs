@@ -49,6 +49,9 @@ fn describe(path: &Path) -> Result<Recent, (PathBuf, String)> {
         "ufo" => "UFO 3",
         "sfd" => "FontForge",
         "otf" => "OpenType",
+        "pfb" | "pfa" | "t1" => "Type 1",
+        "bdf" => "BDF",
+        "glyphs" | "glyphspackage" => "Glyphs",
         _ => "TrueType",
     }
     .to_string();

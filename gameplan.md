@@ -154,7 +154,7 @@ The list was built from the font view's menus in `fontforgeexe/fontview.c` (File
 - [~] Encoding: rename glyph (components and kerning follow), add glyph (`add uni00C5` takes its Unicode value from the name), delete glyph (composites keep its outline), glyph colours (`public.markColor`, tinted on Glyphs). Not yet: reencode, namelists
 - [~] Style effects: oblique, condense, add weight (`weight 40`: stroke merged with the outline). Not yet: reducing weight, italic, small caps, sub/superscripts, outline, inline, shadow
 - [~] Merge glyphs from another font (scaled to this em, kerning between known glyphs). Not yet: interpolate fonts, compare fonts
-- [~] Legacy imports: BDF (pixels become merged outlines plus a strike that renders back to the same pixels), Glyphs (`.glyphs`/`.glyphspackage` compiled with fontc's reader and opened; Glyphs-only structure such as smart components is lost). Not yet: Type 1 (`.pfa`/`.pfb`)
+- [x] Legacy imports: BDF (pixels become merged outlines plus a strike that renders back to the same pixels), Glyphs (`.glyphs`/`.glyphspackage` compiled with fontc's reader and opened; Glyphs-only structure such as smart components is lost), Type 1 `.pfb`/`.pfa` (eexec and charstrings run into cubics, flex as curves, `seac` as base and accent components, names mapped to Unicode; hints dropped)
 - [ ] Vertical metrics and vertical kerning
 - [ ] TrueType hinting: autoinstr through ttfautohint, instruction editing, `cvt`/`fpgm`/`prep`
 - [ ] PostScript hints: stems, BlueValues, histograms
