@@ -57,7 +57,8 @@ impl Workbench {
         let p = self.programs(cx);
         let font = &self.doc.read(cx).font;
         match self.shown_program(cx) {
-            Program::Math => font.math.as_ref().map_or(String::new(), fontworks_core::tables::math_text),
+            // A font without MATH shows blank constants; editing them adds the table.
+            Program::Math => fontworks_core::tables::math_text(&font.math.clone().unwrap_or_else(fontworks_core::tables::blank_math)),
             Program::Base => font.base.as_ref().map_or(String::new(), fontworks_core::tables::base_text),
             Program::Jstf => font.jstf.iter().map(|s| format!("{s}\n")).collect(),
             Program::Glyph => hinting::disassemble(&hinting::glyph_program(&self.doc.read(cx).font, self.editor.read(cx).index)),
@@ -82,9 +83,15 @@ impl Workbench {
         };
         let result = match self.shown_program(cx) {
             Program::Jstf => Err("Line 1: JSTF is listed, not edited".to_string()),
-            Program::Math => fontworks_core::tables::parse_math(&t.text, &math.clone().unwrap_or_default()).map(|m| {
-                self.doc.update(cx, |doc, _| doc.set_tables(Some(m), base));
-            }),
+            Program::Math => {
+                let parsed = {
+                    let f = &self.doc.read(cx).font;
+                    fontworks_core::tables::parse_math(&t.text, &math.clone().unwrap_or_else(fontworks_core::tables::blank_math), &|n| f.index_of(n).is_some())
+                };
+                parsed.map(|m| {
+                    self.doc.update(cx, |doc, _| doc.set_tables(Some(m), base));
+                })
+            }
             Program::Base => {
                 let parsed = if t.text.trim().is_empty() { Ok(None) } else { fontworks_core::tables::parse_base(&t.text).map(Some) };
                 parsed.map(|b| {
@@ -154,7 +161,7 @@ impl Workbench {
             Program::TRUETYPE.map(|program| row(program, if program == Program::Glyph { font.glyphs[index].name.clone() } else { program.label().to_string() }, size(program)))
         });
         let layout = [
-            font.math.as_ref().map(|m| row(Program::Math, "MATH".into(), format!("{} constants", m.constants.len()))),
+            Some(row(Program::Math, "MATH".into(), font.math.as_ref().map_or("None".into(), |m| format!("{} glyphs", m.italics.len() + m.accents.len() + m.kerns.len() + m.vertical.len() + m.horizontal.len())))),
             Some(row(Program::Base, "BASE".into(), font.base.as_ref().map_or("None".into(), |b| format!("{} axes", b.horizontal.is_some() as usize + b.vertical.is_some() as usize)))),
             (!font.jstf.is_empty()).then(|| row(Program::Jstf, "JSTF".into(), format!("{} scripts", font.jstf.len()))),
         ];
@@ -238,7 +245,11 @@ impl Workbench {
                     .border_t_1()
                     .border_color(theme::graphite())
                     .child(match (shown, font.math.as_ref()) {
-                        (Program::Math, Some(m)) => div().flex().child(cell("Italic corrections", m.italics.len().to_string(), false)).child(cell("Accent attachments", m.accents.len().to_string(), false)),
+                        (Program::Math, Some(m)) => div()
+                            .flex()
+                            .flex_col()
+                            .child(div().flex().child(cell("Italic corrections", m.italics.len().to_string(), false)).child(cell("Accent attachments", m.accents.len().to_string(), false)))
+                            .child(div().flex().child(cell("Math kerns", m.kerns.len().to_string(), false)).child(cell("Stretchy glyphs", (m.vertical.len() + m.horizontal.len()).to_string(), false))),
                         (Program::Glyph, _) => div().flex().child(cell("Lines", lines.to_string(), false)).child(cell("Points", points.len().to_string(), false)),
                         _ => div().flex().child(cell("Lines", lines.to_string(), false)),
                     }),

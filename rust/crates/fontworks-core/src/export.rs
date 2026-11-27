@@ -73,12 +73,13 @@ pub fn compile(source: &Path) -> Result<Vec<u8>, String> {
     fontc::generate_font(src, Default::default()).map_err(|e| e.to_string())
 }
 
-/// `compile`, then the source's TrueType programs and glyph instructions
-/// put back in, which fontc leaves out.
+/// `compile`, then the source's TrueType programs, glyph instructions and
+/// MATH table put in, which fontc leaves out.
 pub fn compile_hinted(ufo: &Path) -> Result<Vec<u8>, String> {
     let bytes = compile(ufo)?;
     let font = crate::open(ufo).map_err(|e| e.to_string())?;
-    crate::hinting::apply(&bytes, &font).map(|(b, _)| b)
+    let hinted = crate::hinting::apply(&bytes, &font).map(|(b, _)| b)?;
+    crate::tables::add_math(&hinted, &font)
 }
 
 /// The files a job will write, for the sheet's count before running.

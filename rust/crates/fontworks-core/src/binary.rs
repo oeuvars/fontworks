@@ -655,6 +655,13 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
             builder.add_raw(read_fonts::types::Tag::new(tag), bytes);
         });
     }
+    // MATH is rebuilt only when edited, so an untouched table keeps the
+    // advances its maker chose.
+    let names: Vec<String> = font.glyphs.iter().map(|g| g.name.clone()).collect();
+    if let Some(m) = font.math.as_ref().filter(|m| crate::tables::read_math(&src, &names).as_ref() != Some(*m)) {
+        let table = crate::tables::compile_math(m, &|n| font.index_of(n).map(|i| i as u16), &|n| font.index_of(n).and_then(|i| font.bounds(i))).map_err(SaveError::Write)?;
+        builder.add_raw(read_fonts::types::Tag::new(b"MATH"), table);
+    }
     let bytes = builder
         .add_table(&new_glyf)?
         .add_table(&new_loca)?

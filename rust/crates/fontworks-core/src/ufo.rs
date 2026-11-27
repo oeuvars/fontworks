@@ -53,7 +53,24 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
             instructions: g.lib.get(crate::hinting::GLYPH_KEY).and_then(|v| crate::hinting::from_glyph_lib(v, g.contours.iter().map(|c| c.points.len()).sum())),
             edited: false,
         })
-        .collect();
+        .collect::<Vec<Glyph>>();
+    // MATH glyph data rides on glyph libs and `math.*` anchors (ufo2ft's
+    // form); the anchors move into the MATH model so they are not taken
+    // for mark anchors.
+    let mut glyphs = glyphs;
+    let math = ufo.lib.get(crate::tables::MATH_KEY).or_else(|| ufo.lib.get(crate::tables::LEGACY_MATH_KEY)).and_then(crate::tables::math_from_plist).map(|mut m| {
+        m.extended = ufo.lib.get(crate::tables::MATH_EXTENDED_KEY).and_then(plist::Value::as_array).map_or_else(Default::default, |a| a.iter().filter_map(|n| n.as_string().map(str::to_string)).collect());
+        let mut points = Default::default();
+        glyphs.iter_mut().for_each(|g| {
+            if let Some(v) = layer.get_glyph(g.name.as_str()).and_then(|lg| lg.lib.get(crate::tables::MATH_VARIANTS_KEY)) {
+                crate::tables::variants_from_plist(&mut m, &g.name, v);
+            }
+            let (name, width) = (g.name.clone(), g.advance);
+            g.anchors.retain(|a| !crate::tables::read_math_anchor(&mut m, &mut points, &name, width, &a.name, a.x, a.y));
+        });
+        crate::tables::finish_math_anchors(&mut m, points);
+        m
+    });
     let kerning = Kerning::new(
         ufo.kerning
             .iter()
@@ -62,7 +79,6 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
         ufo.groups.iter().map(|(g, m)| (g.to_string(), m.iter().map(|n| n.to_string()).collect())).collect(),
     );
     let features = crate::tables::strip(&crate::kerning::vertical::strip(&ufo.features));
-    let math = ufo.lib.get(crate::tables::MATH_KEY).and_then(crate::tables::math_from_plist);
     let base = ufo.lib.get(crate::tables::BASE_KEY).and_then(crate::tables::base_from_plist);
     let cid = ufo.lib.get(CID_KEY).and_then(plist::Value::as_dictionary).map(|d| {
         let text = |k: &str| d.get(k).and_then(plist::Value::as_string).unwrap_or_default().to_string();
@@ -270,6 +286,26 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         ufo.kerning.entry(name(l)?).or_default().insert(name(r)?, *v as f64);
         Ok::<_, SaveError>(())
     })?;
+    // MATH glyph data goes on every glyph, edited or not: it changes with
+    // the MATH model, not with the outlines.
+    ufo.lib.remove(crate::tables::LEGACY_MATH_KEY);
+    match &font.math {
+        Some(m) if !m.extended.is_empty() => drop(ufo.lib.insert(crate::tables::MATH_EXTENDED_KEY.into(), plist::Value::Array(m.extended.iter().cloned().map(plist::Value::String).collect()))),
+        _ => drop(ufo.lib.remove(crate::tables::MATH_EXTENDED_KEY)),
+    }
+    let anchored = font.math.as_ref().map(crate::tables::italics_with_assemblies);
+    let layer = ufo.default_layer_mut();
+    font.glyphs.iter().for_each(|g| {
+        let Some(out) = layer.get_glyph_mut(g.name.as_str()) else { return };
+        out.anchors.retain(|a| !a.name.as_ref().is_some_and(|n| n.starts_with("math.")));
+        out.lib.remove(crate::tables::MATH_VARIANTS_KEY);
+        if let Some(m) = &anchored {
+            crate::tables::math_anchors(m, &g.name, g.advance).into_iter().for_each(|(n, x, y)| out.anchors.push(norad::Anchor::new(x as f64, y as f64, Name::new(&n).ok(), None, None)));
+            if let Some(v) = crate::tables::variants_to_plist(m, &g.name) {
+                out.lib.insert(crate::tables::MATH_VARIANTS_KEY.into(), v);
+            }
+        }
+    });
     let order = font.glyphs.iter().map(|g| plist::Value::String(g.name.clone())).collect();
     ufo.lib.insert("public.glyphOrder".into(), plist::Value::Array(order));
     let _ = all;
