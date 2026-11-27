@@ -32,12 +32,22 @@ pub struct Glyph {
     pub advance: f32,
     pub contours: Vec<Contour>,
     pub components: Vec<Component>,
+    /// The background layer: reference outlines drawn behind the glyph and
+    /// never exported (UFO layer `public.background`).
+    pub background: Vec<Contour>,
+    /// Glyph colour as UFO `public.markColor`: "r,g,b,a", each 0 to 1.
+    pub mark: Option<String>,
     /// Changed since the font was opened. Saving rewrites only these glyphs
     /// so untouched glyphs keep their hinting and source formatting.
     pub edited: bool,
 }
 
 impl Glyph {
+    /// Equal in everything but the edited flag.
+    pub fn same_design(&self, other: &Glyph) -> bool {
+        Glyph { edited: false, ..self.clone() } == Glyph { edited: false, ..other.clone() }
+    }
+
     pub fn point_count(&self) -> usize {
         self.contours.iter().map(|c| c.points.len()).sum()
     }
@@ -172,6 +182,87 @@ impl Font {
             .chain(["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"].iter().zip('0'..='9').map(|(n, c)| glyph(n.to_string(), vec![c], 550.0)))
             .collect();
         Font::new(info, String::new(), glyphs, path, Format::Ufo, Source::Imported, Kerning::default())
+    }
+
+    pub(crate) fn reindex(&mut self) {
+        self.index = self.glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
+    }
+
+    /// Renames a glyph and every component and kerning entry that names it.
+    pub fn rename_glyph(&mut self, old: &str, new: &str) -> Result<(), String> {
+        if new.is_empty() || new.chars().any(char::is_whitespace) {
+            return Err("glyph names have no spaces".into());
+        }
+        if self.index_of(new).is_some() {
+            return Err(format!("{new} already exists"));
+        }
+        let i = self.index_of(old).ok_or_else(|| format!("no glyph named {old}"))?;
+        self.glyphs[i].name = new.to_string();
+        self.glyphs[i].edited = true;
+        self.glyphs.iter_mut().flat_map(|g| g.components.iter_mut()).filter(|c| c.base == old).for_each(|c| c.base = new.to_string());
+        self.kerning.rename_glyph(old, new);
+        self.reindex();
+        Ok(())
+    }
+
+    /// Adds an empty glyph at the end of the glyph order.
+    pub fn add_glyph(&mut self, name: &str, unicode: Option<char>, advance: f32) -> Result<usize, String> {
+        if name.is_empty() || name.chars().any(char::is_whitespace) {
+            return Err("glyph names have no spaces".into());
+        }
+        if self.index_of(name).is_some() {
+            return Err(format!("{name} already exists"));
+        }
+        self.glyphs.push(Glyph { name: name.to_string(), unicodes: unicode.into_iter().collect(), advance, edited: true, ..Default::default() });
+        self.reindex();
+        Ok(self.glyphs.len() - 1)
+    }
+
+    /// Removes a glyph. Composites that used it keep its outline, and its
+    /// kerning pairs and group memberships go with it.
+    pub fn remove_glyph(&mut self, name: &str) -> Result<(), String> {
+        let i = self.index_of(name).ok_or_else(|| format!("no glyph named {name}"))?;
+        let users = self.used_by(name);
+        users.into_iter().for_each(|u| {
+            let mut g = self.glyphs[u].clone();
+            let keep: Vec<Component> = g.components.iter().filter(|c| c.base != name).cloned().collect();
+            g.components.retain(|c| c.base == name);
+            crate::ops::decompose(self, &mut g);
+            g.components = keep;
+            g.edited = true;
+            self.glyphs[u] = g;
+        });
+        self.glyphs.remove(i);
+        self.kerning.remove_glyph(name);
+        self.reindex();
+        Ok(())
+    }
+
+    /// Adds every glyph of `other` this font lacks, with its kerning pairs
+    /// between glyphs that now exist. Returns how many glyphs came over.
+    pub fn merge_from(&mut self, other: &Font) -> usize {
+        let scale = self.metrics.units_per_em / other.metrics.units_per_em;
+        let mut added = 0;
+        let missing: Vec<&Glyph> = other.glyphs.iter().filter(|g| self.index_of(&g.name).is_none()).collect();
+        missing.into_iter().for_each(|g| {
+            let mut g = Glyph { edited: true, ..g.clone() };
+            if scale != 1.0 {
+                crate::ops::transform(&mut g, [scale, 0.0, 0.0, scale, 0.0, 0.0]);
+                g.advance = (g.advance * scale).round();
+            }
+            // A Unicode value already taken here stays with the old glyph.
+            g.unicodes.retain(|c| self.index_of_char(*c).is_none());
+            self.glyphs.push(g);
+            added += 1;
+        });
+        self.reindex();
+        other.kerning.pairs().iter().for_each(|((l, r), v)| {
+            let known = |k: &str| self.index_of(k).is_some() || other.kerning.groups().contains_key(k);
+            if known(l) && known(r) && self.kerning.get(l, r).is_none() {
+                self.kerning.set(l, r, Some(v * scale));
+            }
+        });
+        added
     }
 
     pub fn set_info(&mut self, info: Info) {

@@ -272,6 +272,23 @@ pub fn expand_stroke(g: &mut Glyph, width: f32, quadratic: bool) -> Result<(), S
     remove_overlap(g, quadratic)
 }
 
+/// Thickens every stem by `amount` units (half on each side) by stroking
+/// the outline and merging the stroke with it, as Change Weight does for a
+/// positive change. Widens the advance by the same amount.
+pub fn embolden(g: &mut Glyph, amount: f32, quadratic: bool) -> Result<(), String> {
+    if amount <= 0.0 {
+        return Err("only positive weight changes are supported".into());
+    }
+    let original: Vec<Contour> = g.contours.iter().filter(|c| c.is_closed()).cloned().collect();
+    let mut stroke = Glyph { contours: original.clone(), ..Default::default() };
+    expand_stroke(&mut stroke, amount, quadratic)?;
+    g.contours = original.into_iter().chain(stroke.contours).collect();
+    remove_overlap(g, quadratic)?;
+    transform(g, [1.0, 0.0, 0.0, 1.0, amount / 2.0, 0.0]);
+    g.advance += amount;
+    Ok(())
+}
+
 /// Replaces components with their outlines, resolving nested components.
 pub fn decompose(font: &Font, g: &mut Glyph) {
     fn contours_of(font: &Font, name: &str, t: [f32; 6], depth: usize) -> Vec<Contour> {
@@ -325,6 +342,7 @@ pub fn build_accented(font: &Font, name: &str) -> Option<Glyph> {
             Component { base: mark_name, transform: [1.0, 0.0, 0.0, 1.0, dx.round(), dy.round()] },
         ],
         edited: true,
+        ..Default::default()
     })
 }
 
@@ -383,6 +401,14 @@ mod tests {
         flip_horizontal(&mut f);
         assert_eq!(f.contours[0].points.iter().map(|p| p.x).fold(f32::MIN, f32::max), 290.0);
         assert_eq!(signed_area(&f.contours[0]).signum(), area.signum());
+
+        // Emboldening a square grows it by the amount on each axis.
+        let mut b = Glyph { advance: 200.0, contours: vec![square(50.0, 0.0, 100.0)], ..Default::default() };
+        embolden(&mut b, 20.0, false).unwrap();
+        let xs: Vec<f32> = b.contours.iter().flat_map(|c| c.points.iter().map(|p| p.x)).collect();
+        let w = xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min);
+        assert!((w - 120.0).abs() < 1.0, "{w}");
+        assert_eq!(b.advance, 220.0);
 
         // A stroke around an open line becomes one closed contour.
         let mut line = Glyph { contours: vec![Contour { points: vec![Point::new(0.0, 0.0, PointType::Move), Point::new(100.0, 0.0, PointType::Line)] }], ..Default::default() };

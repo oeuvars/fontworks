@@ -139,6 +139,14 @@ fn paint_cell(bounds: Bounds<Pixels>, m: &Metrics, g: &Glyph, outline: &[PathEl]
     let scale = CELL_EM / m.units_per_em;
     let o = bounds.origin;
     let w = bounds.size.width;
+    if let Some(m) = &g.mark {
+        // UFO marks are "r,g,b,a" in 0..1; shown as a light tint.
+        let v: Vec<f32> = m.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if v.len() >= 3 {
+            let tint = gpui::Rgba { r: v[0], g: v[1], b: v[2], a: 0.18 };
+            window.paint_quad(quad(bounds, px(0.0), tint, px(0.0), tint, BorderStyle::default()));
+        }
+    }
     if selected {
         window.paint_quad(quad(bounds, px(0.0), theme::faded(theme::blue(), 0.12), px(0.0), theme::sheet(), BorderStyle::default()));
     }

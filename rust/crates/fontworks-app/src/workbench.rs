@@ -92,6 +92,8 @@ pub struct Workbench {
     clipboard: Option<fontworks_core::Glyph>,
     clipboard_width: Option<f32>,
     prefs_open: bool,
+    /// Set by the palette; the merge file prompt needs a window.
+    pending_merge: bool,
     focus: FocusHandle,
 }
 
@@ -128,6 +130,7 @@ impl Workbench {
             clipboard: None,
             clipboard_width: None,
             prefs_open: false,
+            pending_merge: false,
             doc,
             editor,
             screen: if glyph.is_some() { Screen::Drawing } else { Screen::Glyphs },
@@ -992,6 +995,9 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.pending_merge) {
+            self.merge_from_file(window, cx);
+        }
         // Counts in the nav and sidebar read the problem list, so build it first.
         self.all_problems(cx);
         let title_bar = self.title_bar(cx);

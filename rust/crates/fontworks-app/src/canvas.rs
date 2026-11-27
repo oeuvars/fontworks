@@ -642,6 +642,17 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay
         hdim(sx(0.0), sx(adv), desc_y + px(84.0), &fmt(adv), theme::blue_ink(), window, cx);
     }
 
+    // The background layer: a grey outline to trace over.
+    let back: Vec<PathEl> = glyph.background.iter().flat_map(|c| c.path()).collect();
+    if !back.is_empty() {
+        let mut b = PathBuilder::stroke(px(1.0));
+        trace(&mut b, &back, |x, y| view.to_screen(x, y));
+        if let Ok(path) = b.build() {
+            window.paint_path(path, theme::faded(theme::lead(), 0.6));
+        }
+        fill(&back, |x, y| view.to_screen(x, y), theme::faded(theme::lead(), 0.08), window);
+    }
+
     // Components are references: drawn solid in lead, not editable here.
     fill(&sg.components, |x, y| view.to_screen(x, y), theme::faded(theme::lead(), 0.55), window);
 

@@ -147,13 +147,13 @@ The list was built from the font view's menus in `fontforgeexe/fontview.c` (File
 - [~] Clipboard: copy and paste glyphs (Cmd-C/V on Glyphs and Drawing), copy and paste width. Not yet: cut, paste into, copy bearings, copy reference, system clipboard
 - [~] Remove overlap through `linesweeper` 0.5 (agrees with kurbo 0.13). Not yet: intersect, find intersections
 - [x] Cleanup: simplify (collinear and stacked points), add extrema, round to integers, correct direction (by nesting depth), canonical start points
-- [~] Transforms: flip horizontal and vertical, rotate 90°, scale 110%/90%, expand stroke (40 units, kurbo). Not yet: a Transform dialog with free values
+- [x] Transforms: flips, and typed values in the palette (`scale 120`, `rotate 15`, `slant 10`, `stroke 30`), on the current glyph or every glyph
 - [~] Build composites: build accented glyph from its name (base + mark, centred by bounds, `.case` marks for capitals), unlink references. Not yet: anchors, correct references, non-Latin composites
 - [~] Auto spacing: center in width. Not yet: auto width, auto kern, kern by classes
-- [ ] Layers: background layer, copy foreground to background, layer switching in Drawing
-- [ ] Encoding: reencode, add and remove slots, rename glyphs, namelists, glyph colors
-- [~] Style effects: oblique 12°, condense to 90%. Not yet: change weight, italic, small caps, sub/superscripts, outline, inline, shadow
-- [ ] Merge, interpolate and compare fonts
+- [~] Layers: a background layer per glyph (UFO `public.background`), drawn grey in Drawing; copy foreground to background, swap, clear. Not yet: editing background points directly, more named layers
+- [~] Encoding: rename glyph (components and kerning follow), add glyph (`add uni00C5` takes its Unicode value from the name), delete glyph (composites keep its outline), glyph colours (`public.markColor`, tinted on Glyphs). Not yet: reencode, namelists
+- [~] Style effects: oblique, condense, add weight (`weight 40`: stroke merged with the outline). Not yet: reducing weight, italic, small caps, sub/superscripts, outline, inline, shadow
+- [~] Merge glyphs from another font (scaled to this em, kerning between known glyphs). Not yet: interpolate fonts, compare fonts
 - [ ] Legacy imports: Type 1 (`.pfa`/`.pfb`), BDF, Glyphs
 - [ ] Vertical metrics and vertical kerning
 - [ ] TrueType hinting: autoinstr through ttfautohint, instruction editing, `cvt`/`fpgm`/`prep`

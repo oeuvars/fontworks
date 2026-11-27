@@ -17,6 +17,9 @@ enum Change {
     Features { before: String, after: String },
     /// One glyph's bitmap at one size; `None` means rendered from the outline.
     Bitmap { ppem: u16, glyph: String, before: Option<crate::bitmaps::Bitmap>, after: Option<crate::bitmaps::Bitmap> },
+    /// The whole glyph list and kerning, for changes that add, remove or
+    /// rename glyphs.
+    Structure { before: Box<(Vec<Glyph>, Kerning)>, after: Box<(Vec<Glyph>, Kerning)> },
     /// Several glyphs and the kerning, changed together (a script run).
     Batch { glyphs: Vec<(usize, Glyph, Glyph)>, kerning: Option<Box<(Kerning, Kerning)>> },
 }
@@ -73,7 +76,7 @@ impl Document {
     pub fn end(&mut self) {
         let Some((index, before)) = self.pending.take() else { return };
         let after = self.font.glyphs[index].clone();
-        if after.contours == before.contours && after.components == before.components && after.advance == before.advance && after.unicodes == before.unicodes {
+        if after.same_design(&before) {
             self.font.glyphs[index].edited = before.edited;
             return;
         }
@@ -123,7 +126,7 @@ impl Document {
             .enumerate()
             .filter_map(|(i, before)| {
                 let after = self.font.glyphs.get_mut(i)?;
-                (after.contours != before.contours || after.components != before.components || after.advance != before.advance || after.unicodes != before.unicodes).then(|| {
+                (!after.same_design(&before)).then(|| {
                     after.edited = true;
                     (i, before, after.clone())
                 })
@@ -185,6 +188,24 @@ impl Document {
         self.push(Change::Bitmap { ppem, glyph: name, before: Some(before), after: None });
     }
 
+    /// Runs a change that may add, remove or rename glyphs, as one undo step.
+    pub fn restructure<R>(&mut self, f: impl FnOnce(&mut Font) -> Result<R, String>) -> Result<R, String> {
+        self.end();
+        let before = Box::new((self.font.glyphs.clone(), self.font.kerning.clone()));
+        match f(&mut self.font) {
+            Ok(r) => {
+                let after = Box::new((self.font.glyphs.clone(), self.font.kerning.clone()));
+                self.push(Change::Structure { before, after });
+                Ok(r)
+            }
+            Err(e) => {
+                (self.font.glyphs, self.font.kerning) = *before;
+                self.font.reindex();
+                Err(e)
+            }
+        }
+    }
+
     /// Replaces the font info as one undo step.
     pub fn set_info(&mut self, info: Info) {
         self.end();
@@ -212,6 +233,8 @@ impl Document {
     fn ufo_only_unsaved(&self) -> bool {
         let since = self.saved_at.unwrap_or(0).min(self.undo.len());
         self.saved_at.is_none() || self.undo[since..].iter().any(|c| !matches!(c, Change::Glyph { .. } | Change::Batch { kerning: None, .. }))
+            // Glyph-count changes are UFO-only too: TrueType saving keeps glyph ids.
+            || self.undo[since..].iter().any(|c| matches!(c, Change::Structure { .. }))
     }
 
     fn apply(&mut self, change: &Change, forward: bool) -> Option<usize> {
@@ -240,6 +263,12 @@ impl Document {
                     None => strike.remove(glyph),
                 };
                 self.font.index_of(glyph)
+            }
+            Change::Structure { before, after } => {
+                let (glyphs, kerning) = if forward { after.as_ref() } else { before.as_ref() }.clone();
+                (self.font.glyphs, self.font.kerning) = (glyphs, kerning);
+                self.font.reindex();
+                None
             }
             Change::Batch { glyphs, kerning } => {
                 glyphs.iter().for_each(|(i, before, after)| self.font.glyphs[*i] = if forward { after } else { before }.clone());
@@ -422,6 +451,40 @@ mod tests {
         let mut bin = Document::new(crate::open(&ttf).unwrap());
         bin.set_kerning("T", "o", Some(-50.0));
         assert!(matches!(bin.save(), Err(SaveError::UfoOnly)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_remove_add_and_background_survive_undo_and_ufo() {
+        let dir = scratch("structure");
+        let ufo = dir.join("G.ufo");
+        save_ufo(&crate::open("/System/Library/Fonts/Supplemental/Georgia.ttf").unwrap(), &ufo).unwrap();
+        let mut doc = Document::new(crate::open(&ufo).unwrap());
+        let count = doc.font.glyphs.len();
+        doc.restructure(|f| f.rename_glyph("a", "a.ss01")).unwrap();
+        assert!(doc.font.glyph("aacute").unwrap().components.iter().any(|c| c.base == "a.ss01"));
+        assert!(doc.restructure(|f| f.rename_glyph("b", "c")).is_err(), "names stay unique");
+        doc.restructure(|f| f.remove_glyph("e")).unwrap();
+        // Composites that used e keep its outline.
+        assert!(doc.font.glyph("eacute").unwrap().contours.len() >= 2);
+        doc.restructure(|f| f.add_glyph("newglyph", Some('\u{E000}'), 500.0)).unwrap();
+        assert_eq!(doc.font.glyphs.len(), count);
+        doc.undo();
+        doc.undo();
+        assert!(doc.font.glyph("e").is_some() && doc.font.glyph("newglyph").is_none());
+        doc.redo();
+        doc.redo();
+        let c = doc.font.index_of("c").unwrap();
+        doc.edit(c, |g| {
+            g.background = g.contours.clone();
+            g.mark = Some("1,0,0,1".into());
+        });
+        doc.save().unwrap();
+        let back = crate::open(&ufo).unwrap();
+        assert!(back.glyph("e").is_none() && back.glyph("a").is_none() && back.glyph("a.ss01").is_some());
+        assert_eq!(back.glyphs.last().unwrap().name, "newglyph");
+        assert_eq!(back.glyph("c").unwrap().background, back.glyph("c").unwrap().contours);
+        assert_eq!(back.glyph("c").unwrap().mark.as_deref(), Some("1,0,0,1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

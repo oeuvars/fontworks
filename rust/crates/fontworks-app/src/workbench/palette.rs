@@ -23,6 +23,59 @@ enum Run {
     PasteWidth,
     Go(Screen),
     Export,
+    DeleteGlyph,
+    Merge,
+}
+
+/// Commands that take a value typed after their keyword: `scale 120`,
+/// `rename a.ss01`. The palette shows them once the keyword matches.
+#[derive(Clone, Copy)]
+enum ArgKind {
+    Scale,
+    Rotate,
+    Slant,
+    Stroke,
+    Weight,
+    Rename,
+    Add,
+    Color,
+}
+
+const ARG_COMMANDS: [(&str, ArgKind); 8] = [
+    ("scale", ArgKind::Scale),
+    ("rotate", ArgKind::Rotate),
+    ("slant", ArgKind::Slant),
+    ("stroke", ArgKind::Stroke),
+    ("weight", ArgKind::Weight),
+    ("rename", ArgKind::Rename),
+    ("add", ArgKind::Add),
+    ("color", ArgKind::Color),
+];
+
+const COLORS: [(&str, &str); 7] =
+    [("red", "1,0.3,0.3,1"), ("orange", "1,0.6,0.2,1"), ("yellow", "1,0.9,0.2,1"), ("green", "0.3,0.8,0.4,1"), ("blue", "0.3,0.6,1,1"), ("purple", "0.6,0.4,0.9,1"), ("none", "")];
+
+/// The value command a query names, with its argument, if any.
+fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
+    let mut parts = query.trim().splitn(2, ' ');
+    let word = parts.next()?.to_lowercase();
+    let arg = parts.next().unwrap_or("").trim().to_string();
+    if word.len() < 2 {
+        return None;
+    }
+    let (name, kind) = ARG_COMMANDS.iter().find(|(n, _)| n.starts_with(&word))?;
+    let label = match kind {
+        ArgKind::Scale => format!("Scale to {}%", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Rotate => format!("Rotate by {}°", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Slant => format!("Slant by {}°", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Stroke => format!("Expand stroke, {} units", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Weight => format!("Add weight, {} units", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Rename => format!("Rename glyph to {}", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Add => format!("Add glyph {}", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Color => format!("Color glyph {}", if arg.is_empty() { COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ") } else { arg.clone() }),
+    };
+    let _ = name;
+    Some((*kind, arg, label))
 }
 
 struct Command {
@@ -32,7 +85,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 25] = [
+const COMMANDS: [Command; 30] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Correct direction", keys: "", run: Run::Glyph(|_, g, q| ops::correct_direction(g, q)) },
     Command { group: "Outline", name: "Add extrema", keys: "", run: Run::Glyph(|_, g, _| { ops::add_extrema(g); }) },
@@ -57,6 +110,11 @@ const COMMANDS: [Command; 25] = [
     }) },
     Command { group: "Build", name: "Unlink references", keys: "", run: Run::Glyph(|f, g, _| ops::decompose(f, g)) },
     Command { group: "Spacing", name: "Center in width", keys: "", run: Run::Glyph(|f, g, _| center(f, g)) },
+    Command { group: "Layers", name: "Copy foreground to background", keys: "", run: Run::Glyph(|_, g, _| g.background = g.contours.clone()) },
+    Command { group: "Layers", name: "Swap foreground and background", keys: "", run: Run::Glyph(|_, g, _| std::mem::swap(&mut g.contours, &mut g.background)) },
+    Command { group: "Layers", name: "Clear background", keys: "", run: Run::Glyph(|_, g, _| g.background.clear()) },
+    Command { group: "Glyphs", name: "Delete glyph", keys: "", run: Run::DeleteGlyph },
+    Command { group: "Glyphs", name: "Merge glyphs from a font…", keys: "", run: Run::Merge },
     Command { group: "Edit", name: "Copy glyph", keys: "⌘C", run: Run::CopyGlyph },
     Command { group: "Edit", name: "Paste glyph", keys: "⌘V", run: Run::PasteGlyph },
     Command { group: "Edit", name: "Copy width", keys: "", run: Run::CopyWidth },
@@ -106,16 +164,31 @@ impl Workbench {
     /// Up, down, Enter and Option-Enter while the palette is open.
     pub(super) fn palette_key(&mut self, e: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let Some(p) = &mut self.palette else { return false };
-        let count = (0..COMMANDS.len()).filter(|&i| matches(&COMMANDS[i], match &self.editing {
-            Some(Editing::Palette(t)) => &t.text,
-            _ => "",
-        })).count();
+        let query = match &self.editing {
+            Some(Editing::Palette(t)) => t.text.clone(),
+            _ => String::new(),
+        };
+        let count = (0..COMMANDS.len()).filter(|&i| matches(&COMMANDS[i], &query)).count() + usize::from(arg_command(&query).is_some_and(|(_, a, _)| !a.is_empty()));
         match e.keystroke.key.as_str() {
             "down" => p.selected = (p.selected + 1).min(count.saturating_sub(1)),
             "up" => p.selected = p.selected.saturating_sub(1),
             "enter" => {
                 let all = e.keystroke.modifiers.alt;
-                let chosen = self.visible_commands().get(self.palette.as_ref().map_or(0, |p| p.selected)).copied();
+                let query = match &self.editing {
+                    Some(Editing::Palette(t)) => t.text.clone(),
+                    _ => String::new(),
+                };
+                if let Some((kind, arg, _)) = arg_command(&query).filter(|(_, a, _)| !a.is_empty())
+                    && self.palette.as_ref().is_some_and(|p| p.selected == 0)
+                {
+                    self.close_palette();
+                    self.run_arg(kind, &arg, all, cx);
+                    cx.notify();
+                    return true;
+                }
+                // With a value command on top, row 0 is that command.
+                let offset = usize::from(arg_command(&query).is_some_and(|(_, a, _)| !a.is_empty()));
+                let chosen = self.visible_commands().get(self.palette.as_ref().map_or(0, |p| p.selected).saturating_sub(offset)).copied();
                 self.close_palette();
                 if let Some(i) = chosen {
                     self.run_command(i, all, cx);
@@ -173,8 +246,161 @@ impl Workbench {
             }
             Run::Go(screen) => self.go(screen, cx),
             Run::Export => self.open_export(cx),
+            Run::DeleteGlyph => self.delete_glyph(cx),
+            Run::Merge => self.pending_merge = true,
         }
         cx.notify();
+    }
+
+    fn run_arg(&mut self, kind: ArgKind, arg: &str, all: bool, cx: &mut Context<Self>) {
+        let number = arg.replace('−', "-").parse::<f32>();
+        let current = self.current_glyph(cx);
+        let glyph_op = |this: &mut Self, cx: &mut Context<Self>, f: &dyn Fn(&mut Glyph, bool) -> Result<(), String>| {
+            let result = this.doc.update(cx, |doc, cx| {
+                let quadratic = doc.font.format == fontworks_core::Format::TrueType || doc.font.glyphs.iter().any(fontworks_core::edit::is_quadratic);
+                let mut error = None;
+                doc.edit_many(|font| {
+                    font.glyphs.iter_mut().enumerate().filter(|(j, _)| all || *j == current).for_each(|(_, g)| {
+                        if let Err(e) = f(g, quadratic) {
+                            error = Some(e);
+                        }
+                    });
+                });
+                cx.notify();
+                error
+            });
+            this.editor.update(cx, |e, _| e.reset());
+            this.message = result.map(|e| (e, true));
+        };
+        let need_number = |this: &mut Self| this.message = Some(("That command needs a number".into(), true));
+        match kind {
+            ArgKind::Scale => match number {
+                Ok(n) => glyph_op(self, cx, &|g, _| {
+                    let k = n / 100.0;
+                    ops::transform(g, [k, 0.0, 0.0, k, 0.0, 0.0]);
+                    g.advance = (g.advance * k).round();
+                    Ok(())
+                }),
+                Err(_) => need_number(self),
+            },
+            ArgKind::Rotate => match number {
+                Ok(n) => glyph_op(self, cx, &|g, _| {
+                    let (s, c) = n.to_radians().sin_cos();
+                    let (cx_, cy) = (g.advance / 2.0, 0.0);
+                    ops::transform(g, [c, s, -s, c, cx_ - c * cx_ + s * cy, cy - s * cx_ - c * cy]);
+                    Ok(())
+                }),
+                Err(_) => need_number(self),
+            },
+            ArgKind::Slant => match number {
+                Ok(n) => glyph_op(self, cx, &|g, _| {
+                    ops::slant(g, n);
+                    Ok(())
+                }),
+                Err(_) => need_number(self),
+            },
+            ArgKind::Stroke => match number {
+                Ok(n) => glyph_op(self, cx, &|g, q| ops::expand_stroke(g, n, q)),
+                Err(_) => need_number(self),
+            },
+            ArgKind::Weight => match number {
+                Ok(n) => glyph_op(self, cx, &|g, q| ops::embolden(g, n, q)),
+                Err(_) => need_number(self),
+            },
+            ArgKind::Color => {
+                let value = COLORS.iter().find(|c| c.0.starts_with(&arg.to_lowercase())).map(|c| c.1);
+                match value {
+                    Some(v) => glyph_op(self, cx, &|g, _| {
+                        g.mark = (!v.is_empty()).then(|| v.to_string());
+                        Ok(())
+                    }),
+                    None => self.message = Some((format!("Colors are {}", COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")), true)),
+                }
+            }
+            ArgKind::Rename => {
+                let old = self.doc.read(cx).font.glyphs[current].name.clone();
+                let new = arg.to_string();
+                let r = self.doc.update(cx, |doc, cx| {
+                    cx.notify();
+                    doc.restructure(|f| f.rename_glyph(&old, &new))
+                });
+                self.message = Some(match r {
+                    Ok(()) => (format!("Renamed {old} to {new}"), false),
+                    Err(e) => (e, true),
+                });
+            }
+            ArgKind::Add => {
+                let name = arg.to_string();
+                // A name like uni00C5 or u1F600 carries its Unicode value.
+                let unicode = name.strip_prefix("uni").or_else(|| name.strip_prefix('u')).and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32);
+                let advance = self.doc.read(cx).font.metrics.units_per_em / 2.0;
+                let r = self.doc.update(cx, |doc, cx| {
+                    cx.notify();
+                    doc.restructure(|f| f.add_glyph(&name, unicode, advance))
+                });
+                match r {
+                    Ok(i) => {
+                        self.selected = i;
+                        self.message = Some((format!("Added {name}"), false));
+                    }
+                    Err(e) => self.message = Some((e, true)),
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// After glyphs are added or removed, indices into the font may point
+    /// past the end; pull them back in.
+    fn clamp_indices(&mut self, cx: &mut Context<Self>) {
+        let n = self.doc.read(cx).font.glyphs.len();
+        self.selected = self.selected.min(n.saturating_sub(1));
+        self.tabs.retain(|&t| t < n);
+        self.editor.update(cx, |e, _| {
+            let i = e.index.min(n.saturating_sub(1));
+            e.reset();
+            e.show(i);
+        });
+        if self.screen == Screen::Drawing && self.tabs.is_empty() {
+            self.screen = Screen::Glyphs;
+        }
+    }
+
+    fn delete_glyph(&mut self, cx: &mut Context<Self>) {
+        let current = self.current_glyph(cx);
+        let name = self.doc.read(cx).font.glyphs[current].name.clone();
+        let r = self.doc.update(cx, |doc, cx| {
+            cx.notify();
+            doc.restructure(|f| f.remove_glyph(&name))
+        });
+        self.message = Some(match r {
+            Ok(()) => (format!("Deleted {name}"), false),
+            Err(e) => (e, true),
+        });
+        self.clamp_indices(cx);
+    }
+
+    pub(super) fn merge_from_file(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: true, multiple: false, prompt: Some("Merge".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                let msg = match fontworks_core::open(&path) {
+                    Ok(other) => {
+                        let n = this.doc.update(cx, |doc, cx| {
+                            cx.notify();
+                            doc.restructure(|f| Ok::<_, String>(f.merge_from(&other))).unwrap_or(0)
+                        });
+                        (format!("Merged {n} glyphs from {}", path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned())), false)
+                    }
+                    Err(e) => (e.to_string(), true),
+                };
+                this.message = Some(msg);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn copy_glyph(&mut self, cx: &mut Context<Self>) {
@@ -210,12 +436,26 @@ impl Workbench {
             _ => return None,
         };
         let visible = self.visible_commands();
+        let arg_row = arg_command(&query.text).map(|(_, arg, label)| {
+            let ready = !arg.is_empty();
+            div()
+                .flex()
+                .justify_between()
+                .px(px(16.0))
+                .py(px(5.0))
+                .when(ready && p.selected == 0, |d| d.bg(theme::faded(theme::blue(), 0.12)))
+                .text_color(if ready { theme::ink() } else { theme::lead() })
+                .child(label)
+                .child(div().text_color(theme::lead()).child(if ready { "↵" } else { "type a value" }))
+                .into_any_element()
+        });
+        let offset = usize::from(arg_command(&query.text).is_some_and(|(_, a, _)| !a.is_empty()));
         let mut last_group = "";
         let rows = visible.iter().enumerate().flat_map(|(k, &i)| {
             let c = &COMMANDS[i];
             let header = (c.group != last_group).then(|| div().px(px(16.0)).pt(px(8.0)).pb(px(2.0)).italic().text_color(theme::lead()).child(c.group).into_any_element());
             last_group = c.group;
-            let on = k == p.selected;
+            let on = k + offset == p.selected;
             let row = div()
                 .id(("command", i))
                 .flex()
@@ -261,7 +501,7 @@ impl Workbench {
                     .child(div().flex_1().child(super::info::caret_text(&query)))
                     .child(div().text_size(px(13.0)).text_color(theme::lead()).child(scope)),
             )
-            .child(div().id("commands").max_h(px(460.0)).overflow_y_scroll().pb(px(6.0)).children(rows))
+            .child(div().id("commands").max_h(px(460.0)).overflow_y_scroll().pb(px(6.0)).children(arg_row).children(rows))
             .child(
                 div()
                     .flex()

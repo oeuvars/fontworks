@@ -139,6 +139,22 @@ impl Kerning {
         self.reindex();
     }
 
+    /// Follows a glyph rename in pairs and groups.
+    pub fn rename_glyph(&mut self, old: &str, new: &str) {
+        let swap = |k: &String| if k == old { new.to_string() } else { k.clone() };
+        self.pairs = std::mem::take(&mut self.pairs).into_iter().map(|((l, r), v)| ((swap(&l), swap(&r)), v)).collect();
+        self.groups.values_mut().flat_map(|m| m.iter_mut()).filter(|m| *m == old).for_each(|m| *m = new.to_string());
+        self.reindex();
+    }
+
+    /// Drops a glyph's pairs and group memberships.
+    pub fn remove_glyph(&mut self, name: &str) {
+        self.pairs.retain(|(l, r), _| l != name && r != name);
+        self.groups.values_mut().for_each(|m| m.retain(|x| x != name));
+        self.groups.retain(|_, m| !m.is_empty());
+        self.reindex();
+    }
+
     /// Groups on one side ranked by how many pairs use them.
     pub fn busiest_groups(&self, left_side: bool) -> Vec<(String, usize)> {
         let prefix = if left_side { LEFT_PREFIX } else { RIGHT_PREFIX };

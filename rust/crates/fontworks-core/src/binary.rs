@@ -131,6 +131,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
                 contours,
                 components,
                 edited: false,
+                ..Default::default()
             })
         })
         .collect::<Result<Vec<_>, read_fonts::ReadError>>()?;

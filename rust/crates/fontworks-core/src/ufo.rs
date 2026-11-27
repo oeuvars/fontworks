@@ -19,6 +19,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     let info = Info::from_ufo(&ufo.font_info);
     let order = glyph_order(&ufo);
     let layer = ufo.default_layer();
+    let background = ufo.layers.get("public.background");
     let glyphs = order
         .iter()
         .filter_map(|n| layer.get_glyph(n))
@@ -26,17 +27,9 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
             name: g.name().to_string(),
             unicodes: g.codepoints.iter().collect(),
             advance: g.width as f32,
-            contours: g
-                .contours
-                .iter()
-                .map(|c| Contour {
-                    points: c
-                        .points
-                        .iter()
-                        .map(|p| Point { x: p.x as f32, y: p.y as f32, typ: from_norad(p.typ), smooth: p.smooth })
-                        .collect(),
-                })
-                .collect(),
+            contours: contours_in(&g.contours),
+            background: background.and_then(|l| l.get_glyph(g.name())).map_or_else(Vec::new, |b| contours_in(&b.contours)),
+            mark: g.lib.get("public.markColor").and_then(|v| v.as_string()).map(str::to_string),
             components: g
                 .components
                 .iter()
@@ -88,6 +81,18 @@ fn glyph_order(ufo: &norad::Font) -> Vec<String> {
     listed.into_iter().filter(|n| layer.contains_glyph(n)).chain(rest.into_iter().map(|g| g.name().to_string())).collect()
 }
 
+fn contours_in(cs: &[norad::Contour]) -> Vec<Contour> {
+    cs.iter()
+        .map(|c| Contour { points: c.points.iter().map(|p| Point { x: p.x as f32, y: p.y as f32, typ: from_norad(p.typ), smooth: p.smooth }).collect() })
+        .collect()
+}
+
+fn contours_out(cs: &[Contour]) -> Vec<norad::Contour> {
+    cs.iter()
+        .map(|c| norad::Contour::new(c.points.iter().map(|p| ContourPoint::new(p.x as f64, p.y as f64, to_norad(p.typ), p.smooth && p.on_curve(), None, None)).collect(), None))
+        .collect()
+}
+
 fn from_norad(t: norad::PointType) -> PointType {
     match t {
         norad::PointType::Move => PointType::Move,
@@ -122,6 +127,33 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         ufo.lib.insert(crate::bitmaps::LIB_KEY.into(), crate::bitmaps::to_plist(&font.strikes));
     }
     ufo.features = font.features.clone();
+    // Glyphs removed or renamed in the model leave the UFO too. Each goes
+    // through `remove_glyph`: norad's `retain` leaves the file map behind,
+    // and saving then panics.
+    let layer = ufo.default_layer_mut();
+    let gone: Vec<String> = layer.iter().map(|g| g.name().to_string()).filter(|n| font.index_of(n).is_none()).collect();
+    gone.iter().for_each(|n| {
+        layer.remove_glyph(n);
+    });
+    let backgrounds: Vec<norad::Glyph> = font
+        .glyphs
+        .iter()
+        .filter(|g| !g.background.is_empty())
+        .map(|g| {
+            let mut b = norad::Glyph::new(&g.name);
+            b.width = g.advance as f64;
+            b.contours = contours_out(&g.background);
+            b
+        })
+        .collect();
+    if !backgrounds.is_empty() || ufo.layers.get("public.background").is_some() {
+        let layer = ufo.layers.get_or_create_layer("public.background").map_err(|e| SaveError::Write(e.to_string()))?;
+        let old: Vec<String> = layer.iter().map(|g| g.name().to_string()).collect();
+        old.iter().for_each(|n| {
+            layer.remove_glyph(n);
+        });
+        backgrounds.into_iter().for_each(|b| layer.insert_glyph(b));
+    }
     let layer = ufo.default_layer_mut();
     let todo: Vec<&Glyph> = font.glyphs.iter().filter(|g| all || g.edited || !layer.contains_glyph(&g.name)).collect();
     todo.into_iter().try_for_each(|g| {
@@ -129,19 +161,15 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         let mut out = layer.get_glyph(&g.name).cloned().unwrap_or_else(|| norad::Glyph::new(&g.name));
         out.width = g.advance as f64;
         out.codepoints = Codepoints::new(g.unicodes.iter().copied());
-        out.contours = g
-            .contours
-            .iter()
-            .map(|c| {
-                norad::Contour::new(
-                    c.points
-                        .iter()
-                        .map(|p| ContourPoint::new(p.x as f64, p.y as f64, to_norad(p.typ), p.smooth && p.on_curve(), None, None))
-                        .collect(),
-                    None,
-                )
-            })
-            .collect();
+        out.contours = contours_out(&g.contours);
+        match &g.mark {
+            Some(m) => {
+                out.lib.insert("public.markColor".into(), plist::Value::String(m.clone()));
+            }
+            None => {
+                out.lib.remove("public.markColor");
+            }
+        }
         out.components = g
             .components
             .iter()
@@ -164,10 +192,9 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         ufo.kerning.entry(name(l)?).or_default().insert(name(r)?, *v as f64);
         Ok::<_, SaveError>(())
     })?;
-    if all {
-        let order = font.glyphs.iter().map(|g| plist::Value::String(g.name.clone())).collect();
-        ufo.lib.insert("public.glyphOrder".into(), plist::Value::Array(order));
-    }
+    let order = font.glyphs.iter().map(|g| plist::Value::String(g.name.clone())).collect();
+    ufo.lib.insert("public.glyphOrder".into(), plist::Value::Array(order));
+    let _ = all;
     // Write beside the target and swap in, so a failed write leaves the old UFO intact.
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
