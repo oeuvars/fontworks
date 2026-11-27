@@ -1,0 +1,49 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  2.131,
+  5.655,
+  46.0,
+  46.237
+ ],
+ "guides": {
+  "x": [
+   0.0,
+   0.6,
+   7.0,
+   13.0,
+   13.4
+  ],
+  "y": [
+   28.0,
+   31.1,
+   37.5,
+   43.9,
+   48.0
+  ]
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Playfair Display",
+  "weight": 700,
+  "cap": 708,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/playfairdisplay/OFL.txt",
+  "reserved_names": [
+   "Playfair Display"
+  ]
+ },
+ "fonts": {
+  "Playfair Display": "/Users/oeuvars/.cache/make-logo/fonts/playfairdisplay/OFL.txt"
+ },
+ "title": "Eagle and ampersand",
+ "idea": "An eagle with an ampersand in its talons, the showpiece glyph of every typeface, carried like a prize.",
+ "palette": {
+  "ink": "#14213d",
+  "paper": "#f4f1ea",
+  "accent": "#c9a227",
+  "neutral": "#8a8f9c",
+  "tint": "#e3e1d8"
+ },
+ "traced_from": "arena 23048146"
+}

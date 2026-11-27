@@ -1,0 +1,58 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  7.5,
+  2.5,
+  40.5,
+  47.0
+ ],
+ "guides": {
+  "x": [
+   7.5,
+   13.0,
+   16.0,
+   16.5,
+   19.0,
+   22.0,
+   24.0,
+   26.0,
+   29.0,
+   31.5,
+   32.0,
+   35.0,
+   40.5
+  ],
+  "y": [
+   2.5,
+   19.0,
+   30.0,
+   33.0,
+   35.5,
+   43.5,
+   46.0,
+   47.0
+  ]
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Libre Caslon Display",
+  "weight": 400,
+  "cap": 690,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/librecaslondisplay/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Alfa Slab One": "/Users/oeuvars/.cache/make-logo/fonts/alfaslabone/OFL.txt",
+  "Libre Caslon Display": "/Users/oeuvars/.cache/make-logo/fonts/librecaslondisplay/OFL.txt"
+ },
+ "title": "Wax seal",
+ "idea": "A wax seal pressed with an F, its ribbons still attached: the old way of signing off finished work.",
+ "palette": {
+  "ink": "#7a1b1b",
+  "paper": "#f7f1ea",
+  "accent": "#1c1c1c",
+  "neutral": "#a08c80",
+  "tint": "#efe2d6"
+ }
+}

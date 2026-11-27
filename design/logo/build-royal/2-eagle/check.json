@@ -1,0 +1,56 @@
+{
+ "direction": "Eagle and ampersand",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "0.81 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "1 of 0",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "14.16:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "6.60:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.985",
+   "pass_at": "traced from arena 23048146",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.9853,
+   "ref": "refs/royal/animal-logo/animal-logo/23048146.jpg"
+  },
+  {
+   "score": 0.3069,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/1466524.jpg"
+  },
+  {
+   "score": 0.2712,
+   "ref": "refs/royal/animal-logo/animal-logo/5319842.png"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.3964,
+  "32": 0.3983,
+  "64": 0.3986,
+  "512": 0.398
+ },
+ "ok": true
+}

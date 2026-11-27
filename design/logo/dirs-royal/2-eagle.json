@@ -1,0 +1,57 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Eagle and ampersand",
+ "idea": "An eagle with an ampersand in its talons, the showpiece glyph of every typeface, carried like a prize.",
+ "traced_from": "arena 23048146",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../trace/eagle.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  },
+  {
+   "op": "cut",
+   "shape": "circle",
+   "cx": 7,
+   "cy": 37.5,
+   "r": 6.4
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 0,
+   "y": 28,
+   "w": 13,
+   "h": 20
+  },
+  {
+   "shape": "glyph",
+   "text": "&",
+   "font": "Playfair Display",
+   "weight": 800,
+   "x": 1.5,
+   "y": 46,
+   "cap": 12
+  }
+ ],
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Playfair Display",
+  "weight": 700,
+  "tracking": 0
+ },
+ "lockup": {
+  "mark_scale": 1.8,
+  "gap": 0.6
+ },
+ "palette": {
+  "ink": "#14213d",
+  "paper": "#f4f1ea",
+  "accent": "#c9a227",
+  "neutral": "#8a8f9c",
+  "tint": "#e3e1d8"
+ }
+}

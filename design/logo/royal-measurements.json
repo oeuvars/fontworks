@@ -1,0 +1,3362 @@
+{
+ "unit": "per 1000 of the mark's height",
+ "references": [
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/10305135.png",
+   "usable": true,
+   "separation": 0.982815807797203,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 3.179,
+   "coverage": 0.1502,
+   "solidity": 0.2382,
+   "stroke": 27.5,
+   "stroke_contrast": 6.52,
+   "components": 24,
+   "counters": 9,
+   "counter_shares": [
+    0.1505,
+    0.0715,
+    0.0085,
+    0.0066,
+    0.0045,
+    0.0031
+   ],
+   "symmetry": {
+    "mirror": 0.174,
+    "flip": 0.147,
+    "turn": 0.05
+   },
+   "compactness": 39.96,
+   "corners": 148,
+   "centre_offset": [
+    -0.033,
+    -0.003
+   ],
+   "kind": "wordmark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/11295110.png",
+   "usable": true,
+   "separation": 0.9887672970253224,
+   "ink_colours": 4,
+   "reversed": true,
+   "aspect": 1.026,
+   "coverage": 0.2748,
+   "solidity": 0.3287,
+   "stroke": 47.3,
+   "stroke_contrast": 3.12,
+   "components": 1,
+   "counters": 2,
+   "counter_shares": [
+    0.7266,
+    0.6732
+   ],
+   "symmetry": {
+    "mirror": 0.193,
+    "flip": 0.305,
+    "turn": 0.16
+   },
+   "compactness": 40.38,
+   "corners": 10,
+   "centre_offset": [
+    -0.033,
+    -0.044
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/11577636.jpg",
+   "usable": true,
+   "separation": 0.9998997189842551,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.065,
+   "coverage": 0.4086,
+   "solidity": 0.6019,
+   "stroke": 116.9,
+   "stroke_contrast": 3.27,
+   "components": 1,
+   "counters": 1,
+   "counter_shares": [
+    0.2381
+   ],
+   "symmetry": {
+    "mirror": 0.313,
+    "flip": 0.324,
+    "turn": 0.528
+   },
+   "compactness": 10.27,
+   "corners": 16,
+   "centre_offset": [
+    -0.013,
+    0.017
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/11679175.jpg",
+   "usable": true,
+   "separation": 0.9886417667529154,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.983,
+   "coverage": 0.2752,
+   "solidity": 0.3319,
+   "stroke": 39.0,
+   "stroke_contrast": 4.31,
+   "components": 2,
+   "counters": 1,
+   "counter_shares": [
+    0.0603
+   ],
+   "symmetry": {
+    "mirror": 0.123,
+    "flip": 0.51,
+    "turn": 0.124
+   },
+   "compactness": 52.53,
+   "corners": 11,
+   "centre_offset": [
+    -0.018,
+    -0.073
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/11863974.jpg",
+   "usable": true,
+   "separation": 0.9670076965391161,
+   "ink_colours": 4,
+   "reversed": false,
+   "aspect": 1.282,
+   "coverage": 0.2012,
+   "solidity": 0.2493,
+   "stroke": 42.3,
+   "stroke_contrast": 2.5,
+   "components": 2,
+   "counters": 3,
+   "counter_shares": [
+    0.1673,
+    0.1506,
+    0.1473
+   ],
+   "symmetry": {
+    "mirror": 0.135,
+    "flip": 0.765,
+    "turn": 0.134
+   },
+   "compactness": 40.88,
+   "corners": 39,
+   "centre_offset": [
+    0.019,
+    -0.114
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/12385936.jpg",
+   "usable": true,
+   "separation": 0.9749350691754799,
+   "ink_colours": 5,
+   "reversed": false,
+   "aspect": 1.0,
+   "coverage": 0.3134,
+   "solidity": 0.2993,
+   "stroke": 32.1,
+   "stroke_contrast": 1.25,
+   "components": 1,
+   "counters": 13,
+   "counter_shares": [
+    0.4815,
+    0.4801,
+    0.2003,
+    0.1378,
+    0.11,
+    0.1068
+   ],
+   "symmetry": {
+    "mirror": 0.858,
+    "flip": 0.533,
+    "turn": 0.489
+   },
+   "compactness": 120.77,
+   "corners": 61,
+   "centre_offset": [
+    -0.004,
+    -0.004
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/12885364.jpg",
+   "usable": false,
+   "why": "too many colours (24), likely a photo"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/12978803.png",
+   "usable": true,
+   "separation": 0.9579176521868833,
+   "ink_colours": 4,
+   "reversed": false,
+   "aspect": 0.759,
+   "coverage": 0.2812,
+   "solidity": 0.355,
+   "stroke": 11.3,
+   "stroke_contrast": 2.92,
+   "components": 38,
+   "counters": 24,
+   "counter_shares": [
+    1.5464,
+    0.0691,
+    0.023,
+    0.0158,
+    0.0142,
+    0.0095
+   ],
+   "symmetry": {
+    "mirror": 0.311,
+    "flip": 0.322,
+    "turn": 0.307
+   },
+   "compactness": 309.31,
+   "corners": 778,
+   "centre_offset": [
+    0.007,
+    0.003
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/13122300.jpg",
+   "usable": true,
+   "separation": 0.9868486032343909,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.161,
+   "coverage": 0.2874,
+   "solidity": 0.2899,
+   "stroke": 30.0,
+   "stroke_contrast": 3.47,
+   "components": 2,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.743,
+    "flip": 0.816,
+    "turn": 0.88
+   },
+   "compactness": 50.14,
+   "corners": 17,
+   "centre_offset": [
+    -0.001,
+    0.001
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/14536486.jpg",
+   "usable": false,
+   "why": "too many colours (15), likely a photo"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/16003923.jpg",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.73)"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/17499108.png",
+   "usable": true,
+   "separation": 0.9918110142865413,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.019,
+   "coverage": 0.4874,
+   "solidity": 0.5522,
+   "stroke": 76.9,
+   "stroke_contrast": 6.49,
+   "components": 1,
+   "counters": 1,
+   "counter_shares": [
+    0.0758
+   ],
+   "symmetry": {
+    "mirror": 0.745,
+    "flip": 0.317,
+    "turn": 0.311
+   },
+   "compactness": 10.39,
+   "corners": 21,
+   "centre_offset": [
+    0.004,
+    -0.007
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/17529584.jpg",
+   "usable": true,
+   "separation": 0.9859855929542719,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.598,
+   "coverage": 0.4224,
+   "solidity": 0.5144,
+   "stroke": 28.7,
+   "stroke_contrast": 6.77,
+   "components": 5,
+   "counters": 6,
+   "counter_shares": [
+    0.1556,
+    0.1215,
+    0.0991,
+    0.0364,
+    0.0177,
+    0.0136
+   ],
+   "symmetry": {
+    "mirror": 0.449,
+    "flip": 0.547,
+    "turn": 0.43
+   },
+   "compactness": 65.49,
+   "corners": 39,
+   "centre_offset": [
+    0.018,
+    -0.049
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/17849818.jpg",
+   "usable": false,
+   "why": "ink fills the frame"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/17948277.jpg",
+   "usable": true,
+   "separation": 0.9926491612950078,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.862,
+   "coverage": 0.1601,
+   "solidity": 0.2399,
+   "stroke": 31.2,
+   "stroke_contrast": 2.64,
+   "components": 1,
+   "counters": 1,
+   "counter_shares": [
+    0.5279
+   ],
+   "symmetry": {
+    "mirror": 0.12,
+    "flip": 0.156,
+    "turn": 0.075
+   },
+   "compactness": 41.04,
+   "corners": 18,
+   "centre_offset": [
+    -0.031,
+    -0.077
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/18206154.png",
+   "usable": true,
+   "separation": 0.9891785762186872,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.855,
+   "coverage": 0.3077,
+   "solidity": 0.5115,
+   "stroke": 68.1,
+   "stroke_contrast": 3.5,
+   "components": 3,
+   "counters": 2,
+   "counter_shares": [
+    0.1112,
+    0.0053
+   ],
+   "symmetry": {
+    "mirror": 0.535,
+    "flip": 0.883,
+    "turn": 0.532
+   },
+   "compactness": 12.66,
+   "corners": 41,
+   "centre_offset": [
+    -0.0,
+    -0.019
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/18305278.png",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.53)"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/19233694.jpg",
+   "usable": true,
+   "separation": 0.9513429274809568,
+   "ink_colours": 4,
+   "reversed": false,
+   "aspect": 0.611,
+   "coverage": 0.0903,
+   "solidity": 0.1394,
+   "stroke": 15.9,
+   "stroke_contrast": 3.16,
+   "components": 2,
+   "counters": 1,
+   "counter_shares": [
+    6.0659
+   ],
+   "symmetry": {
+    "mirror": 0.455,
+    "flip": 0.449,
+    "turn": 0.342
+   },
+   "compactness": 76.42,
+   "corners": 17,
+   "centre_offset": [
+    -0.008,
+    -0.017
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/19316805.jpg",
+   "usable": false,
+   "why": "too many colours (13), likely a photo"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/20121762.jpg",
+   "usable": true,
+   "separation": 0.9845640250992922,
+   "ink_colours": 2,
+   "reversed": true,
+   "aspect": 0.866,
+   "coverage": 0.1625,
+   "solidity": 0.2433,
+   "stroke": 32.7,
+   "stroke_contrast": 2.62,
+   "components": 1,
+   "counters": 1,
+   "counter_shares": [
+    0.5182
+   ],
+   "symmetry": {
+    "mirror": 0.122,
+    "flip": 0.158,
+    "turn": 0.077
+   },
+   "compactness": 40.58,
+   "corners": 18,
+   "centre_offset": [
+    -0.032,
+    -0.079
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/24741443.png",
+   "usable": true,
+   "separation": 0.9943230095069008,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.013,
+   "coverage": 0.4787,
+   "solidity": 0.4807,
+   "stroke": 96.9,
+   "stroke_contrast": 1.66,
+   "components": 1,
+   "counters": 1,
+   "counter_shares": [
+    0.2327
+   ],
+   "symmetry": {
+    "mirror": 0.446,
+    "flip": 0.705,
+    "turn": 0.427
+   },
+   "compactness": 14.99,
+   "corners": 26,
+   "centre_offset": [
+    -0.016,
+    -0.017
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/24983965.png",
+   "usable": true,
+   "separation": 0.9955878397252114,
+   "ink_colours": 1,
+   "reversed": true,
+   "aspect": 1.649,
+   "coverage": 0.3644,
+   "solidity": 0.4507,
+   "stroke": 78.6,
+   "stroke_contrast": 2.59,
+   "components": 1,
+   "counters": 1,
+   "counter_shares": [
+    0.0105
+   ],
+   "symmetry": {
+    "mirror": 0.21,
+    "flip": 0.28,
+    "turn": 0.214
+   },
+   "compactness": 19.33,
+   "corners": 16,
+   "centre_offset": [
+    -0.06,
+    0.05
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/25365777.png",
+   "usable": true,
+   "separation": 0.9956353278031808,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.01,
+   "coverage": 0.4808,
+   "solidity": 0.4867,
+   "stroke": 97.7,
+   "stroke_contrast": 1.7,
+   "components": 1,
+   "counters": 1,
+   "counter_shares": [
+    0.2306
+   ],
+   "symmetry": {
+    "mirror": 0.45,
+    "flip": 0.689,
+    "turn": 0.426
+   },
+   "compactness": 14.75,
+   "corners": 23,
+   "centre_offset": [
+    -0.015,
+    -0.018
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/268527.png",
+   "usable": true,
+   "separation": 0.971535181470419,
+   "ink_colours": 3,
+   "reversed": false,
+   "aspect": 0.696,
+   "coverage": 0.2041,
+   "solidity": 0.2612,
+   "stroke": 26.0,
+   "stroke_contrast": 3.54,
+   "components": 2,
+   "counters": 2,
+   "counter_shares": [
+    2.3797,
+    0.4304
+   ],
+   "symmetry": {
+    "mirror": 0.769,
+    "flip": 0.857,
+    "turn": 0.733
+   },
+   "compactness": 62.12,
+   "corners": 23,
+   "centre_offset": [
+    -0.002,
+    -0.002
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/27139685.jpg",
+   "usable": true,
+   "separation": 0.9861043594716207,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 4.942,
+   "coverage": 0.4567,
+   "solidity": 0.4732,
+   "stroke": 116.9,
+   "stroke_contrast": 1.9,
+   "components": 1,
+   "counters": 13,
+   "counter_shares": [
+    0.2154,
+    0.1781,
+    0.1128,
+    0.1123,
+    0.0348,
+    0.0344
+   ],
+   "symmetry": {
+    "mirror": 0.439,
+    "flip": 0.548,
+    "turn": 0.457
+   },
+   "compactness": 39.81,
+   "corners": 72,
+   "centre_offset": [
+    -0.022,
+    0.012
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/29149714.jpg",
+   "usable": false,
+   "why": "too many colours (20), likely a photo"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/30318734.png",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.81)"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/30917916.jpg",
+   "usable": true,
+   "separation": 0.8255091061047845,
+   "ink_colours": 4,
+   "reversed": false,
+   "aspect": 0.945,
+   "coverage": 0.2214,
+   "solidity": 0.307,
+   "stroke": 7.8,
+   "stroke_contrast": 4.0,
+   "components": 3,
+   "counters": 5,
+   "counter_shares": [
+    0.3351,
+    0.232,
+    0.0434,
+    0.04,
+    0.0045
+   ],
+   "symmetry": {
+    "mirror": 0.175,
+    "flip": 0.181,
+    "turn": 0.206
+   },
+   "compactness": 185.17,
+   "corners": 629,
+   "centre_offset": [
+    0.053,
+    -0.018
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/3099171.jpg",
+   "usable": true,
+   "separation": 0.9443369552237958,
+   "ink_colours": 4,
+   "reversed": false,
+   "aspect": 0.899,
+   "coverage": 0.2487,
+   "solidity": 0.3159,
+   "stroke": 12.6,
+   "stroke_contrast": 9.06,
+   "components": 1,
+   "counters": 14,
+   "counter_shares": [
+    0.2379,
+    0.0561,
+    0.0545,
+    0.0514,
+    0.0478,
+    0.044
+   ],
+   "symmetry": {
+    "mirror": 0.438,
+    "flip": 0.13,
+    "turn": 0.127
+   },
+   "compactness": 117.06,
+   "corners": 70,
+   "centre_offset": [
+    0.011,
+    -0.015
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/31795029.jpg",
+   "usable": true,
+   "separation": 0.9840335039291537,
+   "ink_colours": 3,
+   "reversed": false,
+   "aspect": 0.901,
+   "coverage": 0.3495,
+   "solidity": 0.4767,
+   "stroke": 16.2,
+   "stroke_contrast": 6.75,
+   "components": 63,
+   "counters": 16,
+   "counter_shares": [
+    0.02,
+    0.0072,
+    0.007,
+    0.0053,
+    0.0051,
+    0.005
+   ],
+   "symmetry": {
+    "mirror": 0.747,
+    "flip": 0.339,
+    "turn": 0.338
+   },
+   "compactness": 179.57,
+   "corners": 585,
+   "centre_offset": [
+    -0.044,
+    0.0
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/32705684.jpg",
+   "usable": true,
+   "separation": 0.9918645298876381,
+   "ink_colours": 2,
+   "reversed": true,
+   "aspect": 1.08,
+   "coverage": 0.5675,
+   "solidity": 0.633,
+   "stroke": 80.2,
+   "stroke_contrast": 2.89,
+   "components": 10,
+   "counters": 1,
+   "counter_shares": [
+    0.0991
+   ],
+   "symmetry": {
+    "mirror": 0.726,
+    "flip": 0.399,
+    "turn": 0.433
+   },
+   "compactness": 34.34,
+   "corners": 47,
+   "centre_offset": [
+    -0.042,
+    -0.003
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/34087740.png",
+   "usable": false,
+   "why": "ink fills the frame"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/34186823.png",
+   "usable": true,
+   "separation": 0.9627117047236615,
+   "ink_colours": 4,
+   "reversed": false,
+   "aspect": 0.828,
+   "coverage": 0.0667,
+   "solidity": 0.0892,
+   "stroke": 9.6,
+   "stroke_contrast": 1.58,
+   "components": 31,
+   "counters": 12,
+   "counter_shares": [
+    0.0696,
+    0.0618,
+    0.0198,
+    0.0161,
+    0.0161,
+    0.016
+   ],
+   "symmetry": {
+    "mirror": 0.171,
+    "flip": 0.046,
+    "turn": 0.039
+   },
+   "compactness": 128.85,
+   "corners": 277,
+   "centre_offset": [
+    0.06,
+    0.004
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/3432792.png",
+   "usable": true,
+   "separation": 0.9762825194338978,
+   "ink_colours": 2,
+   "reversed": false,
+   "aspect": 0.992,
+   "coverage": 0.1981,
+   "solidity": 0.2215,
+   "stroke": 28.0,
+   "stroke_contrast": 2.61,
+   "components": 1,
+   "counters": 7,
+   "counter_shares": [
+    1.1478,
+    0.237,
+    0.0917,
+    0.0884,
+    0.0799,
+    0.0619
+   ],
+   "symmetry": {
+    "mirror": 0.507,
+    "flip": 0.112,
+    "turn": 0.105
+   },
+   "compactness": 72.74,
+   "corners": 73,
+   "centre_offset": [
+    0.048,
+    0.008
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/3754534.png",
+   "usable": false,
+   "why": "too many colours (8), likely a photo"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/3796971.png",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.53)"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/5228493.jpg",
+   "usable": true,
+   "separation": 0.9698911938492377,
+   "ink_colours": 4,
+   "reversed": false,
+   "aspect": 0.674,
+   "coverage": 0.4937,
+   "solidity": 0.5754,
+   "stroke": 34.9,
+   "stroke_contrast": 10.32,
+   "components": 1,
+   "counters": 8,
+   "counter_shares": [
+    0.3534,
+    0.2068,
+    0.0975,
+    0.0262,
+    0.0138,
+    0.0129
+   ],
+   "symmetry": {
+    "mirror": 0.228,
+    "flip": 0.51,
+    "turn": 0.411
+   },
+   "compactness": 52.93,
+   "corners": 102,
+   "centre_offset": [
+    -0.006,
+    0.003
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/6258910.png",
+   "usable": false,
+   "why": "too many colours (7), likely a photo"
+  },
+  {
+   "file": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/9238193.jpg",
+   "usable": true,
+   "separation": 0.9900236819478917,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.968,
+   "coverage": 0.3335,
+   "solidity": 0.4888,
+   "stroke": 64.3,
+   "stroke_contrast": 2.0,
+   "components": 6,
+   "counters": 1,
+   "counter_shares": [
+    0.0319
+   ],
+   "symmetry": {
+    "mirror": 0.35,
+    "flip": 0.327,
+    "turn": 0.255
+   },
+   "compactness": 27.65,
+   "corners": 23,
+   "centre_offset": [
+    0.042,
+    -0.037
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/11508244.png",
+   "usable": true,
+   "separation": 0.9735633080499321,
+   "ink_colours": 3,
+   "reversed": true,
+   "aspect": 2.383,
+   "coverage": 0.2438,
+   "solidity": 0.2877,
+   "stroke": 61.4,
+   "stroke_contrast": 1.2,
+   "components": 4,
+   "counters": 4,
+   "counter_shares": [
+    0.0725,
+    0.0666,
+    0.0101,
+    0.0099
+   ],
+   "symmetry": {
+    "mirror": 0.182,
+    "flip": 0.14,
+    "turn": 0.119
+   },
+   "compactness": 50.25,
+   "corners": 49,
+   "centre_offset": [
+    0.033,
+    -0.061
+   ],
+   "kind": "wordmark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/12164749.png",
+   "usable": true,
+   "separation": 0.9807805495122918,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.98,
+   "coverage": 0.4779,
+   "solidity": 0.5822,
+   "stroke": 77.3,
+   "stroke_contrast": 5.0,
+   "components": 8,
+   "counters": 3,
+   "counter_shares": [
+    0.0051,
+    0.0051,
+    0.0048
+   ],
+   "symmetry": {
+    "mirror": 0.48,
+    "flip": 0.34,
+    "turn": 0.281
+   },
+   "compactness": 20.15,
+   "corners": 67,
+   "centre_offset": [
+    -0.078,
+    -0.057
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/12474777.png",
+   "usable": false,
+   "why": "ink fills the frame"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/13380663.jpg",
+   "usable": true,
+   "separation": 0.9891907488399785,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.94,
+   "coverage": 0.4239,
+   "solidity": 0.4892,
+   "stroke": 33.8,
+   "stroke_contrast": 8.35,
+   "components": 4,
+   "counters": 7,
+   "counter_shares": [
+    0.0053,
+    0.0039,
+    0.0037,
+    0.0034,
+    0.0033,
+    0.0031
+   ],
+   "symmetry": {
+    "mirror": 0.389,
+    "flip": 0.306,
+    "turn": 0.3
+   },
+   "compactness": 53.12,
+   "corners": 289,
+   "centre_offset": [
+    0.081,
+    -0.03
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/1535294.png",
+   "usable": true,
+   "separation": 0.9908053932050248,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.156,
+   "coverage": 0.2555,
+   "solidity": 0.3424,
+   "stroke": 68.3,
+   "stroke_contrast": 3.47,
+   "components": 9,
+   "counters": 2,
+   "counter_shares": [
+    0.1631,
+    0.0023
+   ],
+   "symmetry": {
+    "mirror": 0.783,
+    "flip": 0.176,
+    "turn": 0.166
+   },
+   "compactness": 31.27,
+   "corners": 60,
+   "centre_offset": [
+    -0.017,
+    0.004
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/16126759.png",
+   "usable": true,
+   "separation": 0.9862566230994506,
+   "ink_colours": 2,
+   "reversed": false,
+   "aspect": 1.039,
+   "coverage": 0.4354,
+   "solidity": 0.5329,
+   "stroke": 92.5,
+   "stroke_contrast": 6.46,
+   "components": 1,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.444,
+    "flip": 0.429,
+    "turn": 0.374
+   },
+   "compactness": 9.11,
+   "corners": 36,
+   "centre_offset": [
+    -0.049,
+    0.01
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/1664910.jpg",
+   "usable": false,
+   "why": "too many colours (9), likely a photo"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/19178707.jpg",
+   "usable": false,
+   "why": "too many colours (41), likely a photo"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/2041619.jpg",
+   "usable": true,
+   "separation": 0.9593572990239516,
+   "ink_colours": 4,
+   "reversed": false,
+   "aspect": 1.148,
+   "coverage": 0.7561,
+   "solidity": 0.8611,
+   "stroke": 65.3,
+   "stroke_contrast": 11.33,
+   "components": 21,
+   "counters": 1,
+   "counter_shares": [
+    0.1507
+   ],
+   "symmetry": {
+    "mirror": 0.827,
+    "flip": 0.782,
+    "turn": 0.776
+   },
+   "compactness": 33.61,
+   "corners": 159,
+   "centre_offset": [
+    0.007,
+    -0.002
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/21232393.jpg",
+   "usable": true,
+   "separation": 0.9973418563298172,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.068,
+   "coverage": 0.3925,
+   "solidity": 0.5744,
+   "stroke": 110.9,
+   "stroke_contrast": 4.51,
+   "components": 1,
+   "counters": 2,
+   "counter_shares": [
+    0.0127,
+    0.0126
+   ],
+   "symmetry": {
+    "mirror": 0.371,
+    "flip": 0.363,
+    "turn": 0.371
+   },
+   "compactness": 7.99,
+   "corners": 33,
+   "centre_offset": [
+    0.019,
+    -0.02
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/21434934.jpg",
+   "usable": true,
+   "separation": 0.997579137692433,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.558,
+   "coverage": 0.5397,
+   "solidity": 0.6187,
+   "stroke": 125.6,
+   "stroke_contrast": 1.5,
+   "components": 3,
+   "counters": 3,
+   "counter_shares": [
+    0.1885,
+    0.1885,
+    0.1035
+   ],
+   "symmetry": {
+    "mirror": 0.948,
+    "flip": 0.332,
+    "turn": 0.332
+   },
+   "compactness": 13.52,
+   "corners": 10,
+   "centre_offset": [
+    0.003,
+    -0.0
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/22580849.png",
+   "usable": false,
+   "why": "ink fills the frame"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/23048146.jpg",
+   "usable": true,
+   "separation": 0.9924921192528295,
+   "ink_colours": 2,
+   "reversed": false,
+   "aspect": 1.202,
+   "coverage": 0.5022,
+   "solidity": 0.6137,
+   "stroke": 70.1,
+   "stroke_contrast": 7.28,
+   "components": 2,
+   "counters": 1,
+   "counter_shares": [
+    0.0023
+   ],
+   "symmetry": {
+    "mirror": 0.475,
+    "flip": 0.42,
+    "turn": 0.546
+   },
+   "compactness": 18.75,
+   "corners": 79,
+   "centre_offset": [
+    -0.012,
+    -0.024
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/25301964.jpg",
+   "usable": true,
+   "separation": 0.999772028456275,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.867,
+   "coverage": 0.4246,
+   "solidity": 0.6026,
+   "stroke": 72.2,
+   "stroke_contrast": 6.52,
+   "components": 1,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.404,
+    "flip": 0.383,
+    "turn": 0.546
+   },
+   "compactness": 10.72,
+   "corners": 60,
+   "centre_offset": [
+    -0.031,
+    -0.003
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/25425628.jpg",
+   "usable": true,
+   "separation": 0.9958852133467934,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.907,
+   "coverage": 0.5848,
+   "solidity": 0.739,
+   "stroke": 160.3,
+   "stroke_contrast": 3.73,
+   "components": 1,
+   "counters": 2,
+   "counter_shares": [
+    0.0051,
+    0.0051
+   ],
+   "symmetry": {
+    "mirror": 0.662,
+    "flip": 0.592,
+    "turn": 0.619
+   },
+   "compactness": 4.53,
+   "corners": 94,
+   "centre_offset": [
+    0.017,
+    0.001
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/25565305.jpg",
+   "usable": true,
+   "separation": 0.9061712586742532,
+   "ink_colours": 6,
+   "reversed": false,
+   "aspect": 0.906,
+   "coverage": 0.0326,
+   "solidity": 0.054,
+   "stroke": 5.2,
+   "stroke_contrast": 1.41,
+   "components": 3,
+   "counters": 3,
+   "counter_shares": [
+    10.4227,
+    0.2513,
+    0.0549
+   ],
+   "symmetry": {
+    "mirror": 0.016,
+    "flip": 0.013,
+    "turn": 0.01
+   },
+   "compactness": 124.75,
+   "corners": 137,
+   "centre_offset": [
+    0.045,
+    -0.049
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/267970.jpg",
+   "usable": true,
+   "separation": 0.959874215734086,
+   "ink_colours": 3,
+   "reversed": false,
+   "aspect": 1.006,
+   "coverage": 0.265,
+   "solidity": 0.3069,
+   "stroke": 9.5,
+   "stroke_contrast": 2.24,
+   "components": 14,
+   "counters": 105,
+   "counter_shares": [
+    0.0551,
+    0.0549,
+    0.0374,
+    0.0337,
+    0.0325,
+    0.0321
+   ],
+   "symmetry": {
+    "mirror": 0.291,
+    "flip": 0.176,
+    "turn": 0.163
+   },
+   "compactness": 532.79,
+   "corners": 914,
+   "centre_offset": [
+    -0.072,
+    -0.005
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/28590320.jpg",
+   "usable": true,
+   "separation": 0.9924654959613792,
+   "ink_colours": 2,
+   "reversed": false,
+   "aspect": 0.674,
+   "coverage": 0.2095,
+   "solidity": 0.333,
+   "stroke": 38.5,
+   "stroke_contrast": 5.58,
+   "components": 3,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.188,
+    "flip": 0.13,
+    "turn": 0.17
+   },
+   "compactness": 20.97,
+   "corners": 72,
+   "centre_offset": [
+    -0.116,
+    -0.002
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/29369073.jpg",
+   "usable": true,
+   "separation": 0.9922708908305061,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.771,
+   "coverage": 0.3565,
+   "solidity": 0.3551,
+   "stroke": 16.9,
+   "stroke_contrast": 43.29,
+   "components": 19,
+   "counters": 6,
+   "counter_shares": [
+    0.0129,
+    0.004,
+    0.0037,
+    0.0036,
+    0.0034,
+    0.0033
+   ],
+   "symmetry": {
+    "mirror": 0.227,
+    "flip": 0.362,
+    "turn": 0.207
+   },
+   "compactness": 29.99,
+   "corners": 167,
+   "centre_offset": [
+    0.039,
+    0.13
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/31203987.jpg",
+   "usable": true,
+   "separation": 0.9975734507641353,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.184,
+   "coverage": 0.2847,
+   "solidity": 0.4916,
+   "stroke": 111.1,
+   "stroke_contrast": 2.94,
+   "components": 5,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.953,
+    "flip": 0.281,
+    "turn": 0.281
+   },
+   "compactness": 10.01,
+   "corners": 14,
+   "centre_offset": [
+    -0.064,
+    0.002
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/31441106.jpg",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.63)"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/32201405.png",
+   "usable": false,
+   "why": "too many colours (21), likely a photo"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/32714710.jpg",
+   "usable": true,
+   "separation": 0.9958375109579982,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.953,
+   "coverage": 0.4809,
+   "solidity": 0.6054,
+   "stroke": 127.4,
+   "stroke_contrast": 5.71,
+   "components": 2,
+   "counters": 1,
+   "counter_shares": [
+    0.0036
+   ],
+   "symmetry": {
+    "mirror": 0.457,
+    "flip": 0.361,
+    "turn": 0.377
+   },
+   "compactness": 11.62,
+   "corners": 53,
+   "centre_offset": [
+    -0.01,
+    0.008
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/33378222.webp",
+   "usable": true,
+   "separation": 0.9946630161855066,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.976,
+   "coverage": 0.3134,
+   "solidity": 0.476,
+   "stroke": 88.2,
+   "stroke_contrast": 8.8,
+   "components": 1,
+   "counters": 3,
+   "counter_shares": [
+    0.0823,
+    0.0307,
+    0.0057
+   ],
+   "symmetry": {
+    "mirror": 0.268,
+    "flip": 0.315,
+    "turn": 0.136
+   },
+   "compactness": 11.44,
+   "corners": 26,
+   "centre_offset": [
+    -0.113,
+    0.094
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/33722079.png",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.75)"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/35111736.jpg",
+   "usable": true,
+   "separation": 0.9930885850107454,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.284,
+   "coverage": 0.3642,
+   "solidity": 0.4429,
+   "stroke": 97.4,
+   "stroke_contrast": 1.99,
+   "components": 2,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.764,
+    "flip": 0.306,
+    "turn": 0.301
+   },
+   "compactness": 17.64,
+   "corners": 43,
+   "centre_offset": [
+    -0.066,
+    -0.016
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/3830909.jpg",
+   "usable": true,
+   "separation": 0.9865095877183186,
+   "ink_colours": 4,
+   "reversed": false,
+   "aspect": 1.484,
+   "coverage": 0.4448,
+   "solidity": 0.5876,
+   "stroke": 26.2,
+   "stroke_contrast": 21.14,
+   "components": 2,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.147,
+    "flip": 0.936,
+    "turn": 0.147
+   },
+   "compactness": 19.1,
+   "corners": 73,
+   "centre_offset": [
+    -0.001,
+    -0.173
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/42884783.jpg",
+   "usable": true,
+   "separation": 0.9912144185595451,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.841,
+   "coverage": 0.2469,
+   "solidity": 0.3206,
+   "stroke": 25.8,
+   "stroke_contrast": 19.01,
+   "components": 40,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.339,
+    "flip": 0.311,
+    "turn": 0.329
+   },
+   "compactness": 44.12,
+   "corners": 358,
+   "centre_offset": [
+    0.139,
+    -0.013
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/4797075.jpg",
+   "usable": true,
+   "separation": 0.9795414988341717,
+   "ink_colours": 2,
+   "reversed": true,
+   "aspect": 3.587,
+   "coverage": 0.4061,
+   "solidity": 0.463,
+   "stroke": 100.0,
+   "stroke_contrast": 7.07,
+   "components": 14,
+   "counters": 3,
+   "counter_shares": [
+    0.0345,
+    0.0326,
+    0.014
+   ],
+   "symmetry": {
+    "mirror": 0.483,
+    "flip": 0.231,
+    "turn": 0.205
+   },
+   "compactness": 49.66,
+   "corners": 119,
+   "centre_offset": [
+    -0.105,
+    0.01
+   ],
+   "kind": "wordmark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/5228512.jpg",
+   "usable": true,
+   "separation": 0.9909538119312822,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.302,
+   "coverage": 0.2767,
+   "solidity": 0.3142,
+   "stroke": 32.5,
+   "stroke_contrast": 11.07,
+   "components": 1,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.421,
+    "flip": 0.522,
+    "turn": 0.425
+   },
+   "compactness": 19.18,
+   "corners": 73,
+   "centre_offset": [
+    -0.018,
+    0.005
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/5319842.png",
+   "usable": true,
+   "separation": 0.9706307331660706,
+   "ink_colours": 4,
+   "reversed": false,
+   "aspect": 1.347,
+   "coverage": 0.3328,
+   "solidity": 0.5012,
+   "stroke": 36.1,
+   "stroke_contrast": 6.96,
+   "components": 18,
+   "counters": 4,
+   "counter_shares": [
+    0.1944,
+    0.0468,
+    0.0114,
+    0.0045
+   ],
+   "symmetry": {
+    "mirror": 0.371,
+    "flip": 0.287,
+    "turn": 0.296
+   },
+   "compactness": 44.92,
+   "corners": 193,
+   "centre_offset": [
+    -0.04,
+    0.041
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/5615115.png",
+   "usable": true,
+   "separation": 0.9855904538552984,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 2.116,
+   "coverage": 0.6449,
+   "solidity": 0.7188,
+   "stroke": 190.8,
+   "stroke_contrast": 3.3,
+   "components": 1,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.677,
+    "flip": 0.68,
+    "turn": 0.932
+   },
+   "compactness": 15.02,
+   "corners": 22,
+   "centre_offset": [
+    -0.001,
+    -0.006
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/566750.jpg",
+   "usable": true,
+   "separation": 0.9969687237810617,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.0,
+   "coverage": 0.4132,
+   "solidity": 0.5083,
+   "stroke": 80.0,
+   "stroke_contrast": 10.9,
+   "components": 4,
+   "counters": 2,
+   "counter_shares": [
+    0.169,
+    0.1685
+   ],
+   "symmetry": {
+    "mirror": 0.519,
+    "flip": 0.249,
+    "turn": 0.248
+   },
+   "compactness": 12.02,
+   "corners": 37,
+   "centre_offset": [
+    -0.151,
+    -0.058
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/5880925.png",
+   "usable": true,
+   "separation": 0.9765587185607439,
+   "ink_colours": 3,
+   "reversed": false,
+   "aspect": 0.996,
+   "coverage": 0.5997,
+   "solidity": 0.7615,
+   "stroke": 68.0,
+   "stroke_contrast": 13.04,
+   "components": 3,
+   "counters": 8,
+   "counter_shares": [
+    0.0094,
+    0.0092,
+    0.0082,
+    0.0076,
+    0.0075,
+    0.0059
+   ],
+   "symmetry": {
+    "mirror": 0.694,
+    "flip": 0.709,
+    "turn": 0.668
+   },
+   "compactness": 16.25,
+   "corners": 68,
+   "centre_offset": [
+    -0.004,
+    0.003
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/633845.jpg",
+   "usable": true,
+   "separation": 0.979407355379206,
+   "ink_colours": 3,
+   "reversed": false,
+   "aspect": 1.532,
+   "coverage": 0.3438,
+   "solidity": 0.4381,
+   "stroke": 72.1,
+   "stroke_contrast": 3.54,
+   "components": 3,
+   "counters": 9,
+   "counter_shares": [
+    0.03,
+    0.0248,
+    0.0223,
+    0.021,
+    0.0207,
+    0.0188
+   ],
+   "symmetry": {
+    "mirror": 0.363,
+    "flip": 0.19,
+    "turn": 0.144
+   },
+   "compactness": 30.15,
+   "corners": 108,
+   "centre_offset": [
+    0.142,
+    -0.028
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/6482887.jpg",
+   "usable": true,
+   "separation": 0.9856099636752407,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 2.284,
+   "coverage": 0.3657,
+   "solidity": 0.6595,
+   "stroke": 100.3,
+   "stroke_contrast": 2.0,
+   "components": 10,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.336,
+    "flip": 0.238,
+    "turn": 0.163
+   },
+   "compactness": 37.11,
+   "corners": 39,
+   "centre_offset": [
+    0.121,
+    -0.044
+   ],
+   "kind": "wordmark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/6585592.png",
+   "usable": true,
+   "separation": 0.9921225519859959,
+   "ink_colours": 2,
+   "reversed": false,
+   "aspect": 2.401,
+   "coverage": 0.824,
+   "solidity": 0.889,
+   "stroke": 361.5,
+   "stroke_contrast": 6.23,
+   "components": 3,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.884,
+    "flip": 0.908,
+    "turn": 0.875
+   },
+   "compactness": 4.3,
+   "corners": 22,
+   "centre_offset": [
+    -0.003,
+    -0.003
+   ],
+   "kind": "wordmark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/7156704.jpg",
+   "usable": true,
+   "separation": 0.996698033421382,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.422,
+   "coverage": 0.59,
+   "solidity": 0.6995,
+   "stroke": 78.1,
+   "stroke_contrast": 7.2,
+   "components": 6,
+   "counters": 5,
+   "counter_shares": [
+    0.0134,
+    0.0096,
+    0.0096,
+    0.0064,
+    0.0064
+   ],
+   "symmetry": {
+    "mirror": 0.642,
+    "flip": 0.476,
+    "turn": 0.48
+   },
+   "compactness": 10.7,
+   "corners": 30,
+   "centre_offset": [
+    -0.008,
+    -0.037
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/8156045.jpg",
+   "usable": true,
+   "separation": 0.9929125234679639,
+   "ink_colours": 1,
+   "reversed": true,
+   "aspect": 0.745,
+   "coverage": 0.447,
+   "solidity": 0.4979,
+   "stroke": 39.4,
+   "stroke_contrast": 14.82,
+   "components": 4,
+   "counters": 3,
+   "counter_shares": [
+    0.0209,
+    0.0148,
+    0.0112
+   ],
+   "symmetry": {
+    "mirror": 0.42,
+    "flip": 0.258,
+    "turn": 0.277
+   },
+   "compactness": 45.16,
+   "corners": 118,
+   "centre_offset": [
+    0.082,
+    0.03
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/animal-logo/animal-logo/83599.jpg",
+   "usable": true,
+   "separation": 0.9999922310396365,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.059,
+   "coverage": 0.3832,
+   "solidity": 0.4673,
+   "stroke": 30.9,
+   "stroke_contrast": 7.09,
+   "components": 13,
+   "counters": 1,
+   "counter_shares": [
+    0.0037
+   ],
+   "symmetry": {
+    "mirror": 0.279,
+    "flip": 0.286,
+    "turn": 0.202
+   },
+   "compactness": 50.42,
+   "corners": 103,
+   "centre_offset": [
+    -0.064,
+    -0.066
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/23501019.jpg",
+   "usable": false,
+   "why": "too many colours (36), likely a photo"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/24344038.jpg",
+   "usable": true,
+   "separation": 0.9883318723167057,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.066,
+   "coverage": 0.3481,
+   "solidity": 0.3701,
+   "stroke": 47.3,
+   "stroke_contrast": 2.93,
+   "components": 4,
+   "counters": 2,
+   "counter_shares": [
+    1.509,
+    0.0798
+   ],
+   "symmetry": {
+    "mirror": 0.511,
+    "flip": 0.529,
+    "turn": 0.507
+   },
+   "compactness": 53.48,
+   "corners": 9,
+   "centre_offset": [
+    0.007,
+    0.002
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/24937966.jpg",
+   "usable": false,
+   "why": "too many colours (17), likely a photo"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/26028391.jpg",
+   "usable": true,
+   "separation": 0.9960357100038024,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.902,
+   "coverage": 0.4841,
+   "solidity": 0.5495,
+   "stroke": 101.6,
+   "stroke_contrast": 3.13,
+   "components": 1,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.541,
+    "flip": 0.543,
+    "turn": 0.928
+   },
+   "compactness": 10.59,
+   "corners": 2,
+   "centre_offset": [
+    -0.001,
+    -0.001
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/27831083.jpg",
+   "usable": true,
+   "separation": 0.9044090873385513,
+   "ink_colours": 6,
+   "reversed": true,
+   "aspect": 1.591,
+   "coverage": 0.037,
+   "solidity": 0.032,
+   "stroke": 4.0,
+   "stroke_contrast": 1.41,
+   "components": 14,
+   "counters": 67,
+   "counter_shares": [
+    0.6282,
+    0.5062,
+    0.4924,
+    0.368,
+    0.2858,
+    0.21
+   ],
+   "symmetry": {
+    "mirror": 0.076,
+    "flip": 0.168,
+    "turn": 0.068
+   },
+   "compactness": 31.62,
+   "corners": 107,
+   "centre_offset": [
+    0.009,
+    0.062
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/28624519.png",
+   "usable": false,
+   "why": "not flat (separation 0.74)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/29007781.png",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.73)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/29567458.png",
+   "usable": true,
+   "separation": 0.986788450812671,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.885,
+   "coverage": 0.3221,
+   "solidity": 0.4778,
+   "stroke": 55.4,
+   "stroke_contrast": 23.56,
+   "components": 2,
+   "counters": 1,
+   "counter_shares": [
+    0.1289
+   ],
+   "symmetry": {
+    "mirror": 0.344,
+    "flip": 0.246,
+    "turn": 0.228
+   },
+   "compactness": 16.66,
+   "corners": 26,
+   "centre_offset": [
+    0.086,
+    0.005
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/29567460.png",
+   "usable": true,
+   "separation": 0.9902750773575656,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.615,
+   "coverage": 0.2142,
+   "solidity": 0.2761,
+   "stroke": 9.9,
+   "stroke_contrast": 13.5,
+   "components": 4,
+   "counters": 1,
+   "counter_shares": [
+    0.6699
+   ],
+   "symmetry": {
+    "mirror": 0.476,
+    "flip": 0.251,
+    "turn": 0.242
+   },
+   "compactness": 24.67,
+   "corners": 26,
+   "centre_offset": [
+    -0.003,
+    0.017
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/29567461.png",
+   "usable": true,
+   "separation": 0.992307541459663,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.002,
+   "coverage": 0.5262,
+   "solidity": 0.5272,
+   "stroke": 73.0,
+   "stroke_contrast": 1.0,
+   "components": 10,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.951,
+    "flip": 0.988,
+    "turn": 0.939
+   },
+   "compactness": 38.45,
+   "corners": 40,
+   "centre_offset": [
+    -0.001,
+    -0.002
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/29567463.png",
+   "usable": true,
+   "separation": 0.9932154192671753,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.0,
+   "coverage": 0.3716,
+   "solidity": 0.4722,
+   "stroke": 72.0,
+   "stroke_contrast": 1.37,
+   "components": 1,
+   "counters": 5,
+   "counter_shares": [
+    0.4882,
+    0.2314,
+    0.2308,
+    0.0961,
+    0.0645
+   ],
+   "symmetry": {
+    "mirror": 0.909,
+    "flip": 0.599,
+    "turn": 0.585
+   },
+   "compactness": 24.51,
+   "corners": 14,
+   "centre_offset": [
+    -0.029,
+    -0.001
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/34238442.png",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.69)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/34485770.jpg",
+   "usable": true,
+   "separation": 0.9918580235864201,
+   "ink_colours": 1,
+   "reversed": true,
+   "aspect": 0.49,
+   "coverage": 0.5341,
+   "solidity": 0.5906,
+   "stroke": 61.2,
+   "stroke_contrast": 5.09,
+   "components": 2,
+   "counters": 1,
+   "counter_shares": [
+    0.2032
+   ],
+   "symmetry": {
+    "mirror": 1.0,
+    "flip": 0.347,
+    "turn": 0.347
+   },
+   "compactness": 6.63,
+   "corners": 12,
+   "centre_offset": [
+    -0.029,
+    -0.003
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/34641756.png",
+   "usable": true,
+   "separation": 0.8910742081359733,
+   "ink_colours": 6,
+   "reversed": false,
+   "aspect": 2.134,
+   "coverage": 0.0189,
+   "solidity": 0.0199,
+   "stroke": 6.9,
+   "stroke_contrast": 1.0,
+   "components": 9,
+   "counters": 13,
+   "counter_shares": [
+    18.8967,
+    0.0214,
+    0.0214,
+    0.0211,
+    0.0211,
+    0.0208
+   ],
+   "symmetry": {
+    "mirror": 0.008,
+    "flip": 0.198,
+    "turn": 0.005
+   },
+   "compactness": 15.99,
+   "corners": 28,
+   "centre_offset": [
+    -0.005,
+    -0.066
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/34641761.png",
+   "usable": true,
+   "separation": 0.8457006312815869,
+   "ink_colours": 6,
+   "reversed": false,
+   "aspect": 1.664,
+   "coverage": 0.1014,
+   "solidity": 0.1495,
+   "stroke": 17.9,
+   "stroke_contrast": 1.41,
+   "components": 8,
+   "counters": 6,
+   "counter_shares": [
+    1.7648,
+    0.5687,
+    0.0974,
+    0.0213,
+    0.0206,
+    0.0198
+   ],
+   "symmetry": {
+    "mirror": 0.036,
+    "flip": 0.179,
+    "turn": 0.033
+   },
+   "compactness": 108.51,
+   "corners": 106,
+   "centre_offset": [
+    0.067,
+    0.162
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/34864886.webp",
+   "usable": true,
+   "separation": 0.9837097929977142,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 3.489,
+   "coverage": 0.5609,
+   "solidity": 0.597,
+   "stroke": 281.5,
+   "stroke_contrast": 1.69,
+   "components": 1,
+   "counters": 1,
+   "counter_shares": [
+    0.1284
+   ],
+   "symmetry": {
+    "mirror": 0.454,
+    "flip": 0.398,
+    "turn": 0.347
+   },
+   "compactness": 8.22,
+   "corners": 19,
+   "centre_offset": [
+    -0.026,
+    0.02
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/35215537.png",
+   "usable": false,
+   "why": "not flat (separation 0.78)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/35224500.jpg",
+   "usable": false,
+   "why": "too many colours (9), likely a photo"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/37992514.jpg",
+   "usable": true,
+   "separation": 0.9913563608353749,
+   "ink_colours": 2,
+   "reversed": false,
+   "aspect": 0.917,
+   "coverage": 0.2167,
+   "solidity": 0.2889,
+   "stroke": 78.8,
+   "stroke_contrast": 4.5,
+   "components": 2,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.116,
+    "flip": 0.232,
+    "turn": 0.198
+   },
+   "compactness": 13.75,
+   "corners": 18,
+   "centre_offset": [
+    0.035,
+    -0.124
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/38939224.jpg",
+   "usable": false,
+   "why": "not flat (separation 0.78)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/39241931.webp",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.13)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/39241932.webp",
+   "usable": false,
+   "why": "not flat (separation 0.78)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/39241934.webp",
+   "usable": false,
+   "why": "not flat (separation 0.73)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/39241936.webp",
+   "usable": false,
+   "why": "not flat (separation 0.63)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/39241954.webp",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.71)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/39241955.webp",
+   "usable": false,
+   "why": "not flat (separation 0.59)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/39241974.webp",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.60)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/39241982.webp",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.56)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/39241984.webp",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.82)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/39865396.jpg",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.57)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/39865456.webp",
+   "usable": true,
+   "separation": 0.9788759032548278,
+   "ink_colours": 1,
+   "reversed": true,
+   "aspect": 1.02,
+   "coverage": 0.8666,
+   "solidity": 0.8761,
+   "stroke": 197.3,
+   "stroke_contrast": 5.78,
+   "components": 2,
+   "counters": 2,
+   "counter_shares": [
+    0.1169,
+    0.0213
+   ],
+   "symmetry": {
+    "mirror": 0.831,
+    "flip": 0.81,
+    "turn": 0.855
+   },
+   "compactness": 4.65,
+   "corners": 22,
+   "centre_offset": [
+    -0.012,
+    0.005
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/40004854.png",
+   "usable": true,
+   "separation": 0.9909374804469038,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.003,
+   "coverage": 0.2128,
+   "solidity": 0.2708,
+   "stroke": 18.8,
+   "stroke_contrast": 4.24,
+   "components": 28,
+   "counters": 7,
+   "counter_shares": [
+    0.0149,
+    0.0101,
+    0.01,
+    0.0082,
+    0.0082,
+    0.0082
+   ],
+   "symmetry": {
+    "mirror": 0.35,
+    "flip": 0.333,
+    "turn": 0.304
+   },
+   "compactness": 71.99,
+   "corners": 258,
+   "centre_offset": [
+    -0.003,
+    0.01
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/837559.jpg",
+   "usable": false,
+   "why": "too many colours (13), likely a photo"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/837561.png",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.29)"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/837565.gif",
+   "usable": true,
+   "separation": 0.9847218373238881,
+   "ink_colours": 2,
+   "reversed": false,
+   "aspect": 0.926,
+   "coverage": 0.3436,
+   "solidity": 0.5606,
+   "stroke": 71.0,
+   "stroke_contrast": 7.0,
+   "components": 4,
+   "counters": 1,
+   "counter_shares": [
+    0.0047
+   ],
+   "symmetry": {
+    "mirror": 0.235,
+    "flip": 0.401,
+    "turn": 0.307
+   },
+   "compactness": 14.2,
+   "corners": 41,
+   "centre_offset": [
+    -0.007,
+    0.084
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/837567.gif",
+   "usable": true,
+   "separation": 0.9632594954052537,
+   "ink_colours": 5,
+   "reversed": false,
+   "aspect": 0.76,
+   "coverage": 0.3355,
+   "solidity": 0.4361,
+   "stroke": 20.0,
+   "stroke_contrast": 14.42,
+   "components": 19,
+   "counters": 1,
+   "counter_shares": [
+    0.0024
+   ],
+   "symmetry": {
+    "mirror": 0.335,
+    "flip": 0.258,
+    "turn": 0.232
+   },
+   "compactness": 64.67,
+   "corners": 261,
+   "centre_offset": [
+    -0.045,
+    0.029
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/837571.png",
+   "usable": false,
+   "why": "ink fills the frame"
+  },
+  {
+   "file": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/837576.png",
+   "usable": false,
+   "why": "ink fills the frame"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/10119431.png",
+   "usable": true,
+   "separation": 0.9841380896263138,
+   "ink_colours": 2,
+   "reversed": false,
+   "aspect": 6.335,
+   "coverage": 0.2816,
+   "solidity": 0.3902,
+   "stroke": 101.3,
+   "stroke_contrast": 2.37,
+   "components": 14,
+   "counters": 6,
+   "counter_shares": [
+    0.0476,
+    0.0068,
+    0.0068,
+    0.0068,
+    0.0067,
+    0.0031
+   ],
+   "symmetry": {
+    "mirror": 0.284,
+    "flip": 0.261,
+    "turn": 0.197
+   },
+   "compactness": 48.27,
+   "corners": 127,
+   "centre_offset": [
+    0.087,
+    0.009
+   ],
+   "kind": "wordmark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/11577643.jpg",
+   "usable": true,
+   "separation": 0.999715990662413,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.944,
+   "coverage": 0.195,
+   "solidity": 0.2247,
+   "stroke": 19.7,
+   "stroke_contrast": 1.24,
+   "components": 5,
+   "counters": 21,
+   "counter_shares": [
+    0.6011,
+    0.3182,
+    0.2975,
+    0.2682,
+    0.2017,
+    0.1355
+   ],
+   "symmetry": {
+    "mirror": 0.216,
+    "flip": 0.189,
+    "turn": 0.092
+   },
+   "compactness": 146.56,
+   "corners": 116,
+   "centre_offset": [
+    0.035,
+    0.027
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/12164749.png",
+   "usable": true,
+   "separation": 0.9807805495122918,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.98,
+   "coverage": 0.4779,
+   "solidity": 0.5822,
+   "stroke": 77.3,
+   "stroke_contrast": 5.0,
+   "components": 8,
+   "counters": 3,
+   "counter_shares": [
+    0.0051,
+    0.0051,
+    0.0048
+   ],
+   "symmetry": {
+    "mirror": 0.48,
+    "flip": 0.34,
+    "turn": 0.281
+   },
+   "compactness": 20.15,
+   "corners": 67,
+   "centre_offset": [
+    -0.078,
+    -0.057
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/1466524.jpg",
+   "usable": true,
+   "separation": 0.9964888717776946,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.965,
+   "coverage": 0.4643,
+   "solidity": 0.7071,
+   "stroke": 75.6,
+   "stroke_contrast": 7.01,
+   "components": 3,
+   "counters": 2,
+   "counter_shares": [
+    0.1183,
+    0.0069
+   ],
+   "symmetry": {
+    "mirror": 0.485,
+    "flip": 0.394,
+    "turn": 0.615
+   },
+   "compactness": 13.67,
+   "corners": 33,
+   "centre_offset": [
+    0.061,
+    -0.008
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/14700529.jpg",
+   "usable": true,
+   "separation": 0.9659774875305113,
+   "ink_colours": 3,
+   "reversed": false,
+   "aspect": 1.669,
+   "coverage": 0.4329,
+   "solidity": 0.5435,
+   "stroke": 24.5,
+   "stroke_contrast": 2.0,
+   "components": 2,
+   "counters": 39,
+   "counter_shares": [
+    0.3695,
+    0.0301,
+    0.0289,
+    0.0277,
+    0.0269,
+    0.0266
+   ],
+   "symmetry": {
+    "mirror": 0.589,
+    "flip": 0.493,
+    "turn": 0.473
+   },
+   "compactness": 271.95,
+   "corners": 129,
+   "centre_offset": [
+    0.008,
+    -0.003
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/14997403.jpg",
+   "usable": true,
+   "separation": 0.9829248152034407,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.035,
+   "coverage": 0.2891,
+   "solidity": 0.3825,
+   "stroke": 38.1,
+   "stroke_contrast": 4.47,
+   "components": 8,
+   "counters": 5,
+   "counter_shares": [
+    0.3901,
+    0.0385,
+    0.0345,
+    0.0256,
+    0.0218
+   ],
+   "symmetry": {
+    "mirror": 0.29,
+    "flip": 0.135,
+    "turn": 0.188
+   },
+   "compactness": 56.08,
+   "corners": 153,
+   "centre_offset": [
+    -0.059,
+    -0.004
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/16173753.jpg",
+   "usable": true,
+   "separation": 0.9790890360163762,
+   "ink_colours": 2,
+   "reversed": false,
+   "aspect": 1.231,
+   "coverage": 0.2442,
+   "solidity": 0.2851,
+   "stroke": 18.8,
+   "stroke_contrast": 4.24,
+   "components": 5,
+   "counters": 18,
+   "counter_shares": [
+    0.7572,
+    0.3394,
+    0.1134,
+    0.0908,
+    0.087,
+    0.0383
+   ],
+   "symmetry": {
+    "mirror": 0.203,
+    "flip": 0.124,
+    "turn": 0.121
+   },
+   "compactness": 128.0,
+   "corners": 123,
+   "centre_offset": [
+    0.022,
+    0.002
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/21324274.png",
+   "usable": true,
+   "separation": 0.9979049589010783,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.802,
+   "coverage": 0.6206,
+   "solidity": 0.8083,
+   "stroke": 211.8,
+   "stroke_contrast": 2.45,
+   "components": 1,
+   "counters": 2,
+   "counter_shares": [
+    0.0266,
+    0.0054
+   ],
+   "symmetry": {
+    "mirror": 0.515,
+    "flip": 0.52,
+    "turn": 0.609
+   },
+   "compactness": 3.58,
+   "corners": 14,
+   "centre_offset": [
+    0.015,
+    -0.026
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/21678510.jpg",
+   "usable": true,
+   "separation": 0.9974280219830272,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 0.749,
+   "coverage": 0.9344,
+   "solidity": 0.9538,
+   "stroke": 115.1,
+   "stroke_contrast": 15.38,
+   "components": 3,
+   "counters": 1,
+   "counter_shares": [
+    0.0026
+   ],
+   "symmetry": {
+    "mirror": 0.934,
+    "flip": 0.911,
+    "turn": 0.905
+   },
+   "compactness": 6.13,
+   "corners": 28,
+   "centre_offset": [
+    0.001,
+    0.003
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/22547333.jpg",
+   "usable": true,
+   "separation": 0.9932544457870719,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.71,
+   "coverage": 0.4824,
+   "solidity": 0.585,
+   "stroke": 79.5,
+   "stroke_contrast": 4.13,
+   "components": 4,
+   "counters": 10,
+   "counter_shares": [
+    0.0268,
+    0.0267,
+    0.0223,
+    0.0222,
+    0.0191,
+    0.0184
+   ],
+   "symmetry": {
+    "mirror": 0.284,
+    "flip": 0.358,
+    "turn": 0.488
+   },
+   "compactness": 23.04,
+   "corners": 84,
+   "centre_offset": [
+    -0.012,
+    -0.013
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/22765317.jpg",
+   "usable": true,
+   "separation": 0.9576444247520627,
+   "ink_colours": 4,
+   "reversed": false,
+   "aspect": 1.531,
+   "coverage": 0.1479,
+   "solidity": 0.1813,
+   "stroke": 19.5,
+   "stroke_contrast": 2.0,
+   "components": 7,
+   "counters": 12,
+   "counter_shares": [
+    0.6763,
+    0.3703,
+    0.1246,
+    0.0595,
+    0.044,
+    0.0342
+   ],
+   "symmetry": {
+    "mirror": 0.105,
+    "flip": 0.082,
+    "turn": 0.059
+   },
+   "compactness": 166.78,
+   "corners": 160,
+   "centre_offset": [
+    0.005,
+    0.013
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/23440304.jpg",
+   "usable": false,
+   "why": "too many colours (26), likely a photo"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/23526389.jpg",
+   "usable": false,
+   "why": "too many colours (9), likely a photo"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/23769839.jpg",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.79)"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/24438554.jpg",
+   "usable": false,
+   "why": "not flat (separation 0.54)"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/25469814.png",
+   "usable": true,
+   "separation": 0.9915757673672022,
+   "ink_colours": 2,
+   "reversed": true,
+   "aspect": 0.961,
+   "coverage": 0.3239,
+   "solidity": 0.383,
+   "stroke": 69.2,
+   "stroke_contrast": 4.2,
+   "components": 3,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.311,
+    "flip": 0.366,
+    "turn": 0.286
+   },
+   "compactness": 25.75,
+   "corners": 67,
+   "centre_offset": [
+    0.0,
+    -0.009
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/2584111.jpg",
+   "usable": false,
+   "why": "not flat (separation 0.57)"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/27802926.jpg",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.71)"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/28211522.jpg",
+   "usable": true,
+   "separation": 0.8911370709556191,
+   "ink_colours": 6,
+   "reversed": false,
+   "aspect": 0.975,
+   "coverage": 0.2125,
+   "solidity": 0.2877,
+   "stroke": 24.0,
+   "stroke_contrast": 2.83,
+   "components": 11,
+   "counters": 9,
+   "counter_shares": [
+    0.1196,
+    0.0184,
+    0.0132,
+    0.0062,
+    0.0052,
+    0.0042
+   ],
+   "symmetry": {
+    "mirror": 0.393,
+    "flip": 0.143,
+    "turn": 0.13
+   },
+   "compactness": 90.55,
+   "corners": 313,
+   "centre_offset": [
+    -0.071,
+    -0.011
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/28290601.png",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.65)"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/28788912.jpg",
+   "usable": true,
+   "separation": 0.9629583484585836,
+   "ink_colours": 3,
+   "reversed": false,
+   "aspect": 0.891,
+   "coverage": 0.1839,
+   "solidity": 0.2019,
+   "stroke": 7.1,
+   "stroke_contrast": 6.36,
+   "components": 52,
+   "counters": 13,
+   "counter_shares": [
+    0.4907,
+    0.0232,
+    0.0101,
+    0.0079,
+    0.0079,
+    0.0068
+   ],
+   "symmetry": {
+    "mirror": 0.223,
+    "flip": 0.16,
+    "turn": 0.14
+   },
+   "compactness": 246.09,
+   "corners": 587,
+   "centre_offset": [
+    -0.06,
+    0.004
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/29275100.png",
+   "usable": true,
+   "separation": 0.9855502383885711,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 2.371,
+   "coverage": 0.2108,
+   "solidity": 0.3314,
+   "stroke": 37.4,
+   "stroke_contrast": 4.47,
+   "components": 19,
+   "counters": 7,
+   "counter_shares": [
+    0.0554,
+    0.0356,
+    0.0294,
+    0.0106,
+    0.0044,
+    0.0026
+   ],
+   "symmetry": {
+    "mirror": 0.139,
+    "flip": 0.146,
+    "turn": 0.221
+   },
+   "compactness": 63.32,
+   "corners": 160,
+   "centre_offset": [
+    0.044,
+    0.016
+   ],
+   "kind": "wordmark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/29365909.jpg",
+   "usable": true,
+   "separation": 0.9897934961936647,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 1.161,
+   "coverage": 0.5957,
+   "solidity": 0.7066,
+   "stroke": 60.1,
+   "stroke_contrast": 6.24,
+   "components": 4,
+   "counters": 2,
+   "counter_shares": [
+    0.0297,
+    0.0039
+   ],
+   "symmetry": {
+    "mirror": 0.499,
+    "flip": 0.519,
+    "turn": 0.562
+   },
+   "compactness": 16.49,
+   "corners": 31,
+   "centre_offset": [
+    0.003,
+    -0.001
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/29365915.jpg",
+   "usable": true,
+   "separation": 0.9533658816494893,
+   "ink_colours": 3,
+   "reversed": false,
+   "aspect": 0.773,
+   "coverage": 0.3153,
+   "solidity": 0.504,
+   "stroke": 68.2,
+   "stroke_contrast": 1.29,
+   "components": 2,
+   "counters": 5,
+   "counter_shares": [
+    0.1207,
+    0.1192,
+    0.1121,
+    0.0994,
+    0.0347
+   ],
+   "symmetry": {
+    "mirror": 0.268,
+    "flip": 0.425,
+    "turn": 0.325
+   },
+   "compactness": 15.73,
+   "corners": 34,
+   "centre_offset": [
+    -0.013,
+    -0.056
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/29366487.jpg",
+   "usable": false,
+   "why": "ink fills the frame"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/32812096.jpg",
+   "usable": false,
+   "why": "too many colours (23), likely a photo"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/35044124.jpg",
+   "usable": true,
+   "separation": 0.9876766338818714,
+   "ink_colours": 1,
+   "reversed": true,
+   "aspect": 1.002,
+   "coverage": 0.2515,
+   "solidity": 0.3167,
+   "stroke": 24.8,
+   "stroke_contrast": 4.91,
+   "components": 23,
+   "counters": 9,
+   "counter_shares": [
+    0.0418,
+    0.0387,
+    0.015,
+    0.014,
+    0.0123,
+    0.0056
+   ],
+   "symmetry": {
+    "mirror": 0.651,
+    "flip": 0.234,
+    "turn": 0.244
+   },
+   "compactness": 53.27,
+   "corners": 124,
+   "centre_offset": [
+    -0.067,
+    0.005
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/38298912.jpg",
+   "usable": false,
+   "why": "not flat (separation 0.71)"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/42179135.jpg",
+   "usable": false,
+   "why": "too many colours (8), likely a photo"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/45294665.gif",
+   "usable": true,
+   "separation": 0.9851484938535869,
+   "ink_colours": 2,
+   "reversed": false,
+   "aspect": 1.248,
+   "coverage": 0.2359,
+   "solidity": 0.2433,
+   "stroke": 20.0,
+   "stroke_contrast": 9.62,
+   "components": 16,
+   "counters": 5,
+   "counter_shares": [
+    0.0802,
+    0.0785,
+    0.0289,
+    0.0283,
+    0.0115
+   ],
+   "symmetry": {
+    "mirror": 0.326,
+    "flip": 0.305,
+    "turn": 0.181
+   },
+   "compactness": 75.37,
+   "corners": 103,
+   "centre_offset": [
+    -0.04,
+    0.007
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/45307228.gif",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.51)"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/45332781.jpg",
+   "usable": true,
+   "separation": 0.985017613335169,
+   "ink_colours": 2,
+   "reversed": false,
+   "aspect": 1.257,
+   "coverage": 0.5293,
+   "solidity": 0.6481,
+   "stroke": 102.9,
+   "stroke_contrast": 27.58,
+   "components": 3,
+   "counters": 1,
+   "counter_shares": [
+    0.0156
+   ],
+   "symmetry": {
+    "mirror": 0.459,
+    "flip": 0.474,
+    "turn": 0.391
+   },
+   "compactness": 7.9,
+   "corners": 27,
+   "centre_offset": [
+    -0.069,
+    0.043
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/45593327.jpeg",
+   "usable": false,
+   "why": "too many colours (11), likely a photo"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/4570213.png",
+   "usable": true,
+   "separation": 0.9504526305595874,
+   "ink_colours": 5,
+   "reversed": false,
+   "aspect": 0.83,
+   "coverage": 0.0573,
+   "solidity": 0.088,
+   "stroke": 10.6,
+   "stroke_contrast": 1.46,
+   "components": 11,
+   "counters": 4,
+   "counter_shares": [
+    2.2255,
+    1.8642,
+    0.8263,
+    0.0103
+   ],
+   "symmetry": {
+    "mirror": 0.043,
+    "flip": 0.042,
+    "turn": 0.02
+   },
+   "compactness": 86.66,
+   "corners": 55,
+   "centre_offset": [
+    0.031,
+    -0.008
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/46305438.jpeg",
+   "usable": true,
+   "separation": 0.980968315524429,
+   "ink_colours": 2,
+   "reversed": true,
+   "aspect": 2.288,
+   "coverage": 0.1768,
+   "solidity": 0.1888,
+   "stroke": 26.3,
+   "stroke_contrast": 3.79,
+   "components": 28,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.338,
+    "flip": 0.312,
+    "turn": 0.292
+   },
+   "compactness": 92.81,
+   "corners": 256,
+   "centre_offset": [
+    -0.01,
+    0.026
+   ],
+   "kind": "wordmark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/46329709.tif",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.84)"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/47168365.jpeg",
+   "usable": true,
+   "separation": 0.9557477190806973,
+   "ink_colours": 3,
+   "reversed": false,
+   "aspect": 2.526,
+   "coverage": 0.1445,
+   "solidity": 0.2341,
+   "stroke": 37.6,
+   "stroke_contrast": 10.12,
+   "components": 9,
+   "counters": 3,
+   "counter_shares": [
+    0.0186,
+    0.0184,
+    0.0164
+   ],
+   "symmetry": {
+    "mirror": 0.315,
+    "flip": 0.39,
+    "turn": 0.301
+   },
+   "compactness": 21.37,
+   "corners": 113,
+   "centre_offset": [
+    0.015,
+    -0.03
+   ],
+   "kind": "wordmark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/6722903.png",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.25)"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/8827027.png",
+   "usable": true,
+   "separation": 0.9933305477316904,
+   "ink_colours": 1,
+   "reversed": false,
+   "aspect": 3.598,
+   "coverage": 0.3751,
+   "solidity": 0.4476,
+   "stroke": 102.9,
+   "stroke_contrast": 9.16,
+   "components": 2,
+   "counters": 0,
+   "counter_shares": [],
+   "symmetry": {
+    "mirror": 0.241,
+    "flip": 0.23,
+    "turn": 0.223
+   },
+   "compactness": 18.48,
+   "corners": 50,
+   "centre_offset": [
+    -0.066,
+    0.036
+   ],
+   "kind": "mark"
+  },
+  {
+   "file": "refs/royal/logos-with-little-animals/logos-with-little-animals/976969.png",
+   "usable": false,
+   "why": "ground not plain or mark touches the edge (0.85)"
+  }
+ ]
+}

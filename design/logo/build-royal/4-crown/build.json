@@ -1,0 +1,71 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  1.0,
+  7.596,
+  47.0,
+  46.5
+ ],
+ "guides": {
+  "x": [
+   1.0,
+   4.0,
+   7.0,
+   12.0,
+   14.0,
+   16.0,
+   22.0,
+   23.0,
+   23.2,
+   24.0,
+   24.8,
+   25.0,
+   26.0,
+   32.0,
+   34.0,
+   36.0,
+   41.0,
+   44.0,
+   47.0
+  ],
+  "y": [
+   4.0,
+   6.0,
+   10.0,
+   13.0,
+   15.0,
+   16.0,
+   22.0,
+   25.0,
+   32.0,
+   33.0,
+   34.0,
+   36.0,
+   38.0,
+   40.0,
+   42.5,
+   46.5
+  ]
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "EB Garamond",
+  "weight": 600,
+  "cap": 650,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/ebgaramond/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "EB Garamond": "/Users/oeuvars/.cache/make-logo/fonts/ebgaramond/OFL.txt"
+ },
+ "title": "Nib crown",
+ "idea": "A crown whose tallest point is a split pen nib: the craft of drawing letters, crowned.",
+ "palette": {
+  "ink": "#3b1f4a",
+  "paper": "#f6f2f7",
+  "accent": "#c99a2e",
+  "neutral": "#978aa0",
+  "tint": "#e8dfec"
+ }
+}

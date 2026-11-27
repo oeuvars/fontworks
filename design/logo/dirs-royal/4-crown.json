@@ -1,0 +1,127 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Nib crown",
+ "idea": "A crown whose tallest point is a split pen nib: the craft of drawing letters, crowned.",
+ "mark": [
+  {
+   "shape": "polygon",
+   "points": [
+    [
+     4,
+     33
+    ],
+    [
+     4,
+     15
+    ],
+    [
+     14,
+     25
+    ],
+    [
+     24,
+     6
+    ],
+    [
+     34,
+     25
+    ],
+    [
+     44,
+     15
+    ],
+    [
+     44,
+     33
+    ]
+   ]
+  },
+  {
+   "shape": "circle",
+   "cx": 4,
+   "cy": 13,
+   "r": 3
+  },
+  {
+   "shape": "circle",
+   "cx": 44,
+   "cy": 13,
+   "r": 3
+  },
+  {
+   "shape": "rect",
+   "x": 4,
+   "y": 32,
+   "w": 40,
+   "h": 8
+  },
+  {
+   "shape": "rect",
+   "x": 4,
+   "y": 42.5,
+   "w": 40,
+   "h": 4
+  },
+  {
+   "op": "cut",
+   "shape": "polygon",
+   "points": [
+    [
+     23.2,
+     4
+    ],
+    [
+     24.8,
+     4
+    ],
+    [
+     25,
+     22
+    ],
+    [
+     23,
+     22
+    ]
+   ]
+  },
+  {
+   "op": "cut",
+   "shape": "circle",
+   "cx": 14,
+   "cy": 36,
+   "r": 2
+  },
+  {
+   "op": "cut",
+   "shape": "circle",
+   "cx": 24,
+   "cy": 36,
+   "r": 2
+  },
+  {
+   "op": "cut",
+   "shape": "circle",
+   "cx": 34,
+   "cy": 36,
+   "r": 2
+  }
+ ],
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "EB Garamond",
+  "weight": 600,
+  "tracking": 0
+ },
+ "lockup": {
+  "mark_scale": 1.7,
+  "gap": 0.6
+ },
+ "palette": {
+  "ink": "#3b1f4a",
+  "paper": "#f6f2f7",
+  "accent": "#c99a2e",
+  "neutral": "#978aa0",
+  "tint": "#e8dfec"
+ }
+}

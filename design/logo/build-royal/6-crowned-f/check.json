@@ -1,0 +1,56 @@
+{
+ "direction": "Crowned capital",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "2.45 px",
+   "pass_at": ">= 1.5 px",
+   "ok": true
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "0 of 0",
+   "pass_at": "same as at 512 px",
+   "ok": true
+  },
+  {
+   "check": "ink on paper",
+   "value": "16.88:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "6.03:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.335",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.3354,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/21324274.png"
+  },
+  {
+   "score": 0.2893,
+   "ref": "refs/arena/logotype-logomark/12883564.jpg"
+  },
+  {
+   "score": 0.2764,
+   "ref": "refs/world/logo-typefaces/1201250.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.591,
+  "32": 0.5792,
+  "64": 0.5944,
+  "512": 0.5893
+ },
+ "ok": true
+}

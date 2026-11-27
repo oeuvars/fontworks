@@ -1,0 +1,71 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  13.315,
+  4.6,
+  44.8,
+  42.8
+ ],
+ "guides": {
+  "x": [
+   0.0,
+   15.0,
+   23.0,
+   29.0,
+   34.0,
+   35.2,
+   36.5,
+   37.0,
+   38.4,
+   39.4,
+   40.0,
+   40.6,
+   41.6,
+   43.0,
+   44.8,
+   48.0
+  ],
+  "y": [
+   0.0,
+   4.6,
+   5.0,
+   8.0,
+   10.0,
+   12.5,
+   13.0,
+   19.4,
+   20.0,
+   21.0,
+   22.0,
+   22.6,
+   34.0,
+   35.0,
+   36.0,
+   40.5,
+   42.8,
+   47.8
+  ]
+ },
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cinzel",
+  "weight": 700,
+  "cap": 700,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/cinzel/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Cinzel": "/Users/oeuvars/.cache/make-logo/fonts/cinzel/OFL.txt"
+ },
+ "title": "Lion with a nib",
+ "idea": "A lion rampant holding a pen nib like a standard: the craft of drawing letters, defended.",
+ "palette": {
+  "ink": "#5a1420",
+  "paper": "#f6efe3",
+  "accent": "#b8892d",
+  "neutral": "#9c8a7a",
+  "tint": "#ecdfca"
+ },
+ "traced_from": "arena 31795029"
+}

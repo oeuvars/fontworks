@@ -1,0 +1,58 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  12.797,
+  1.4,
+  36.625,
+  47.0
+ ],
+ "guides": {
+  "x": [
+   13.2,
+   15.0,
+   16.8,
+   19.5,
+   22.2,
+   24.0,
+   25.8,
+   28.5,
+   31.2,
+   33.0,
+   34.8
+  ],
+  "y": [
+   1.4,
+   3.2,
+   3.5,
+   5.0,
+   5.5,
+   6.8,
+   7.5,
+   11.0,
+   14.5
+  ]
+ },
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Alfa Slab One",
+  "weight": 400,
+  "cap": 778,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/alfaslabone/OFL.txt",
+  "reserved_names": [
+   "Alfa Slab"
+  ]
+ },
+ "fonts": {
+  "Alfa Slab One": "/Users/oeuvars/.cache/make-logo/fonts/alfaslabone/OFL.txt"
+ },
+ "title": "Crowned capital",
+ "idea": "A roman capital F under a three-point crown, the way a royal press marked its books.",
+ "palette": {
+  "ink": "#101010",
+  "paper": "#f5f1e8",
+  "accent": "#b8892d",
+  "neutral": "#8f887c",
+  "tint": "#e6dfd0"
+ }
+}

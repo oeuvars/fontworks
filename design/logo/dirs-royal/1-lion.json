@@ -1,0 +1,137 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Lion with a nib",
+ "idea": "A lion rampant holding a pen nib like a standard: the craft of drawing letters, defended.",
+ "traced_from": "arena 31795029",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../trace/lion.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 0,
+   "y": 0,
+   "w": 23,
+   "h": 12.5
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 29,
+   "y": 0,
+   "w": 19,
+   "h": 5
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 34,
+   "y": 0,
+   "w": 14,
+   "h": 10
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 36.5,
+   "y": 10,
+   "w": 12,
+   "h": 26
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 0,
+   "y": 42.8,
+   "w": 48,
+   "h": 5
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 0,
+   "y": 0,
+   "w": 48,
+   "h": 4.6
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 0,
+   "y": 40.5,
+   "w": 15,
+   "h": 8
+  },
+  {
+   "shape": "polygon",
+   "points": [
+    [
+     37,
+     8
+    ],
+    [
+     43,
+     8
+    ],
+    [
+     43,
+     13
+    ],
+    [
+     44.8,
+     20
+    ],
+    [
+     40,
+     34
+    ],
+    [
+     35.2,
+     20
+    ],
+    [
+     37,
+     13
+    ]
+   ]
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 39.4,
+   "y": 22,
+   "w": 1.2,
+   "h": 13
+  },
+  {
+   "op": "cut",
+   "shape": "circle",
+   "cx": 40,
+   "cy": 21,
+   "r": 1.6
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cinzel",
+  "weight": 700,
+  "tracking": 80
+ },
+ "lockup": {
+  "mark_scale": 2.4,
+  "gap": 0.6
+ },
+ "palette": {
+  "ink": "#5a1420",
+  "paper": "#f6efe3",
+  "accent": "#b8892d",
+  "neutral": "#9c8a7a",
+  "tint": "#ecdfca"
+ }
+}

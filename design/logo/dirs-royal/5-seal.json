@@ -1,0 +1,91 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Wax seal",
+ "idea": "A wax seal pressed with an F, its ribbons still attached: the old way of signing off finished work.",
+ "mark": [
+  {
+   "shape": "circle",
+   "cx": 24,
+   "cy": 19,
+   "r": 16.5
+  },
+  {
+   "shape": "polygon",
+   "points": [
+    [
+     16,
+     30
+    ],
+    [
+     22,
+     33
+    ],
+    [
+     19,
+     47
+    ],
+    [
+     16.5,
+     43.5
+    ],
+    [
+     13,
+     46
+    ]
+   ]
+  },
+  {
+   "shape": "polygon",
+   "points": [
+    [
+     32,
+     30
+    ],
+    [
+     26,
+     33
+    ],
+    [
+     29,
+     47
+    ],
+    [
+     31.5,
+     43.5
+    ],
+    [
+     35,
+     46
+    ]
+   ]
+  },
+  {
+   "op": "cut",
+   "shape": "glyph",
+   "text": "F",
+   "font": "Alfa Slab One",
+   "weight": 400,
+   "x": 16.5,
+   "y": 27.5,
+   "cap": 17
+  }
+ ],
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Libre Caslon Display",
+  "weight": 400,
+  "tracking": 0
+ },
+ "lockup": {
+  "mark_scale": 1.6,
+  "gap": 0.6
+ },
+ "palette": {
+  "ink": "#7a1b1b",
+  "paper": "#f7f1ea",
+  "accent": "#1c1c1c",
+  "neutral": "#a08c80",
+  "tint": "#efe2d6"
+ }
+}

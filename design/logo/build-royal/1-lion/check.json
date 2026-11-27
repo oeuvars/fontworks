@@ -1,0 +1,56 @@
+{
+ "direction": "Lion with a nib",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "0.83 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "2 of 0",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "11.81:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "4.28:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.486",
+   "pass_at": "traced from arena 31795029",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.4865,
+   "ref": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/837565.gif"
+  },
+  {
+   "score": 0.3636,
+   "ref": "refs/royal/animal-logo/animal-logo/25301964.jpg"
+  },
+  {
+   "score": 0.3428,
+   "ref": "refs/royal/logos-crests-monograms-seals/logos-crests-monograms-seals/837567.gif"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.4046,
+  "32": 0.4035,
+  "64": 0.403,
+  "512": 0.4035
+ },
+ "ok": true
+}

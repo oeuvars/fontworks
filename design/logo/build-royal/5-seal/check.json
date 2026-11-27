@@ -1,0 +1,56 @@
+{
+ "direction": "Wax seal",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "2.22 px",
+   "pass_at": ">= 1.5 px",
+   "ok": true
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "1 of 1",
+   "pass_at": "same as at 512 px",
+   "ok": true
+  },
+  {
+   "check": "ink on paper",
+   "value": "9.36:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "15.20:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.703",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.7026,
+   "ref": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/5228493.jpg"
+  },
+  {
+   "score": 0.5884,
+   "ref": "refs/world/logo-typefaces/1201250.jpg"
+  },
+  {
+   "score": 0.5574,
+   "ref": "refs/arena/logotype-logomark/12883564.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.5106,
+  "32": 0.5136,
+  "64": 0.5142,
+  "512": 0.5135
+ },
+ "ok": true
+}

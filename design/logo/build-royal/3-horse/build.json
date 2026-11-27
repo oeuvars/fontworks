@@ -1,0 +1,72 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  7.0,
+  0.2,
+  41.0,
+  47.0
+ ],
+ "guides": {
+  "x": [
+   7.0,
+   8.5,
+   10.5,
+   12.0,
+   12.5,
+   13.5,
+   18.0,
+   18.5,
+   22.5,
+   24.0,
+   25.5,
+   29.5,
+   30.0,
+   34.5,
+   35.5,
+   36.0,
+   37.5,
+   39.5,
+   41.0
+  ],
+  "y": [
+   0.2,
+   1.7,
+   2.0,
+   3.2,
+   3.5,
+   4.0,
+   5.0,
+   6.0,
+   8.0,
+   11.0,
+   12.0,
+   28.0,
+   34.0,
+   40.0,
+   44.5,
+   47.0
+  ]
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Cormorant Garamond",
+  "weight": 700,
+  "cap": 625,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/cormorantgaramond/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Cormorant Garamond": "/Users/oeuvars/.cache/make-logo/fonts/cormorantgaramond/OFL.txt"
+ },
+ "title": "Crowned shield",
+ "idea": "A rearing horse struck out of a crowned shield: the house arms of a type foundry.",
+ "palette": {
+  "ink": "#1f3a2e",
+  "paper": "#f3f0e6",
+  "accent": "#b08d3c",
+  "neutral": "#8b9488",
+  "tint": "#e2e3d6"
+ },
+ "traced_from": "arena 25301964"
+}
