@@ -21,7 +21,7 @@ pub struct PsHints {
 }
 
 /// Flattened outline segments of one glyph.
-fn segments(els: &[PathEl]) -> Vec<((f32, f32), (f32, f32))> {
+pub(crate) fn segments(els: &[PathEl]) -> Vec<((f32, f32), (f32, f32))> {
     let mut out = Vec::new();
     let (mut start, mut at) = ((0.0, 0.0), (0.0, 0.0));
     let push = |a: (f32, f32), b: (f32, f32), out: &mut Vec<_>| out.push((a, b));
@@ -68,6 +68,11 @@ fn segments(els: &[PathEl]) -> Vec<((f32, f32), (f32, f32))> {
 /// Ink runs along a line through the glyph: horizontal at `y` when
 /// `across` is false, vertical at `x` otherwise. Nonzero winding.
 fn runs(segs: &[((f32, f32), (f32, f32))], at: f32, across: bool) -> Vec<f32> {
+    spans(segs, at, across).into_iter().map(|(a, b)| b - a).collect()
+}
+
+/// Ink runs as start and end positions; see [`runs`].
+pub(crate) fn spans(segs: &[((f32, f32), (f32, f32))], at: f32, across: bool) -> Vec<(f32, f32)> {
     let mut hits: Vec<(f32, i32)> = segs
         .iter()
         .filter_map(|&(a, b)| {
@@ -84,7 +89,7 @@ fn runs(segs: &[((f32, f32), (f32, f32))], at: f32, across: bool) -> Vec<f32> {
         winding += d;
         match (was, winding != 0) {
             (false, true) => start = x,
-            (true, false) => out.push(x - start),
+            (true, false) => out.push((start, x)),
             _ => {}
         }
     });

@@ -12,7 +12,7 @@ use crate::font::{Component, Font, Glyph};
 use crate::outline::{Contour, PathEl, Point, PointType};
 use crate::problems::reverse;
 
-fn to_kurbo(contours: &[Contour]) -> BezPath {
+pub(crate) fn to_kurbo(contours: &[Contour]) -> BezPath {
     let mut p = BezPath::new();
     let k = |x: f32, y: f32| KPoint::new(x as f64, y as f64);
     contours.iter().filter(|c| c.is_closed()).flat_map(|c| c.path()).for_each(|el| match el {
@@ -26,7 +26,7 @@ fn to_kurbo(contours: &[Contour]) -> BezPath {
 }
 
 /// Converts kurbo subpaths to closed contours, quadratic or cubic.
-fn from_kurbo(path: &BezPath, quadratic: bool) -> Vec<Contour> {
+pub(crate) fn from_kurbo(path: &BezPath, quadratic: bool) -> Vec<Contour> {
     let mut out: Vec<Contour> = Vec::new();
     let mut cur: Vec<Point> = Vec::new();
     let mut last = KPoint::ZERO;
@@ -188,18 +188,22 @@ pub fn shadow(g: &mut Glyph, dx: f32, dy: f32, quadratic: bool) -> Result<(), St
 pub fn scaled_form(g: &mut Glyph, scale: f32, stem: f32, raise: f32, quadratic: bool) -> Result<(), String> {
     transform(g, [scale, 0.0, 0.0, scale, 0.0, 0.0]);
     g.advance = (g.advance * scale).round();
-    let lost = (stem * (1.0 - scale)).round();
+    thicken_stems(g, (stem * (1.0 - scale)).round(), quadratic)?;
+    transform(g, [1.0, 0.0, 0.0, 1.0, 0.0, raise]);
+    Ok(())
+}
+
+/// Adds `amount` to the vertical stems only: emboldens, then maps the
+/// height back, since the stroke also grows the top and bottom.
+pub fn thicken_stems(g: &mut Glyph, amount: f32, quadratic: bool) -> Result<(), String> {
     let ys = |g: &Glyph| g.contours.iter().flat_map(|c| c.points.iter().map(|p| p.y)).fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
     let (lo, hi) = ys(g);
-    if lost >= 2.0 && hi > lo {
-        embolden(g, lost, quadratic)?;
-        // The stroke grew the outline by half the weight at top and bottom
-        // too; map its height back so only the stems gain.
+    if amount >= 2.0 && hi > lo {
+        embolden(g, amount, quadratic)?;
         let (nlo, nhi) = ys(g);
         let k = (hi - lo) / (nhi - nlo);
         transform(g, [1.0, 0.0, 0.0, k, 0.0, lo - nlo * k]);
     }
-    transform(g, [1.0, 0.0, 0.0, 1.0, 0.0, raise]);
     Ok(())
 }
 

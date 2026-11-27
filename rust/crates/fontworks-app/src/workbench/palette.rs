@@ -77,9 +77,10 @@ enum ArgKind {
     Reencode,
     Face,
     Layer,
+    Italic,
 }
 
-const ARG_COMMANDS: [(&str, ArgKind); 18] = [
+const ARG_COMMANDS: [(&str, ArgKind); 19] = [
     ("scale", ArgKind::Scale),
     ("rotate", ArgKind::Rotate),
     ("slant", ArgKind::Slant),
@@ -98,6 +99,7 @@ const ARG_COMMANDS: [(&str, ArgKind); 18] = [
     ("reencode", ArgKind::Reencode),
     ("face", ArgKind::Face),
     ("layer", ArgKind::Layer),
+    ("italic", ArgKind::Italic),
 ];
 
 const COLORS: [(&str, &str); 7] =
@@ -132,6 +134,7 @@ fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
             None => format!("Reencode to {}", if arg.is_empty() { "Mac Roman, 1250, 8859-5, KOI8-R…" } else { &arg }),
         },
         ArgKind::Face => format!("Open face {} of the collection", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Italic => format!("Make the font italic at {}°", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Layer => format!("Edit layer {}", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Color => format!("Color glyph {}", if arg.is_empty() { COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ") } else { arg.clone() }),
     };
@@ -614,6 +617,24 @@ impl Workbench {
                     }),
                     None => self.message = Some((format!("Colors are {}", COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")), true)),
                 }
+            }
+            ArgKind::Italic => {
+                let Ok(angle) = arg.trim().parse::<f32>() else {
+                    self.message = Some(("Type an angle, as in italic 12".into(), true));
+                    return;
+                };
+                let n = self.doc.update(cx, |doc, cx| {
+                    let (glyphs, info) = fontworks_core::italic::italicize(&doc.font, angle);
+                    let n = glyphs.len();
+                    let _ = doc.restructure(|f| {
+                        f.glyphs = glyphs;
+                        Ok::<_, String>(())
+                    });
+                    doc.set_info(info);
+                    cx.notify();
+                    n
+                });
+                self.message = Some((format!("Made {n} glyphs italic at {angle}°"), false));
             }
             ArgKind::Layer => {
                 match arg.trim() {
