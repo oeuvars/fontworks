@@ -346,6 +346,67 @@ pub fn insert_point(glyph: &mut Glyph, ci: usize, seg: usize, t: f32) -> Option<
     new_index
 }
 
+/// The first crossing found, as `(contour, segment, t)` on one side.
+fn first_crossing(glyph: &Glyph) -> Option<(usize, usize, f32)> {
+    const STEPS: usize = 24;
+    // Each segment as a polyline with its parameter at every vertex.
+    let polys: Vec<(usize, usize, usize, Vec<(f32, f32)>)> = glyph
+        .contours
+        .iter()
+        .enumerate()
+        .flat_map(|(ci, c)| {
+            let mut c = c.clone();
+            explicit_quads(&mut c);
+            let segs = segments(&c);
+            let count = segs.len();
+            segs.into_iter()
+                .enumerate()
+                .map(|(si, s)| {
+                    let pts: Vec<(f32, f32)> = s.idx.iter().map(|&i| (c.points[i].x, c.points[i].y)).collect();
+                    (ci, si, count, (0..=STEPS).map(|k| eval(&pts, k as f32 / STEPS as f32)).collect())
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let cross = |a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)| -> Option<(f32, f32)> {
+        let den = (b.0 - a.0) * (d.1 - c.1) - (b.1 - a.1) * (d.0 - c.0);
+        if den.abs() < 1e-9 {
+            return None;
+        }
+        let u = ((c.0 - a.0) * (d.1 - c.1) - (c.1 - a.1) * (d.0 - c.0)) / den;
+        let v = ((c.0 - a.0) * (b.1 - a.1) - (c.1 - a.1) * (b.0 - a.0)) / den;
+        ((0.0..1.0).contains(&u) && (0.0..1.0).contains(&v)).then_some((u, v))
+    };
+    let mut hit = None;
+    polys.iter().enumerate().for_each(|(i, (ci, si, count, p))| {
+        polys[i + 1..].iter().for_each(|(cj, sj, _, q)| {
+            // Neighbouring segments meet at their shared point, not a crossing.
+            if ci == cj && (si.abs_diff(*sj) <= 1 || si.abs_diff(*sj) == count - 1) {
+                return;
+            }
+            (0..STEPS).for_each(|a| {
+                (0..STEPS).for_each(|b| {
+                    if let Some((u, v)) = cross(p[a], p[a + 1], q[b], q[b + 1]) {
+                        let (t1, t2) = ((a as f32 + u) / STEPS as f32, (b as f32 + v) / STEPS as f32);
+                        if hit.is_none() {
+                            hit = [(*ci, *si, t1), (*cj, *sj, t2)].into_iter().find(|h| h.2 > 0.01 && h.2 < 0.99);
+                        }
+                    }
+                });
+            });
+        });
+    });
+    hit
+}
+
+/// Adds an on-curve point wherever two segments of the outline cross
+/// (FontForge's Find Intersections), on both segments. Returns how many
+/// points were added. Points go in one at a time with a fresh scan, since
+/// a split can renumber a contour's segments.
+pub fn find_intersections(glyph: &mut Glyph) -> usize {
+    (0..1000).take_while(|_| first_crossing(glyph).is_some_and(|(ci, si, t)| insert_point(glyph, ci, si, t).is_some())).count()
+}
+
 /// Adds a closed rectangle from two corners.
 pub fn add_rectangle(glyph: &mut Glyph, (x0, y0): (f32, f32), (x1, y1): (f32, f32), quadratic: bool) {
     let (l, r, b, t) = (x0.min(x1).round(), x0.max(x1).round(), y0.min(y1).round(), y0.max(y1).round());

@@ -28,6 +28,8 @@ enum Run {
     /// Kerns A–Z (`true`) or a–z against HH or nn.
     AutoKern(bool),
     MeasureHints,
+    /// Adds small capitals, superiors or inferiors as new glyphs.
+    Scaled(ops::ScaledSet),
 }
 
 /// Commands that take a value typed after their keyword: `scale 120`,
@@ -40,18 +42,26 @@ enum ArgKind {
     Stroke,
     Weight,
     Height,
+    Thin,
+    Outline,
+    Inline,
+    Shadow,
     Rename,
     Add,
     Color,
 }
 
-const ARG_COMMANDS: [(&str, ArgKind); 9] = [
+const ARG_COMMANDS: [(&str, ArgKind); 13] = [
     ("scale", ArgKind::Scale),
     ("rotate", ArgKind::Rotate),
     ("slant", ArgKind::Slant),
     ("stroke", ArgKind::Stroke),
     ("weight", ArgKind::Weight),
     ("height", ArgKind::Height),
+    ("thin", ArgKind::Thin),
+    ("outline", ArgKind::Outline),
+    ("inline", ArgKind::Inline),
+    ("shadow", ArgKind::Shadow),
     ("rename", ArgKind::Rename),
     ("add", ArgKind::Add),
     ("color", ArgKind::Color),
@@ -76,6 +86,10 @@ fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
         ArgKind::Stroke => format!("Expand stroke, {} units", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Weight => format!("Add weight, {} units", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Height => format!("Set vertical advance to {}", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Thin => format!("Remove weight, {} units", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Outline => format!("Outline, {} units thick", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Inline => format!("Inline, {} units inside the edge", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Shadow => format!("Shadow, {} units down and right", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Rename => format!("Rename glyph to {}", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Add => format!("Add glyph {}", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Color => format!("Color glyph {}", if arg.is_empty() { COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ") } else { arg.clone() }),
@@ -91,8 +105,10 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 33] = [
+const COMMANDS: [Command; 38] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
+    Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
+    Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
     Command { group: "Outline", name: "Correct direction", keys: "", run: Run::Glyph(|_, g, q| ops::correct_direction(g, q)) },
     Command { group: "Outline", name: "Add extrema", keys: "", run: Run::Glyph(|_, g, _| { ops::add_extrema(g); }) },
     Command { group: "Outline", name: "Simplify", keys: "", run: Run::Glyph(|_, g, _| { ops::simplify(g); }) },
@@ -109,6 +125,9 @@ const COMMANDS: [Command; 33] = [
         ops::transform(g, [0.9, 0.0, 0.0, 1.0, 0.0, 0.0]);
         g.advance = (g.advance * 0.9).round();
     }) },
+    Command { group: "Style", name: "Build small capitals", keys: "", run: Run::Scaled(ops::ScaledSet::SmallCaps) },
+    Command { group: "Style", name: "Build superiors", keys: "", run: Run::Scaled(ops::ScaledSet::Superiors) },
+    Command { group: "Style", name: "Build inferiors", keys: "", run: Run::Scaled(ops::ScaledSet::Inferiors) },
     Command { group: "Build", name: "Build accented glyph", keys: "", run: Run::Glyph(|f, g, _| {
         if let Some(b) = ops::build_accented(f, &g.name) {
             *g = Glyph { unicodes: g.unicodes.clone(), ..b };
@@ -275,6 +294,28 @@ impl Workbench {
                 self.message = Some((format!("Auto kern: {n} pairs; pairs already kerned were kept"), false));
             }
             Run::Merge => self.pending_merge = true,
+            Run::Scaled(set) => {
+                let r = self.doc.update(cx, |doc, cx| {
+                    cx.notify();
+                    let quadratic = doc.font.format == fontworks_core::Format::TrueType || doc.font.glyphs.iter().any(fontworks_core::edit::is_quadratic);
+                    let made = ops::build_scaled(&doc.font, set, quadratic);
+                    if made.is_empty() {
+                        return Err("Nothing to build: the glyphs exist already or their sources are missing".to_string());
+                    }
+                    doc.restructure(|f| {
+                        made.iter().try_for_each(|g| {
+                            let i = f.add_glyph(&g.name, None, g.advance)?;
+                            f.glyphs[i] = g.clone();
+                            Ok::<_, String>(())
+                        })?;
+                        Ok(made.len())
+                    })
+                });
+                self.message = Some(match r {
+                    Ok(n) => (format!("Added {n} glyphs"), false),
+                    Err(e) => (e, true),
+                });
+            }
             Run::MeasureHints => {
                 let ps = self.doc.update(cx, |doc, cx| {
                     let ps = fontworks_core::pshints::measure(&doc.font);
@@ -343,6 +384,23 @@ impl Workbench {
             },
             ArgKind::Weight => match number {
                 Ok(n) => glyph_op(self, cx, &|g, q| ops::embolden(g, n, q)),
+                Err(_) => need_number(self),
+            },
+            ArgKind::Thin => match number {
+                Ok(n) => glyph_op(self, cx, &|g, q| ops::thin(g, n, q)),
+                Err(_) => need_number(self),
+            },
+            ArgKind::Outline => match number {
+                Ok(n) => glyph_op(self, cx, &|g, q| ops::outline_effect(g, n, q)),
+                Err(_) => need_number(self),
+            },
+            ArgKind::Inline => match number {
+                // The cut line is a third of the gap, at least 4 units.
+                Ok(n) => glyph_op(self, cx, &|g, q| ops::inline_effect(g, n, (n / 3.0).max(4.0), q)),
+                Err(_) => need_number(self),
+            },
+            ArgKind::Shadow => match number {
+                Ok(n) => glyph_op(self, cx, &|g, q| ops::shadow(g, n, -n, q)),
                 Err(_) => need_number(self),
             },
             ArgKind::Height => match number {

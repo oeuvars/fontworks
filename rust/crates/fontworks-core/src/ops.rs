@@ -102,6 +102,148 @@ pub fn remove_overlap(g: &mut Glyph, quadratic: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Keeps only the area covered by two or more contours (FontForge's
+/// Intersect). Contours are first set to one direction so overlaps count.
+pub fn intersect(g: &mut Glyph, quadratic: bool) -> Result<(), String> {
+    let closed: Vec<Contour> = g.contours.iter().filter(|c| c.is_closed()).map(|c| {
+            let mut c = c.clone();
+            if signed_area(&c) < 0.0 {
+                reverse(&mut c);
+            }
+            c
+        })
+        .collect();
+    if closed.len() < 2 {
+        return Err("intersect needs two overlapping contours".into());
+    }
+    let top = linesweeper::topology::Topology::from_paths_binary(&to_kurbo(&closed), &BezPath::new(), 1e-3).map_err(|e| e.to_string())?;
+    let out = top.contours(|w: &linesweeper::topology::BinaryWindingNumber| w.shape_a.abs() >= 2);
+    g.contours = out.contours().flat_map(|c| from_kurbo(&c.path, quadratic)).collect();
+    correct_direction(g, quadratic);
+    Ok(())
+}
+
+/// Removes `amount` units of weight: the outline shrinks inward by half of
+/// it on every side, and the advance narrows to keep the sidebearings.
+pub fn thin(g: &mut Glyph, amount: f32, quadratic: bool) -> Result<(), String> {
+    let original: Vec<Contour> = g.contours.iter().filter(|c| c.is_closed()).cloned().collect();
+    let mut stroke = Glyph { contours: original.clone(), ..Default::default() };
+    expand_stroke(&mut stroke, amount, quadratic)?;
+    let (a, b) = (to_kurbo(&original), to_kurbo(&stroke.contours));
+    let result = linesweeper::binary_op(&a, &b, linesweeper::FillRule::NonZero, linesweeper::BinaryOp::Difference).map_err(|e| e.to_string())?;
+    g.contours = result.contours().flat_map(|c| from_kurbo(&c.path, quadratic)).collect();
+    correct_direction(g, quadratic);
+    transform(g, [1.0, 0.0, 0.0, 1.0, -amount / 2.0, 0.0]);
+    g.advance -= amount;
+    Ok(())
+}
+
+/// The outline drawn as a hollow line `width` units thick, inside the
+/// original edge (FontForge's Outline effect).
+pub fn outline_effect(g: &mut Glyph, width: f32, quadratic: bool) -> Result<(), String> {
+    let original = g.clone();
+    let mut inner = g.clone();
+    thin(&mut inner, width * 2.0, quadratic)?;
+    transform(&mut inner, [1.0, 0.0, 0.0, 1.0, width, 0.0]);
+    let result = linesweeper::binary_op(&to_kurbo(&original.contours), &to_kurbo(&inner.contours), linesweeper::FillRule::NonZero, linesweeper::BinaryOp::Difference).map_err(|e| e.to_string())?;
+    g.contours = result.contours().flat_map(|c| from_kurbo(&c.path, quadratic)).collect();
+    correct_direction(g, quadratic);
+    Ok(())
+}
+
+/// A thin line cut into the glyph `gap` units inside its edge (Inline).
+pub fn inline_effect(g: &mut Glyph, gap: f32, width: f32, quadratic: bool) -> Result<(), String> {
+    let original = g.contours.clone();
+    let shrunk = |amount: f32| -> Result<Vec<Contour>, String> {
+        let mut h = Glyph { contours: original.clone(), advance: g.advance, ..Default::default() };
+        thin(&mut h, amount * 2.0, quadratic)?;
+        transform(&mut h, [1.0, 0.0, 0.0, 1.0, amount, 0.0]);
+        Ok(h.contours)
+    };
+    let (outer, inner) = (shrunk(gap)?, shrunk(gap + width)?);
+    let ring = linesweeper::binary_op(&to_kurbo(&outer), &to_kurbo(&inner), linesweeper::FillRule::NonZero, linesweeper::BinaryOp::Difference).map_err(|e| e.to_string())?;
+    let cut = linesweeper::binary_op(&to_kurbo(&original), &ring.contours().fold(BezPath::new(), |mut p, c| {
+        p.extend(c.path.iter());
+        p
+    }), linesweeper::FillRule::NonZero, linesweeper::BinaryOp::Difference).map_err(|e| e.to_string())?;
+    g.contours = cut.contours().flat_map(|c| from_kurbo(&c.path, quadratic)).collect();
+    correct_direction(g, quadratic);
+    Ok(())
+}
+
+/// A drop shadow offset by `(dx, dy)`, merged with the glyph.
+pub fn shadow(g: &mut Glyph, dx: f32, dy: f32, quadratic: bool) -> Result<(), String> {
+    let mut copy = g.clone();
+    transform(&mut copy, [1.0, 0.0, 0.0, 1.0, dx, dy]);
+    g.contours.extend(copy.contours);
+    remove_overlap(g, quadratic)?;
+    g.advance += dx.max(0.0);
+    Ok(())
+}
+
+/// A capital scaled to `scale` of its height with its stems kept: scaled
+/// down, then given back the weight the scaling took off (small capitals,
+/// superiors and inferiors are built this way). `stem` is the font's
+/// vertical stem width.
+pub fn scaled_form(g: &mut Glyph, scale: f32, stem: f32, raise: f32, quadratic: bool) -> Result<(), String> {
+    transform(g, [scale, 0.0, 0.0, scale, 0.0, 0.0]);
+    g.advance = (g.advance * scale).round();
+    let lost = (stem * (1.0 - scale)).round();
+    let ys = |g: &Glyph| g.contours.iter().flat_map(|c| c.points.iter().map(|p| p.y)).fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+    let (lo, hi) = ys(g);
+    if lost >= 2.0 && hi > lo {
+        embolden(g, lost, quadratic)?;
+        // The stroke grew the outline by half the weight at top and bottom
+        // too; map its height back so only the stems gain.
+        let (nlo, nhi) = ys(g);
+        let k = (hi - lo) / (nhi - nlo);
+        transform(g, [1.0, 0.0, 0.0, k, 0.0, lo - nlo * k]);
+    }
+    transform(g, [1.0, 0.0, 0.0, 1.0, 0.0, raise]);
+    Ok(())
+}
+
+/// Which derived glyph set `build_scaled` makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScaledSet {
+    /// `a.sc`…`z.sc` from A–Z, scaled to the x-height.
+    SmallCaps,
+    /// `zero.sups`… from the figures, 60% high, top on the cap height.
+    Superiors,
+    /// `zero.subs`… from the figures, 60% high, hanging below the baseline.
+    Inferiors,
+}
+
+/// Builds small capitals, superiors or inferiors from existing glyphs with
+/// their stems thickened back to the font's stem width, skipping names the
+/// font already has. Components are decomposed first.
+pub fn build_scaled(font: &Font, set: ScaledSet, quadratic: bool) -> Vec<Glyph> {
+    const FIGURES: [&str; 10] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+    let stem = crate::pshints::histogram(font, false).into_iter().max_by_key(|(_, n)| *n).map_or(font.info.units_per_em * 0.08, |(w, _)| w as f32);
+    let cap = font.info.cap_height.max(1.0);
+    let sources: Vec<(char, String)> = match set {
+        ScaledSet::SmallCaps => ('A'..='Z').map(|c| (c, format!("{}.sc", c.to_ascii_lowercase()))).collect(),
+        ScaledSet::Superiors => ('0'..='9').zip(FIGURES).map(|(c, n)| (c, format!("{n}.sups"))).collect(),
+        ScaledSet::Inferiors => ('0'..='9').zip(FIGURES).map(|(c, n)| (c, format!("{n}.subs"))).collect(),
+    };
+    let (scale, raise) = match set {
+        ScaledSet::SmallCaps => (font.info.x_height / cap, 0.0),
+        ScaledSet::Superiors => (0.6, cap * 0.4),
+        ScaledSet::Inferiors => (0.6, -cap * 0.2),
+    };
+    sources
+        .into_iter()
+        .filter(|(_, name)| font.index_of(name).is_none())
+        .filter_map(|(c, name)| {
+            let i = font.index_of_char(c)?;
+            let mut g = font.glyphs[i].clone();
+            decompose(font, &mut g);
+            scaled_form(&mut g, scale, stem, raise, quadratic).ok()?;
+            Some(Glyph { name, unicodes: Vec::new(), edited: true, background: Vec::new(), mark: None, instructions: None, ..g })
+        })
+        .collect()
+}
+
 fn signed_area(c: &Contour) -> f64 {
     to_kurbo(std::slice::from_ref(c)).area()
 }
@@ -364,6 +506,64 @@ mod tests {
         let mut g = Glyph::default();
         add_rectangle(&mut g, (x, y), (x + s, y + s), false);
         g.contours.remove(0)
+    }
+
+    #[test]
+    fn intersect_keeps_the_overlap_and_find_intersections_adds_points() {
+        let mut g = Glyph { contours: vec![square(0.0, 0.0, 100.0), square(50.0, 50.0, 100.0)], ..Default::default() };
+        let mut h = g.clone();
+        intersect(&mut g, false).unwrap();
+        assert_eq!(g.contours.len(), 1);
+        let xs: Vec<f32> = g.contours[0].points.iter().filter(|p| p.on_curve()).map(|p| p.x.round()).collect();
+        assert!(xs.iter().all(|x| *x == 50.0 || *x == 100.0), "{xs:?}");
+        // Two squares cross twice; each crossing splits both segments.
+        assert_eq!(crate::edit::find_intersections(&mut h), 4);
+        assert_eq!(h.point_count(), 12);
+        assert!(h.contours.iter().flat_map(|c| &c.points).any(|p| (p.x, p.y) == (100.0, 50.0)));
+        let before = h.clone();
+        let n = crate::edit::find_intersections(&mut h);
+        assert_eq!(n, 0, "points already sit on the crossings: {before:?} -> {h:?}");
+    }
+
+    #[test]
+    fn small_caps_and_figures_are_built_from_the_font() {
+        let font = crate::open("/System/Library/Fonts/Supplemental/Georgia.ttf").unwrap();
+        let sc = build_scaled(&font, ScaledSet::SmallCaps, true);
+        assert_eq!(sc.len(), 26);
+        let h = sc.iter().find(|g| g.name == "h.sc").unwrap();
+        let top = h.contours.iter().flat_map(|c| c.points.iter().map(|p| p.y)).fold(f32::MIN, f32::max);
+        assert!((top - font.info.x_height).abs() < 20.0, "h.sc top {top} vs x-height {}", font.info.x_height);
+        let sups = build_scaled(&font, ScaledSet::Superiors, true);
+        assert_eq!(sups.len(), 10);
+        let one = sups.iter().find(|g| g.name == "one.sups").unwrap();
+        let bottom = one.contours.iter().flat_map(|c| c.points.iter().map(|p| p.y)).fold(f32::MAX, f32::min);
+        assert!(bottom > font.info.x_height * 0.5, "superiors sit high: {bottom}");
+    }
+
+    #[test]
+    fn style_effects_change_weight_and_shape() {
+        let bar = || Glyph { advance: 300.0, contours: vec![square(50.0, 0.0, 200.0)], ..Default::default() };
+        let width = |g: &Glyph| {
+            let xs: Vec<f32> = g.contours.iter().flat_map(|c| c.points.iter().map(|p| p.x)).collect();
+            xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min)
+        };
+        let mut t = bar();
+        thin(&mut t, 40.0, false).unwrap();
+        assert!((width(&t) - 160.0).abs() < 2.0, "{}", width(&t));
+        assert_eq!(t.advance, 260.0);
+        let mut o = bar();
+        outline_effect(&mut o, 20.0, false).unwrap();
+        assert_eq!(o.contours.len(), 2, "outline is a ring");
+        let mut i = bar();
+        inline_effect(&mut i, 30.0, 10.0, false).unwrap();
+        assert_eq!(i.contours.len(), 3, "inline cuts a ring inside the shape");
+        let mut s = bar();
+        shadow(&mut s, 30.0, -30.0, false).unwrap();
+        assert_eq!(s.contours.len(), 1);
+        assert_eq!(s.advance, 330.0);
+        let mut sc = bar();
+        scaled_form(&mut sc, 0.75, 80.0, 0.0, false).unwrap();
+        assert!((width(&sc) - (150.0 + 20.0)).abs() < 2.0, "{}", width(&sc));
     }
 
     #[test]
