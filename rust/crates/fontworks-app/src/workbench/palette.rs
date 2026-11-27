@@ -37,6 +37,7 @@ enum Run {
     /// Respaces A–Z (`true`) or a–z against H or n.
     AutoWidth(bool),
     MeasureHints,
+    ToggleBackground,
     /// Font-wide encoding work; returns how many glyphs changed.
     Encoding(fn(&mut Font) -> usize),
     /// Adds small capitals, superiors or inferiors as new glyphs.
@@ -131,7 +132,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 53] = [
+const COMMANDS: [Command; 54] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
     Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
@@ -168,6 +169,7 @@ const COMMANDS: [Command; 53] = [
     Command { group: "Spacing", name: "Auto kern capitals", keys: "", run: Run::AutoKern(true) },
     Command { group: "Spacing", name: "Auto kern lowercase", keys: "", run: Run::AutoKern(false) },
     Command { group: "Hints", name: "Measure PostScript hints", keys: "", run: Run::MeasureHints },
+    Command { group: "Layers", name: "Edit background layer", keys: "", run: Run::ToggleBackground },
     Command { group: "Layers", name: "Copy foreground to background", keys: "", run: Run::Glyph(|_, g, _| g.background = g.contours.clone()) },
     Command { group: "Layers", name: "Swap foreground and background", keys: "", run: Run::Glyph(|_, g, _| std::mem::swap(&mut g.contours, &mut g.background)) },
     Command { group: "Layers", name: "Clear background", keys: "", run: Run::Glyph(|_, g, _| g.background.clear()) },
@@ -419,6 +421,15 @@ impl Workbench {
                     Ok(n) => (format!("Added {n} glyphs"), false),
                     Err(e) => (e, true),
                 });
+            }
+            Run::ToggleBackground => {
+                let on = self.editor.update(cx, |e, cx| {
+                    e.background = !e.background;
+                    e.selection.clear();
+                    cx.notify();
+                    e.background
+                });
+                self.message = Some((if on { "Editing the background layer" } else { "Editing the foreground" }.into(), false));
             }
             Run::MeasureHints => {
                 let ps = self.doc.update(cx, |doc, cx| {
