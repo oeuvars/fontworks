@@ -24,6 +24,7 @@ use write_fonts::tables::hmtx::{Hmtx, LongMetric};
 use write_fonts::types::F2Dot14;
 
 use crate::font::{Component, Font, Format, Glyph, Metrics, Source};
+use crate::kerning::Kerning;
 use crate::outline::{Contour, Point, PointType, infer_smooth};
 use crate::{LoadError, SaveError};
 
@@ -50,15 +51,11 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     let style = name(17).or_else(|| name(2)).unwrap_or_default();
 
     let count = font.maxp()?.num_glyphs() as u32;
-    let post = font.post().ok();
-    let mut names: Vec<String> = (0..count)
-        .map(|gid| {
-            post.as_ref()
-                .and_then(|p| p.glyph_name(read_fonts::types::GlyphId16::new(gid as u16)))
-                .filter(|n| !n.is_empty())
-                .map_or_else(|| format!("glyph{gid:05}"), str::to_string)
-        })
-        .collect();
+    // skrifa reads names from `post` or, for CFF fonts, the CFF charset,
+    // and synthesizes `gidN` where neither has one.
+    let glyph_names = font.glyph_names();
+    let mut names: Vec<String> =
+        (0..count).map(|gid| glyph_names.get(GlyphId::new(gid)).map_or_else(|| format!("glyph{gid:05}"), |n| n.as_str().to_string())).collect();
     // Glyph names must be unique; broken post tables repeat them.
     let mut seen = std::collections::HashSet::new();
     names.iter_mut().enumerate().for_each(|(gid, n)| {
@@ -117,7 +114,116 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         })
         .collect::<Result<Vec<_>, read_fonts::ReadError>>()?;
     let format = if glyf.is_some() { Format::TrueType } else { Format::Cff };
-    Ok(Font::new(family, style, metrics, glyphs, path.to_path_buf(), format, Source::Binary { data }))
+    // Shapers use the legacy `kern` table only when GPOS has no kerning.
+    let kerning = Some(gpos_kerning(&font, &names)).filter(|k| !k.is_empty()).unwrap_or_else(|| legacy_kerning(&font, &names));
+    Ok(Font::new(family, style, metrics, glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning))
+}
+
+/// Glyph pairs from format 0 subtables of the old `kern` table.
+fn legacy_kerning(font: &FontRef, names: &[String]) -> Kerning {
+    use read_fonts::tables::kern::SubtableKind;
+    let Ok(kern) = font.kern() else { return Kerning::default() };
+    let mut pairs = std::collections::BTreeMap::new();
+    kern.subtables().flatten().filter(|s| s.is_horizontal() && !s.is_cross_stream() && !s.is_variable()).for_each(|s| {
+        if let Ok(SubtableKind::Format0(t)) = s.kind() {
+            t.pairs().iter().for_each(|p| {
+                let (l, r) = (names.get(p.left().to_u32() as usize), names.get(p.right().to_u32() as usize));
+                if let (Some(l), Some(r)) = (l, r)
+                    && p.value() != 0
+                {
+                    pairs.entry((l.clone(), r.clone())).or_insert(p.value() as f32);
+                }
+            });
+        }
+    });
+    Kerning::new(pairs, Default::default())
+}
+
+/// Horizontal pair kerning from the `kern` feature's GPOS lookups, as UFO
+/// pairs and groups. Format 1 subtables give glyph pairs; format 2 classes
+/// become groups. Earlier subtables win, as they do when shaping. A class
+/// whose glyphs already belong to another group is written out as glyph
+/// pairs instead, since UFO allows one group per glyph and side.
+fn gpos_kerning(font: &FontRef, names: &[String]) -> Kerning {
+    use read_fonts::tables::gpos::{PairPos, PositionSubtables};
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+    let Ok(gpos) = font.gpos() else { return Kerning::default() };
+    let (Ok(features), Ok(lookups)) = (gpos.feature_list(), gpos.lookup_list()) else { return Kerning::default() };
+    let wanted: BTreeSet<u16> = features
+        .feature_records()
+        .iter()
+        .filter(|r| r.feature_tag() == read_fonts::types::Tag::new(b"kern"))
+        .filter_map(|r| r.feature(features.offset_data()).ok())
+        .flat_map(|f| f.lookup_list_indices().iter().map(|i| i.get()).collect::<Vec<_>>())
+        .collect();
+    let name = |g: u32| names.get(g as usize).cloned();
+    let mut pairs: BTreeMap<(String, String), f32> = BTreeMap::new();
+    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // glyph -> group, per side
+    let mut owner: [HashMap<String, String>; 2] = [HashMap::new(), HashMap::new()];
+    let put = |pairs: &mut BTreeMap<(String, String), f32>, l: String, r: String, v: i16| {
+        if v != 0 {
+            pairs.entry((l, r)).or_insert(v as f32);
+        }
+    };
+    // Turns a class into a group key, or `None` when its glyphs are split
+    // across existing groups and must be kerned one by one.
+    let mut claim = |side: usize, members: &[String], groups: &mut BTreeMap<String, Vec<String>>| -> Option<String> {
+        let prefix = if side == 0 { crate::kerning::LEFT_PREFIX } else { crate::kerning::RIGHT_PREFIX };
+        let existing: BTreeSet<Option<&String>> = members.iter().map(|m| owner[side].get(m)).collect();
+        match existing.into_iter().collect::<Vec<_>>().as_slice() {
+            [Some(g)] if groups.get(*g).is_some_and(|m| m.len() == members.len()) => Some((*g).clone()),
+            [None] => {
+                let key = format!("{prefix}{}", members[0]);
+                members.iter().for_each(|m| {
+                    owner[side].insert(m.clone(), key.clone());
+                });
+                groups.insert(key.clone(), members.to_vec());
+                Some(key)
+            }
+            _ => None,
+        }
+    };
+    let mut indices: Vec<u16> = wanted.into_iter().collect();
+    indices.sort();
+    indices.iter().filter_map(|&i| lookups.lookups().get(i as usize).ok()).for_each(|lookup| {
+        let Ok(PositionSubtables::Pair(subtables)) = lookup.subtables() else { return };
+        subtables.iter().flatten().for_each(|sub| match sub {
+            PairPos::Format1(f) => {
+                let Ok(cov) = f.coverage() else { return };
+                cov.iter().zip(f.pair_sets().iter()).for_each(|(first, set)| {
+                    let (Some(l), Ok(set)) = (name(first.to_u32()), set) else { return };
+                    set.pair_value_records().iter().flatten().for_each(|rec| {
+                        if let (Some(r), Some(v)) = (name(rec.second_glyph().to_u32()), rec.value_record1().x_advance()) {
+                            put(&mut pairs, l.clone(), r, v);
+                        }
+                    });
+                });
+            }
+            PairPos::Format2(f) => {
+                let (Ok(cov), Ok(cd1), Ok(cd2)) = (f.coverage(), f.class_def1(), f.class_def2()) else { return };
+                let records = f.class_value_records();
+                let mut class1: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+                cov.iter().for_each(|g| class1.entry(cd1.get(g)).or_default().extend(name(g.to_u32())));
+                let mut class2: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+                cd2.iter().filter(|(_, c)| *c != 0).for_each(|(g, c)| class2.entry(c).or_default().extend(name(g.to_u32())));
+                let lefts: Vec<(u32, Option<String>, Vec<String>)> =
+                    class1.into_iter().map(|(c, m)| (c, claim(0, &m, &mut groups), m)).collect();
+                let rights: Vec<(u32, Option<String>, Vec<String>)> =
+                    class2.into_iter().map(|(c, m)| (c, claim(1, &m, &mut groups), m)).collect();
+                lefts.iter().for_each(|(c1, lg, lm)| {
+                    rights.iter().for_each(|(c2, rg, rm)| {
+                        let Some(v) = records.get(*c1 as u16, *c2 as u16).and_then(|[a, _]| a.x_advance()).filter(|v| *v != 0) else { return };
+                        let ls: Vec<String> = lg.clone().map_or_else(|| lm.clone(), |g| vec![g]);
+                        let rs: Vec<String> = rg.clone().map_or_else(|| rm.clone(), |g| vec![g]);
+                        ls.iter().for_each(|l| rs.iter().for_each(|r| put(&mut pairs, l.clone(), r.clone(), v)));
+                    });
+                });
+            }
+            _ => {}
+        });
+    });
+    Kerning::new(pairs, groups)
 }
 
 fn simple_contours(simple: &read_fonts::tables::glyf::SimpleGlyph) -> Vec<Contour> {

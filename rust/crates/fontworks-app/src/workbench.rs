@@ -13,6 +13,7 @@ use gpui::{
 
 use crate::canvas::GlyphEditor;
 use crate::overview::{self, Filter, Line, Script};
+use crate::spacing;
 use crate::theme;
 
 actions!(fontworks, [Open, Save, SaveAsUfo, Undo, Redo, OpenSelected, CloseTab]);
@@ -21,6 +22,7 @@ actions!(fontworks, [Open, Save, SaveAsUfo, Undo, Redo, OpenSelected, CloseTab])
 enum Screen {
     Glyphs,
     Drawing,
+    Spacing,
 }
 
 pub struct Workbench {
@@ -33,6 +35,9 @@ pub struct Workbench {
     filter: Filter,
     lines: Rc<Vec<Line>>,
     message: Option<(String, bool)>,
+    /// The kerning pair selected on the Spacing screen, as glyph names.
+    pair: Option<(String, String)>,
+    pair_hits: spacing::Hits,
     focus: FocusHandle,
 }
 
@@ -53,6 +58,8 @@ impl Workbench {
             selected: start,
             filter: Filter::All,
             lines: Rc::new(Vec::new()),
+            pair: None,
+            pair_hits: Default::default(),
             message: None,
             focus,
         }
@@ -63,7 +70,7 @@ impl Workbench {
         self.editor = cx.new(|cx| GlyphEditor::new(self.doc.clone(), 0, cx));
         cx.observe(&self.doc, |_, _, cx| cx.notify()).detach();
         cx.observe(&self.editor, |_, _, cx| cx.notify()).detach();
-        (self.screen, self.tabs, self.selected, self.filter, self.message) = (Screen::Glyphs, Vec::new(), 0, Filter::All, None);
+        (self.screen, self.tabs, self.selected, self.filter, self.message, self.pair) = (Screen::Glyphs, Vec::new(), 0, Filter::All, None, None);
         cx.notify();
     }
 
@@ -296,6 +303,10 @@ impl Workbench {
                     .id("nav-drawing")
                     .on_click(cx.listener(move |this, _, _, cx| this.open_glyph(drawing_target, cx))),
             )
+            .child(nav("Spacing", Some(font.kerning.pairs().len()), self.screen == Screen::Spacing).id("nav-spacing").on_click(cx.listener(|this, _, _, cx| {
+                this.screen = Screen::Spacing;
+                cx.notify();
+            })))
             .child(hr())
             .child(group("Show"))
             .child(filter_nav(self, "Edited", Filter::Edited, cx))
@@ -347,6 +358,10 @@ impl Workbench {
                     })),
             )
             .children(glyph_tabs)
+            .child(tab("Spacing".into_any_element(), self.screen == Screen::Spacing).id("tab-spacing").on_click(cx.listener(|this, _, _, cx| {
+                this.screen = Screen::Spacing;
+                cx.notify();
+            })))
             .child(div().flex_1())
             .child(
                 div().flex().items_center().px(px(10.0)).border_l_1().border_color(theme::rule()).child(
@@ -535,6 +550,145 @@ impl Workbench {
     }
 }
 
+impl Workbench {
+    /// Arrows change the selected pair's kerning by 10 (Shift: 1); with
+    /// Option they change the left glyph's right sidebearing. Delete removes
+    /// the pair.
+    fn spacing_key(&mut self, e: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some((l, r)) = self.pair.clone() else { return false };
+        let k = &e.keystroke;
+        let step = if k.modifiers.shift { 1.0 } else { 10.0 };
+        let delta = match k.key.as_str() {
+            "left" => -step,
+            "right" => step,
+            "backspace" | "delete" => {
+                self.doc.update(cx, |doc, cx| {
+                    let (kl, kr) = doc.font.kerning.edit_keys(&l, &r);
+                    doc.set_kerning(&kl, &kr, None);
+                    cx.notify();
+                });
+                return true;
+            }
+            _ => return false,
+        };
+        self.doc.update(cx, |doc, cx| {
+            if k.modifiers.alt {
+                if let Some(i) = doc.font.index_of(&l) {
+                    doc.adjust_sidebearings(i, 0.0, delta);
+                }
+            } else {
+                let (kl, kr) = doc.font.kerning.edit_keys(&l, &r);
+                let value = doc.font.kerning.get(&kl, &kr).unwrap_or(0.0) + delta;
+                doc.set_kerning(&kl, &kr, (value != 0.0).then_some(value));
+            }
+            cx.notify();
+        });
+        true
+    }
+
+    fn spacing_screen(&self, cx: &Context<Self>) -> AnyElement {
+        let font = &self.doc.read(cx).font;
+        let (rows, cols, classes) = spacing::table_keys(font);
+        let selected_keys = self.pair.as_ref().map(|(l, r)| font.kerning.edit_keys(l, r));
+        // Fixed widths keep the table's columns aligned whatever the labels.
+        let header = |text: String| div().w(px(52.0)).flex_none().overflow_hidden().whitespace_nowrap().px(px(6.0)).py(px(4.0)).border_1().border_color(theme::rule()).italic().text_color(theme::lead()).text_size(px(12.0)).child(text);
+        let table = div()
+            .flex()
+            .flex_col()
+            .child(div().flex().child(header(String::new())).children(cols.iter().map(|c| header(spacing::heading(c)).w(px(41.0)).flex().justify_end())))
+            .children(rows.iter().map(|r| {
+                div().flex().child(header(spacing::heading(r))).children(cols.iter().map(|c| {
+                    let (text, nonzero) = spacing::cell_text(font, r, c);
+                    let on = selected_keys.as_ref().is_some_and(|(kl, kr)| kl == r && kr == c);
+                    let (rl, rr) = (spacing::representative(font, r), spacing::representative(font, c));
+                    div()
+                        .id(SharedString::from(format!("kern-{r}-{c}")))
+                        .w(px(41.0))
+                        .flex_none()
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .border_1()
+                        .border_color(if on { theme::blue_ink() } else { theme::rule() })
+                        .when(on, |d| d.bg(theme::faded(theme::blue(), 0.12)))
+                        .flex()
+                        .justify_end()
+                        .text_size(px(12.0))
+                        .text_color(if nonzero { theme::blue_ink() } else { theme::rule() })
+                        .child(text)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pair = Some((rl.clone(), rr.clone()));
+                            cx.notify();
+                        }))
+                }))
+            }));
+        let caption = if classes { "Class pairs, uppercase" } else { "Pairs, uppercase" };
+        let pair = self.pair.as_ref().map(|(l, r)| (l.clone(), r.clone(), font.kerning.lookup(l, r)));
+        let (left, right, value, lclass, rclass, kind) = match &pair {
+            Some((l, r, found)) => (
+                l.clone(),
+                r.clone(),
+                found.as_ref().map_or("0".to_string(), |p| format!("{}", p.value.round() as i32).replace('-', "−")),
+                font.kerning.left_group(l).map_or("None".to_string(), spacing::heading),
+                font.kerning.right_group(r).map_or("None".to_string(), spacing::heading),
+                match found.as_ref().map(|p| p.kind) {
+                    Some(fontworks_core::kerning::PairKind::Class) => "Class pair",
+                    Some(fontworks_core::kerning::PairKind::Mixed) => "Exception",
+                    Some(fontworks_core::kerning::PairKind::Glyph) => "Glyph pair",
+                    None => "None",
+                }
+                .to_string(),
+            ),
+            None => ("None".into(), "None".into(), "None".into(), "None".into(), "None".into(), "None".into()),
+        };
+        let hits = self.pair_hits.clone();
+        let proof = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .relative()
+            .child(spacing::proof(self.doc.clone(), self.pair.clone(), self.pair_hits.clone()))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+                let hit = hits.borrow().iter().find(|(b, _, _)| b.contains(&e.position)).map(|(_, l, r)| (l.clone(), r.clone()));
+                if hit.is_some() {
+                    this.pair = hit;
+                    cx.notify();
+                }
+            }));
+        div()
+            .size_full()
+            .flex()
+            .child(proof)
+            .child(
+                div()
+                    .w(px(330.0))
+                    .flex_none()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .border_l_1()
+                    .border_color(theme::rule())
+                    .child(
+                        div()
+                            .px(px(14.0))
+                            .py(px(12.0))
+                            .child(div().flex().justify_between().pb(px(8.0)).italic().text_color(theme::lead()).child(caption).child("Left down, right across"))
+                            .child(table),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .border_t_1()
+                            .border_color(theme::graphite())
+                            .child(div().flex().child(cell("Left", left, false)).child(cell("Right", right, false)).child(cell("Value", value, true)))
+                            .child(div().flex().child(cell("Left class", lclass, false)).child(cell("Right class", rclass, false)).child(cell("Kind", kind, false))),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title_bar = self.title_bar(cx);
@@ -542,6 +696,7 @@ impl Render for Workbench {
         let content = match self.screen {
             Screen::Glyphs => self.glyphs_screen(window, cx).into_any_element(),
             Screen::Drawing => self.drawing_screen(cx).into_any_element(),
+            Screen::Spacing => self.spacing_screen(cx),
         };
         let doc = self.doc.read(cx);
         let font = &doc.font;
@@ -598,7 +753,12 @@ impl Render for Workbench {
             }))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_tab(cx)))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
-                if this.screen == Screen::Drawing && this.editor.update(cx, |ed, cx| ed.key_down(e, cx)) {
+                let handled = match this.screen {
+                    Screen::Drawing => this.editor.update(cx, |ed, cx| ed.key_down(e, cx)),
+                    Screen::Spacing => this.spacing_key(e, cx),
+                    Screen::Glyphs => false,
+                };
+                if handled {
                     cx.stop_propagation();
                 }
             }))

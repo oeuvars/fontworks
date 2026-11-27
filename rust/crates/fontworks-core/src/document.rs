@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use crate::font::{Font, Format, Glyph};
 use crate::{SaveError, encode_ttf, save_ufo};
 
-/// One undoable step: a glyph before and after.
+/// One undoable step.
 #[derive(Clone, Debug)]
-struct Change {
-    index: usize,
-    before: Glyph,
-    after: Glyph,
+enum Change {
+    Glyph { index: usize, before: Glyph, after: Glyph },
+    /// A kerning pair under its stored keys; `None` means no pair.
+    Kern { left: String, right: String, before: Option<f32>, after: Option<f32> },
 }
 
 #[derive(Debug)]
@@ -62,11 +62,58 @@ impl Document {
             self.font.glyphs[index].edited = before.edited;
             return;
         }
+        self.push(Change::Glyph { index, before, after });
+    }
+
+    fn push(&mut self, change: Change) {
         if self.saved_at.is_some_and(|s| s > self.undo.len()) {
             self.saved_at = None;
         }
-        self.undo.push(Change { index, before, after });
+        self.undo.push(change);
         self.redo.clear();
+    }
+
+    /// Sets the pair stored under `left`/`right` (glyph or group names) as
+    /// one undo step; `None` removes it.
+    pub fn set_kerning(&mut self, left: &str, right: &str, value: Option<f32>) {
+        self.end();
+        let before = self.font.kerning.get(left, right);
+        if before == value {
+            return;
+        }
+        self.font.kerning.set(left, right, value);
+        self.push(Change::Kern { left: left.to_string(), right: right.to_string(), before, after: value });
+    }
+
+    /// Moves a glyph's outline and components sideways and changes its
+    /// advance, so the left sidebearing grows by `left` units and the right
+    /// one by `right`.
+    pub fn adjust_sidebearings(&mut self, index: usize, left: f32, right: f32) {
+        self.edit(index, |g| {
+            g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| p.x += left);
+            g.components.iter_mut().for_each(|c| c.transform[4] += left);
+            g.advance = (g.advance + left + right).max(0.0);
+        });
+    }
+
+    /// True when the history holds kerning changes not yet saved; TrueType
+    /// saving cannot write them.
+    fn kerning_unsaved(&self) -> bool {
+        let since = self.saved_at.unwrap_or(0).min(self.undo.len());
+        self.saved_at.is_none() || self.undo[since..].iter().any(|c| matches!(c, Change::Kern { .. }))
+    }
+
+    fn apply(&mut self, change: &Change, forward: bool) -> Option<usize> {
+        match change {
+            Change::Glyph { index, before, after } => {
+                self.font.glyphs[*index] = if forward { after } else { before }.clone();
+                Some(*index)
+            }
+            Change::Kern { left, right, before, after } => {
+                self.font.kerning.set(left, right, if forward { *after } else { *before });
+                None
+            }
+        }
     }
 
     pub fn edit(&mut self, index: usize, f: impl FnOnce(&mut Glyph)) {
@@ -75,23 +122,22 @@ impl Document {
         self.end();
     }
 
-    /// Returns the glyph index the step touched.
+    /// Returns the glyph index the step touched; `None` for kerning steps
+    /// and when there was nothing to undo.
     pub fn undo(&mut self) -> Option<usize> {
         self.end();
         let change = self.undo.pop()?;
-        self.font.glyphs[change.index] = change.before.clone();
-        let index = change.index;
+        let touched = self.apply(&change, false);
         self.redo.push(change);
-        Some(index)
+        touched
     }
 
     pub fn redo(&mut self) -> Option<usize> {
         self.end();
         let change = self.redo.pop()?;
-        self.font.glyphs[change.index] = change.after.clone();
-        let index = change.index;
+        let touched = self.apply(&change, true);
         self.undo.push(change);
-        Some(index)
+        touched
     }
 
     /// Saves in the font's own format: a UFO in place, a TrueType file in
@@ -105,6 +151,9 @@ impl Document {
                 self.font.path.clone()
             }
             Format::TrueType => {
+                if self.kerning_unsaved() {
+                    return Err(SaveError::KerningInBinary);
+                }
                 let bytes = encode_ttf(&self.font)?;
                 let tmp = self.font.path.with_extension("fontworks-tmp");
                 std::fs::write(&tmp, &bytes)?;
@@ -201,6 +250,42 @@ mod tests {
             f.glyphs[i].contours[0].points[0].x = moved.0;
             f.outline(i)
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kerning_and_sidebearings_undo_and_round_trip_through_ufo() {
+        let dir = scratch("kerning");
+        let ufo = dir.join("G.ufo");
+        save_ufo(&crate::open("/System/Library/Fonts/Supplemental/Georgia.ttf").unwrap(), &ufo).unwrap();
+        let mut doc = Document::new(crate::open(&ufo).unwrap());
+        let group = format!("{}A", crate::kerning::LEFT_PREFIX);
+        doc.font.kerning.set_group(&group, vec!["A".into(), "Aacute".into()]);
+        doc.set_kerning(&group, "V", Some(-120.0));
+        doc.set_kerning("T", "o", Some(-60.0));
+        assert_eq!(doc.font.kerning.value("Aacute", "V"), -120.0);
+        assert_eq!(doc.undo(), None);
+        assert_eq!(doc.font.kerning.value("T", "o"), 0.0);
+        doc.redo();
+
+        let a = doc.font.index_of("A").unwrap();
+        let (adv, x0) = (doc.font.glyphs[a].advance, doc.font.bounds(a).unwrap().0);
+        doc.adjust_sidebearings(a, 10.0, -4.0);
+        assert_eq!((doc.font.glyphs[a].advance, doc.font.bounds(a).unwrap().0), (adv + 6.0, x0 + 10.0));
+        doc.save().unwrap();
+
+        let back = crate::open(&ufo).unwrap();
+        assert_eq!(back.kerning.value("Aacute", "V"), -120.0);
+        assert_eq!(back.kerning.value("T", "o"), -60.0);
+        assert_eq!(back.kerning.left_group("Aacute"), Some(group.as_str()));
+        assert_eq!(back.glyph("A").unwrap().advance, adv + 6.0);
+
+        // A TrueType file refuses to save kerning it cannot write.
+        let ttf = dir.join("G.ttf");
+        std::fs::copy("/System/Library/Fonts/Supplemental/Georgia.ttf", &ttf).unwrap();
+        let mut bin = Document::new(crate::open(&ttf).unwrap());
+        bin.set_kerning("T", "o", Some(-50.0));
+        assert!(matches!(bin.save(), Err(SaveError::KerningInBinary)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

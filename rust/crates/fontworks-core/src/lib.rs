@@ -3,6 +3,7 @@
 mod binary;
 mod document;
 pub mod edit;
+pub mod kerning;
 mod font;
 mod outline;
 mod ufo;
@@ -60,6 +61,7 @@ pub enum SaveError {
     MixedGlyph(String),
     MissingBase(String),
     BadName(String),
+    KerningInBinary,
 }
 
 impl fmt::Display for SaveError {
@@ -74,6 +76,7 @@ impl fmt::Display for SaveError {
             SaveError::MixedGlyph(g) => write!(f, "{g} mixes contours and components, which TrueType cannot hold"),
             SaveError::MissingBase(g) => write!(f, "component base {g} does not exist"),
             SaveError::BadName(g) => write!(f, "{g:?} is not a valid glyph name"),
+            SaveError::KerningInBinary => write!(f, "kerning changes save to UFO; use Save as UFO"),
         }
     }
 }
@@ -144,5 +147,20 @@ mod tests {
         assert!(aacute.contours.is_empty() && aacute.components.iter().any(|c| c.base == "a"));
         assert!(font.outline(font.index_of("aacute").unwrap()).len() > a.contours.len());
         assert!(font.used_by("a").contains(&font.index_of("aacute").unwrap()));
+        assert!(font.kerning.is_empty(), "Georgia has no GPOS");
+    }
+
+    #[test]
+    fn reads_gpos_kerning_and_cff_outlines() {
+        let times = open("/System/Library/Fonts/Supplemental/Times New Roman.ttf").unwrap();
+        let av = times.kerning.lookup("A", "V").expect("Times kerns AV");
+        assert!(av.value < 0.0, "AV kerns tighter: {av:?}");
+        assert!(times.kerning.pairs().len() > 100);
+
+        let stix = open("/System/Library/Fonts/Supplemental/STIXGeneral.otf").unwrap();
+        assert_eq!(stix.format, Format::Cff);
+        let o = stix.glyph("o").or_else(|| stix.index_of_char('o').map(|i| &stix.glyphs[i])).unwrap();
+        assert!(o.contours.len() == 2 && o.contours.iter().flat_map(|c| &c.points).any(|p| p.typ == PointType::Curve));
+        assert!(o.contours.iter().all(|c| c.is_closed()));
     }
 }

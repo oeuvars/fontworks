@@ -11,7 +11,8 @@ Fontworks moves FontForge to Rust, with a GPUI interface drawn from the v2 draft
 - The v2 design is finished: 14 mockup screens in `design/v2/`.
 - Step 1 is done. The app opens a whole TTF, OTF or UFO, shows every glyph on the Glyphs screen, lets you drag points in Drawing, undo and redo, and saves back to TTF or UFO.
 - Step 2 is done. Drawing has a tool strip (select, pen, add point, rectangle, ellipse, measure), marquee selection, arrow-key nudging, delete, smooth/corner toggling and a proof line under the sheet.
-- The Glyphs and Drawing screens exist. The other 12 screens don't yet.
+- Step 3 is done. Spacing shows proof lines with every kerned pair's value, running text at 24, 16 and 11 px, and a pair table; arrow keys change kerning, Option-arrows the right sidebearing.
+- The Glyphs, Drawing and Spacing screens exist. The other screens don't yet.
 - None of FontForge's C/C++ (about 488,000 lines) has moved yet.
 
 **How we get there**
@@ -52,7 +53,8 @@ Replace FontForge (C/C++ in `fontforge/`, `fontforgeexe/`, `gdraw/`, `gutils/`) 
 | `rust/crates/fontworks-app` | GPUI 0.2.2. Glyphs screen with category rows packed to the window and virtualized with `uniform_list`, filters for edited, empty, composite and writing system, and an inspector (`overview.rs`). Drawing screen with glyph tabs; each drag is one undo step (`canvas.rs`). Open, Save, Save as UFO, Undo, Redo, Close glyph in the menu bar and on Cmd keys (`workbench.rs`, `main.rs`). 1 test |
 | Verified (M1) | With real mouse and key events on a copy of Georgia: double-click `a`, drag a point, Cmd-Z restores it, drag again, Cmd-S, relaunch, and the point is where it was left. CoreText loads the saved TTF (1,134 glyphs). Cmd-Shift-S wrote `Georgia.ufo` (1,134 glifs); a drag in the UFO saved and survived a relaunch. Overview inspector for `a` reads width 1032, left 80, right 26, the same figures as the draft |
 | Verified (M2) | With real mouse and key events on a copy of Georgia: marquee picked 12 points, Shift-→ ×3 moved them 30 units, Delete removed them with the contour still closed, Cmd-Z ×2 restored `a`. Rectangle, ellipse (quadratic in a TTF), a pen contour with one curve closed on its first point, and an add-point split all drew; Cmd-S wrote a TTF CoreText reads with the new contours. Speed, release build, `a` with 2,116 points (`cargo run -p fontworks-core --example dense`), `FONTWORKS_TRACE=1`: 73 frames in 1,216 ms of dragging, interval median 16.66 ms, p95 17.69 ms, one frame over 20 ms; sheet paint 4.4 ms, proof line 2.0 ms. The debug build drags the same glyph at about 53 fps (median 18.7 ms) with dependencies optimized in the dev profile |
-| Not verified | Smooth/corner toggle (double-click or `c`) and smooth-handle following were checked by unit tests only. CFF (`.otf`) fonts in the app; only the code path exists, saved as UFO. Variable TTFs: `gvar` is copied unchanged, so editing a variable font's outline is unsafe. `hdmx`/`LTSH` stay stale if an advance changes (no advance editing yet) |
+| Verified (M3) | With real mouse and key events on a copy of Times New Roman (legacy `kern` table, 867 pairs read): clicked AV in the AVATAR line, ←×3 took it from −264 to −294 in the line, table and title block; Cmd-S on the TTF refused with "kerning changes save to UFO"; Cmd-Shift-S wrote `Times.ufo` (963 kerning keys); ← and Option-→ then Cmd-S; after relaunching from the UFO, AV reads −304 and A's advance is 1489 (was 1479). Unit tests cover GPOS format 1 and 2 import, group lookup order, kerning undo and the UFO round trip of pairs and groups. STIXGeneral.otf (CFF) opens with cubic outlines, CFF glyph names and 1,016 GPOS pairs |
+| Not verified | Group editing has a core API (`Kerning::set_group`) and a test but no UI. Class kerning from GPOS format 2 was exercised only through STIX, which uses format 1 pairs, so format 2 import is untested on a real font. Smooth/corner toggle (double-click or `c`) and smooth-handle following were checked by unit tests only. CFF (`.otf`) fonts in the app; only the code path exists, saved as UFO. Variable TTFs: `gvar` is copied unchanged, so editing a variable font's outline is unsafe. `hdmx`/`LTSH` stay stale if an advance changes (no advance editing yet) |
 | Legacy C/C++ | Untouched. `fontforge/` 247k lines, `fontforgeexe/` 197k, `gdraw/` 38k, `gutils/` 5k |
 
 Run it:
@@ -101,7 +103,10 @@ Each milestone ends in a state the user can test in the app on a real font. Do n
 - Performance: dragging on a 2,000-point glyph holds 60 fps. Measure it; don't estimate.
 - Shipped: tools on `v` `p` `a` `r` `e` `m`; arrows nudge 1, Shift 10, Cmd 100; Delete; `c` or double-click toggles smooth; Esc ends a pen contour. Knife and ruler from the draft's strip are left out until they exist. Pen and shapes draw quadratic curves in TrueType glyphs and cubic otherwise.
 
-**M3: spacing and kerning** per `?s=kerning`. Sidebearing edits, kerning pairs and groups, written back to UFO `kerning.plist` and `groups.plist`.
+**M3: spacing and kerning** per `?s=kerning`. Sidebearing edits, kerning pairs and groups, written back to UFO `kerning.plist` and `groups.plist`. (done 27 Nov 2026)
+
+- Binary kerning is read from the `kern` feature's GPOS pair lookups, or the legacy `kern` table when GPOS has none. TrueType saving does not rewrite GPOS, so a TTF with kerning edits refuses to save and points to Save as UFO; compiled kerning arrives with fontc export in M6.
+- Keys on Spacing: ←/→ kerning ±10, Shift ±1; Option-←/→ the left glyph's right sidebearing; Delete removes the pair. An edit goes to the pair already supplying the value, else the class pair, else the glyph pair. Collision rings wait for Problems (M6).
 
 **M4: font info, features, preview** per `?s=info`, `?s=features`, `?s=preview`. Features parsed and checked with fea-rs. Preview shapes text with the font being edited.
 

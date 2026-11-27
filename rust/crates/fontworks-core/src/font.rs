@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::kerning::Kerning;
 use crate::outline::{Contour, PathEl};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -120,6 +121,7 @@ pub struct Font {
     pub path: PathBuf,
     pub format: Format,
     pub source: Source,
+    pub kerning: Kerning,
     index: HashMap<String, usize>,
 }
 
@@ -127,9 +129,10 @@ pub struct Font {
 const MAX_COMPONENT_DEPTH: usize = 16;
 
 impl Font {
-    pub(crate) fn new(family: String, style: String, metrics: Metrics, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(family: String, style: String, metrics: Metrics, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
         let index = glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-        Font { family, style, metrics, glyphs, path, format, source, index }
+        Font { family, style, metrics, glyphs, path, format, source, kerning, index }
     }
 
     pub fn index_of(&self, name: &str) -> Option<usize> {

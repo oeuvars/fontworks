@@ -6,6 +6,7 @@
 
 mod canvas;
 mod overview;
+mod spacing;
 mod theme;
 mod workbench;
 

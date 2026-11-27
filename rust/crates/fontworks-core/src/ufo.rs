@@ -9,6 +9,7 @@ use std::path::Path;
 use norad::{AffineTransform, Codepoints, ContourPoint, Name};
 
 use crate::font::{Component, Font, Format, Glyph, Metrics, Source};
+use crate::kerning::Kerning;
 use crate::outline::{Contour, Point, PointType};
 use crate::{LoadError, SaveError};
 
@@ -56,6 +57,13 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
             edited: false,
         })
         .collect();
+    let kerning = Kerning::new(
+        ufo.kerning
+            .iter()
+            .flat_map(|(l, rs)| rs.iter().map(move |(r, v)| ((l.to_string(), r.to_string()), *v as f32)))
+            .collect(),
+        ufo.groups.iter().map(|(g, m)| (g.to_string(), m.iter().map(|n| n.to_string()).collect())).collect(),
+    );
     Ok(Font::new(
         info.family_name.clone().unwrap_or_default(),
         info.style_name.clone().unwrap_or_default(),
@@ -64,6 +72,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
         path.to_path_buf(),
         Format::Ufo,
         Source::Ufo(Box::new(ufo)),
+        kerning,
     ))
 }
 
@@ -142,6 +151,13 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
             })
             .collect::<Result<_, SaveError>>()?;
         layer.insert_glyph(out);
+        Ok::<_, SaveError>(())
+    })?;
+    let name = |n: &str| Name::new(n).map_err(|_| SaveError::BadName(n.to_string()));
+    ufo.groups = font.kerning.groups().iter().map(|(g, m)| Ok((name(g)?, m.iter().map(|x| name(x)).collect::<Result<_, _>>()?))).collect::<Result<_, SaveError>>()?;
+    ufo.kerning = norad::Kerning::new();
+    font.kerning.pairs().iter().try_for_each(|((l, r), v)| {
+        ufo.kerning.entry(name(l)?).or_default().insert(name(r)?, *v as f64);
         Ok::<_, SaveError>(())
     })?;
     if all {
