@@ -64,6 +64,7 @@ pub struct Workbench {
     selected: usize,
     filter: Filter,
     lines: Rc<Vec<Line>>,
+    overview_scroll: gpui::UniformListScrollHandle,
     message: Option<(String, bool)>,
     /// The kerning pair selected on the Spacing screen, as glyph names.
     pair: Option<(String, String)>,
@@ -158,6 +159,7 @@ impl Workbench {
             selected: start,
             filter: Filter::All,
             lines: Rc::new(Vec::new()),
+            overview_scroll: gpui::UniformListScrollHandle::new(),
             pair: None,
             pair_hits: Default::default(),
             vertical: false,
@@ -619,6 +621,7 @@ impl Workbench {
                     .collect()
             }),
         )
+        .track_scroll(self.overview_scroll.clone())
         .size_full();
 
         let tblock = div()
@@ -894,6 +897,43 @@ impl Workbench {
         let s = Rc::new(fontworks_core::layout::Shaper::new(fontworks_core::layout::preview_font(&doc.font).ok()?)?);
         self.shaper = Some((rev, s.clone()));
         Some(s)
+    }
+
+    /// Left and right step through the overview in display order; up and
+    /// down move to the nearest cell on the neighbouring row. Return opens
+    /// the selected glyph.
+    fn glyphs_key(&mut self, e: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let k = &e.keystroke;
+        if k.modifiers.platform || k.modifiers.control {
+            return false;
+        }
+        let rows: Vec<(usize, &Line)> = self.lines.iter().enumerate().filter(|(_, l)| !l.cells.is_empty()).collect();
+        let Some(row) = rows.iter().position(|(_, l)| l.cells.iter().any(|&(i, _)| i == self.selected)) else { return false };
+        let line = rows[row].1;
+        let col = line.cells.iter().position(|&(i, _)| i == self.selected).unwrap_or(0);
+        let centre = |l: &Line, c: usize| l.cells[..c].iter().map(|&(_, w)| w).sum::<f32>() + l.cells[c].1 / 2.0;
+        let nearest = |l: &Line, x: f32| (0..l.cells.len()).min_by(|&a, &b| (centre(l, a) - x).abs().total_cmp(&(centre(l, b) - x).abs())).unwrap_or(0);
+        let target = match k.key.as_str() {
+            "left" if col > 0 => Some((row, col - 1)),
+            "left" if row > 0 => Some((row - 1, rows[row - 1].1.cells.len() - 1)),
+            "right" if col + 1 < line.cells.len() => Some((row, col + 1)),
+            "right" if row + 1 < rows.len() => Some((row + 1, 0)),
+            "up" if row > 0 => Some((row - 1, nearest(rows[row - 1].1, centre(line, col)))),
+            "down" if row + 1 < rows.len() => Some((row + 1, nearest(rows[row + 1].1, centre(line, col)))),
+            "left" | "right" | "up" | "down" => None,
+            "enter" => {
+                self.open_glyph(self.selected, cx);
+                return true;
+            }
+            _ => return false,
+        };
+        if let Some((r, c)) = target {
+            self.selected = rows[r].1.cells[c].0;
+            // Scrolls only when the row is out of view, keeping it at the edge it left by.
+            self.overview_scroll.scroll_to_item(rows[r].0, if r > row { gpui::ScrollStrategy::Bottom } else { gpui::ScrollStrategy::Top });
+            cx.notify();
+        }
+        true
     }
 
     /// Arrows change the selected pair's kerning by 10 (Shift: 1); with
@@ -1181,6 +1221,7 @@ impl Render for Workbench {
                     Screen::Drawing => this.editor.update(cx, |ed, cx| ed.key_down(e, cx)),
                     Screen::Spacing => this.spacing_key(e, cx),
                     Screen::Bitmaps => this.bitmaps_key(e, cx),
+                    Screen::Glyphs => this.glyphs_key(e, cx),
                     _ => false,
                 };
                 if handled {
