@@ -169,6 +169,8 @@ pub struct Font {
     /// In glyph order. For binary fonts the index is the glyph id.
     pub glyphs: Vec<Glyph>,
     pub path: PathBuf,
+    /// The `.ttc`/`.otc` this face came from, and how many faces it holds.
+    pub collection: Option<(PathBuf, u32)>,
     pub format: Format,
     pub source: Source,
     pub kerning: Kerning,
@@ -194,7 +196,7 @@ impl Font {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(info: Info, features: String, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
         let index = glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), cid: None, strikes: Default::default(), index }
+        Font { metrics: info.metrics(), info, features, glyphs, path, collection: None, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), cid: None, strikes: Default::default(), index }
     }
 
     /// A new, empty font with the basic Latin letters, figures and space,

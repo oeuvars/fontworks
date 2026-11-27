@@ -74,9 +74,10 @@ enum ArgKind {
     Add,
     Color,
     Reencode,
+    Face,
 }
 
-const ARG_COMMANDS: [(&str, ArgKind); 16] = [
+const ARG_COMMANDS: [(&str, ArgKind); 17] = [
     ("scale", ArgKind::Scale),
     ("rotate", ArgKind::Rotate),
     ("slant", ArgKind::Slant),
@@ -93,6 +94,7 @@ const ARG_COMMANDS: [(&str, ArgKind); 16] = [
     ("add", ArgKind::Add),
     ("color", ArgKind::Color),
     ("reencode", ArgKind::Reencode),
+    ("face", ArgKind::Face),
 ];
 
 const COLORS: [(&str, &str); 7] =
@@ -126,6 +128,7 @@ fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
             Some((page, _)) => format!("Reencode to {page}"),
             None => format!("Reencode to {}", if arg.is_empty() { "Mac Roman, 1250, 8859-5, KOI8-R…" } else { &arg }),
         },
+        ArgKind::Face => format!("Open face {} of the collection", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Color => format!("Color glyph {}", if arg.is_empty() { COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ") } else { arg.clone() }),
     };
     let _ = name;
@@ -593,6 +596,24 @@ impl Workbench {
                     }),
                     None => self.message = Some((format!("Colors are {}", COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")), true)),
                 }
+            }
+            ArgKind::Face => {
+                let collection = self.doc.read(cx).font.collection.clone();
+                self.message = Some(match (collection, arg.trim().parse::<u32>()) {
+                    (None, _) => ("This font is not from a collection".to_string(), true),
+                    (Some((_, count)), Ok(n)) if n == 0 || n > count => (format!("The collection has faces 1 to {count}"), true),
+                    (Some((path, _)), Ok(n)) => match fontworks_core::open_face(&path, n - 1) {
+                        Ok(font) => {
+                            let name = format!("{} {}", font.info.family, font.info.style);
+                            let doc = fontworks_core::Document::new(font);
+                            let options = crate::window_options(cx);
+                            cx.open_window(options, |window, cx| cx.new(|cx| Workbench::new_family(None, vec![doc], None, window, cx))).ok();
+                            (format!("Opened face {n}: {name}"), false)
+                        }
+                        Err(e) => (e.to_string(), true),
+                    },
+                    (Some((_, count)), Err(_)) => (format!("The collection has faces 1 to {count}"), true),
+                });
             }
             ArgKind::Reencode => match encoding::code_page(&arg) {
                 Some((page, enc)) => {

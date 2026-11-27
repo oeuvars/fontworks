@@ -155,13 +155,21 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
 /// overwrites the collection.
 fn open_collection_face(path: &Path, data: &[u8], index: u32) -> Result<Font, LoadError> {
     use read_fonts::TableProvider;
+    let count = read_fonts::FileRef::new(data).ok().map_or(1, |f| f.fonts().count() as u32);
     let face = read_fonts::FontRef::from_index(data, index)?;
     let cff = face.cff().is_ok();
     let bytes = write_fonts::FontBuilder::new().copy_missing_tables(face).build();
     let mut font = binary::load(path, bytes)?;
     let stem = path.file_stem().map_or("Font".into(), |s| s.to_string_lossy().into_owned());
     font.path = path.with_file_name(format!("{stem}-{index}.{}", if cff { "otf" } else { "ttf" }));
+    font.collection = Some((path.to_path_buf(), count));
     Ok(font)
+}
+
+/// Face `index` (from 0) of a `.ttc`/`.otc` collection.
+pub fn open_face(path: impl AsRef<Path>, index: u32) -> Result<Font, LoadError> {
+    let path = path.as_ref();
+    open_collection_face(path, &std::fs::read(path)?, index)
 }
 
 /// Reads a TrueType or OpenType font from memory, as exported or downloaded.
@@ -197,6 +205,15 @@ mod tests {
         assert!(!font.info.ps.blue_values.is_empty(), "{:?}", font.info.ps);
         // Names come from the charset: some CIDs differ from glyph ids.
         assert!(font.glyphs.iter().enumerate().any(|(i, g)| g.name != format!("cid{i:05}")));
+        let (from, faces) = font.collection.clone().unwrap();
+        assert_eq!(from, Path::new(ttc));
+        // Another face opens by index; past the end is an error.
+        assert!(open_face(ttc, faces).is_err());
+        let courier = open("/System/Library/Fonts/Courier.ttc").unwrap();
+        assert!(courier.collection.as_ref().is_some_and(|c| c.1 >= 2));
+        let second = open_face("/System/Library/Fonts/Courier.ttc", 1).unwrap();
+        assert!(second.path.to_string_lossy().ends_with("Courier-1.ttf"), "{:?}", second.path);
+        assert_ne!(second.info.style, courier.info.style);
         // The face saves beside the collection, never over it.
         assert_ne!(font.path, Path::new(ttc));
         assert_eq!(font.path.extension().unwrap(), "otf");
