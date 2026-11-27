@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::font::{Font, Format, Glyph};
 use crate::info::Info;
+use crate::kerning::Kerning;
 use crate::{SaveError, encode_ttf, save_ufo};
 
 /// One undoable step.
@@ -14,6 +15,8 @@ enum Change {
     Kern { left: String, right: String, before: Option<f32>, after: Option<f32> },
     Info { before: Box<Info>, after: Box<Info> },
     Features { before: String, after: String },
+    /// Several glyphs and the kerning, changed together (a script run).
+    Batch { glyphs: Vec<(usize, Glyph, Glyph)>, kerning: Option<Box<(Kerning, Kerning)>> },
 }
 
 #[derive(Debug)]
@@ -107,6 +110,31 @@ impl Document {
         });
     }
 
+    /// Runs `f` on the whole font as one undo step; returns how many glyphs
+    /// it changed. Glyph count and order must stay the same.
+    pub fn edit_many<R>(&mut self, f: impl FnOnce(&mut Font) -> R) -> (R, usize) {
+        self.end();
+        let (glyphs, kerning) = (self.font.glyphs.clone(), self.font.kerning.clone());
+        let r = f(&mut self.font);
+        let changed: Vec<(usize, Glyph, Glyph)> = glyphs
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, before)| {
+                let after = self.font.glyphs.get_mut(i)?;
+                (after.contours != before.contours || after.components != before.components || after.advance != before.advance || after.unicodes != before.unicodes).then(|| {
+                    after.edited = true;
+                    (i, before, after.clone())
+                })
+            })
+            .collect();
+        let count = changed.len();
+        let kern = (self.font.kerning != kerning).then(|| Box::new((kerning, self.font.kerning.clone())));
+        if count > 0 || kern.is_some() {
+            self.push(Change::Batch { glyphs: changed, kerning: kern });
+        }
+        (r, count)
+    }
+
     /// Replaces the font info as one undo step.
     pub fn set_info(&mut self, info: Info) {
         self.end();
@@ -133,7 +161,7 @@ impl Document {
     /// write: kerning, font info or features.
     fn ufo_only_unsaved(&self) -> bool {
         let since = self.saved_at.unwrap_or(0).min(self.undo.len());
-        self.saved_at.is_none() || self.undo[since..].iter().any(|c| !matches!(c, Change::Glyph { .. }))
+        self.saved_at.is_none() || self.undo[since..].iter().any(|c| !matches!(c, Change::Glyph { .. } | Change::Batch { kerning: None, .. }))
     }
 
     fn apply(&mut self, change: &Change, forward: bool) -> Option<usize> {
@@ -154,6 +182,13 @@ impl Document {
             Change::Features { before, after } => {
                 self.font.features = if forward { after } else { before }.clone();
                 None
+            }
+            Change::Batch { glyphs, kerning } => {
+                glyphs.iter().for_each(|(i, before, after)| self.font.glyphs[*i] = if forward { after } else { before }.clone());
+                if let Some(k) = kerning {
+                    self.font.kerning = if forward { &k.1 } else { &k.0 }.clone();
+                }
+                glyphs.first().map(|(i, _, _)| *i)
             }
         }
     }

@@ -1,0 +1,180 @@
+//! Export: sources compiled to binaries with fontc.
+//!
+//! fontc reads UFOs and designspaces from disk, so exports run on saved
+//! sources. Static fonts compile one master UFO each; the variable font
+//! compiles the designspace. WOFF2 is a TrueType build compressed with
+//! ttf2woff2. fontc writes TrueType outlines only, so there is no CFF export.
+
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Format {
+    Ttf,
+    Woff2,
+    VariableTtf,
+    Ufo,
+}
+
+impl Format {
+    pub const ALL: [Format; 4] = [Format::Ttf, Format::Woff2, Format::VariableTtf, Format::Ufo];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Format::Ttf => "TrueType (.ttf)",
+            Format::Woff2 => "WOFF2",
+            Format::VariableTtf => "Variable TrueType",
+            Format::Ufo => "UFO 3",
+        }
+    }
+}
+
+/// One saved master: its style name and UFO on disk.
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub style: String,
+    pub ufo: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub family: String,
+    pub masters: Vec<Source>,
+    /// The designspace, for the variable font.
+    pub designspace: Option<PathBuf>,
+    /// Axis tags for the variable font's file name.
+    pub axes: Vec<String>,
+    pub formats: Vec<Format>,
+    pub folder: PathBuf,
+}
+
+/// One file written, or why it was not.
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    pub file: PathBuf,
+    pub result: Result<usize, String>,
+}
+
+fn file_name(family: &str, style: &str, ext: &str) -> String {
+    let clean = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
+    format!("{}-{}.{ext}", clean(family), clean(style))
+}
+
+/// Compiles a UFO or designspace with fontc and returns the font's bytes.
+pub fn compile(source: &Path) -> Result<Vec<u8>, String> {
+    let input = fontc::Input::new(source).map_err(|e| e.to_string())?;
+    let src = input.create_source(&Default::default()).map_err(|e| e.to_string())?;
+    fontc::generate_font(src, Default::default()).map_err(|e| e.to_string())
+}
+
+/// The files a job will write, for the sheet's count before running.
+pub fn planned_files(job: &Job) -> Vec<PathBuf> {
+    job.formats
+        .iter()
+        .flat_map(|f| match f {
+            Format::Ttf => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ttf")).collect::<Vec<_>>(),
+            Format::Woff2 => job.masters.iter().map(|m| file_name(&job.family, &m.style, "woff2")).collect(),
+            Format::Ufo => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ufo")).collect(),
+            Format::VariableTtf if job.designspace.is_some() => {
+                let clean: String = job.family.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+                vec![format!("{clean}[{}].ttf", job.axes.join(","))]
+            }
+            Format::VariableTtf => Vec::new(),
+        })
+        .map(|n| job.folder.join(n))
+        .collect()
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    std::fs::read_dir(from)?.try_for_each(|entry| {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() { copy_dir(&entry.path(), &target) } else { std::fs::copy(entry.path(), target).map(|_| ()) }
+    })
+}
+
+/// Runs every format for every master. Each file succeeds or fails on its
+/// own; a static TrueType build is reused for WOFF2.
+pub fn run(job: &Job) -> Vec<Outcome> {
+    if let Err(e) = std::fs::create_dir_all(&job.folder) {
+        return vec![Outcome { file: job.folder.clone(), result: Err(e.to_string()) }];
+    }
+    let write = |file: PathBuf, bytes: Result<Vec<u8>, String>| -> Outcome {
+        let result = bytes.and_then(|b| std::fs::write(&file, &b).map(|_| b.len()).map_err(|e| e.to_string()));
+        Outcome { file, result }
+    };
+    let wants = |f: Format| job.formats.contains(&f);
+    let mut out: Vec<Outcome> = job
+        .masters
+        .iter()
+        .flat_map(|m| {
+            let mut v = Vec::new();
+            if wants(Format::Ttf) || wants(Format::Woff2) {
+                let ttf = compile(&m.ufo);
+                if wants(Format::Ttf) {
+                    v.push(write(job.folder.join(file_name(&job.family, &m.style, "ttf")), ttf.clone()));
+                }
+                if wants(Format::Woff2) {
+                    let woff = ttf.and_then(|b| ttf2woff2::encode(&b, ttf2woff2::BrotliQuality::default()).map_err(|e| e.to_string()));
+                    v.push(write(job.folder.join(file_name(&job.family, &m.style, "woff2")), woff));
+                }
+            }
+            if wants(Format::Ufo) {
+                let file = job.folder.join(file_name(&job.family, &m.style, "ufo"));
+                let _ = std::fs::remove_dir_all(&file);
+                let result = copy_dir(&m.ufo, &file).map(|_| 0).map_err(|e| e.to_string());
+                v.push(Outcome { file, result });
+            }
+            v
+        })
+        .collect();
+    if wants(Format::VariableTtf)
+        && let Some(ds) = &job.designspace
+    {
+        let file = planned_files(&Job { formats: vec![Format::VariableTtf], ..job.clone() }).remove(0);
+        out.push(write(file, compile(ds)));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use read_fonts::{FontRef, TableProvider};
+
+    #[test]
+    fn compiles_a_ufo_with_features_and_kerning_to_ttf_and_woff2() {
+        let dir = std::env::temp_dir().join(format!("fontworks-test-{}-export", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ufo = dir.join("G.ufo");
+        crate::save_ufo(&crate::open("/System/Library/Fonts/Supplemental/Georgia.ttf").unwrap(), &ufo).unwrap();
+        let mut doc = crate::Document::new(crate::open(&ufo).unwrap());
+        doc.set_features("languagesystem DFLT dflt;\nfeature liga {\n    sub f i by fi;\n} liga;\n".into());
+        doc.set_kerning("T", "o", Some(-120.0));
+        doc.save().unwrap();
+
+        let job = Job {
+            family: "Georgia".into(),
+            masters: vec![Source { style: "Regular".into(), ufo: ufo.clone() }],
+            designspace: None,
+            axes: vec![],
+            formats: vec![Format::Ttf, Format::Woff2],
+            folder: dir.join("out"),
+        };
+        let outcomes = run(&job);
+        assert!(outcomes.iter().all(|o| o.result.is_ok()), "{outcomes:?}");
+        let ttf = std::fs::read(dir.join("out/Georgia-Regular.ttf")).unwrap();
+        let font = FontRef::new(&ttf).unwrap();
+        assert_eq!(font.maxp().unwrap().num_glyphs() as usize, doc.font.glyphs.len());
+        // The compiled font carries the liga feature and the T/o kern.
+        let back = crate::open_bytes(&ttf).unwrap();
+        assert_eq!(back.kerning.value("T", "o"), -120.0);
+        let tags = crate::layout::summarize(&font);
+        assert!(tags.iter().any(|t| t.tag == "liga") && tags.iter().any(|t| t.tag == "kern"));
+        let woff = std::fs::read(dir.join("out/Georgia-Regular.woff2")).unwrap();
+        assert_eq!(&woff[..4], b"wOF2");
+        assert!(woff.len() < ttf.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

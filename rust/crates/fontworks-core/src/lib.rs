@@ -3,10 +3,13 @@
 mod binary;
 mod document;
 pub mod edit;
+pub mod export;
 pub mod family;
 pub mod info;
 pub mod kerning;
 pub mod layout;
+pub mod problems;
+pub mod script;
 mod font;
 mod outline;
 mod ufo;
@@ -120,6 +123,11 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
     } else {
         binary::load(path, std::fs::read(path)?)
     }
+}
+
+/// Reads a TrueType or OpenType font from memory, as exported or downloaded.
+pub fn open_bytes(data: &[u8]) -> Result<Font, LoadError> {
+    binary::load(Path::new(""), data.to_vec())
 }
 
 /// Writes the font as a UFO at `path`.
