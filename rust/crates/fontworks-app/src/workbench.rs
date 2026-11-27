@@ -21,6 +21,7 @@ mod bitmaps;
 mod export;
 mod features;
 mod info;
+mod instructions;
 mod masters;
 mod palette;
 mod prefs;
@@ -33,6 +34,7 @@ pub(crate) enum Editing {
     Field(fontworks_core::info::Field, TextEdit),
     Features(TextEdit),
     Script(TextEdit),
+    Instructions(TextEdit),
     Palette(TextEdit),
 }
 
@@ -50,6 +52,7 @@ enum Screen {
     Problems,
     Scripts,
     Bitmaps,
+    Instructions,
 }
 
 pub struct Workbench {
@@ -87,6 +90,9 @@ pub struct Workbench {
     check: Option<fontworks_core::problems::Check>,
     export: Option<export::Sheet>,
     scripts: scripts::Library,
+    program: instructions::Program,
+    /// The line and reason the last instruction text failed to assemble.
+    program_error: Option<(usize, String)>,
     ppem: u16,
     palette: Option<palette::Palette>,
     clipboard: Option<fontworks_core::Glyph>,
@@ -125,6 +131,8 @@ impl Workbench {
             check: None,
             export: None,
             scripts: scripts::Library::default(),
+            program: instructions::Program::Glyph,
+            program_error: None,
             ppem: 24,
             palette: None,
             clipboard: None,
@@ -422,6 +430,9 @@ impl Workbench {
             .when(self.family.is_some(), |d| {
                 d.child(nav("Masters", Some(self.masters.len()), self.screen == Screen::Masters).id("nav-masters").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Masters, cx))))
             })
+            .when(font.programs.is_some(), |d| {
+                d.child(nav("Instructions", None, self.screen == Screen::Instructions).id("nav-instructions").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Instructions, cx))))
+            })
             .child(nav("Font info", None, self.screen == Screen::Info).id("nav-info").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Info, cx))))
             .child(nav("Preview", None, self.screen == Screen::Preview).id("nav-preview").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Preview, cx))))
             .child(self.problems_nav(cx))
@@ -453,6 +464,7 @@ impl Workbench {
     fn context_sidebar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         match self.screen {
             Screen::Features => Some(self.features_sidebar(cx)),
+            Screen::Instructions => Some(self.instructions_sidebar(cx)),
             Screen::Preview => Some(self.preview_sidebar(cx)),
             Screen::Masters => Some(self.masters_sidebar(cx)),
             Screen::Problems => Some(self.problems_sidebar(cx)),
@@ -502,6 +514,7 @@ impl Workbench {
             })))
             .children(match self.screen {
                 Screen::Features => Some("Features"),
+                Screen::Instructions => Some("Instructions"),
                 Screen::Info => Some("Font info"),
                 Screen::Preview => Some("Preview"),
                 Screen::Masters => Some("Masters"),
@@ -755,6 +768,7 @@ impl Workbench {
                 });
                 true
             }
+            Some(Editing::Instructions(t)) => self.commit_instructions(t, cx),
             Some(Editing::Field(field, t)) => {
                 let mut info = self.doc.read(cx).font.info.clone();
                 match info.set(field, &t.text) {
@@ -784,7 +798,7 @@ impl Workbench {
         if k.modifiers.platform && k.key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                 match &mut self.editing {
-                    Some(Editing::Field(_, t)) | Some(Editing::Features(t)) | Some(Editing::Script(t)) | Some(Editing::Palette(t)) => t.insert(&text),
+                    Some(Editing::Field(_, t)) | Some(Editing::Features(t)) | Some(Editing::Script(t)) | Some(Editing::Instructions(t)) | Some(Editing::Palette(t)) => t.insert(&text),
                     None => {}
                 }
                 cx.notify();
@@ -792,7 +806,7 @@ impl Workbench {
             return true;
         }
         let outcome = match &mut self.editing {
-            Some(Editing::Field(_, t)) | Some(Editing::Features(t)) | Some(Editing::Script(t)) | Some(Editing::Palette(t)) => {
+            Some(Editing::Field(_, t)) | Some(Editing::Features(t)) | Some(Editing::Script(t)) | Some(Editing::Instructions(t)) | Some(Editing::Palette(t)) => {
                 let o = t.key(k);
                 if matches!(self.editing, Some(Editing::Palette(_))) && o == Outcome::Changed
                     && let Some(p) = &mut self.palette
@@ -809,7 +823,7 @@ impl Workbench {
             }
             Outcome::Cancel => {
                 // Escape in the code view keeps the typing; in a field it drops it.
-                if matches!(self.editing, Some(Editing::Features(_)) | Some(Editing::Script(_))) {
+                if matches!(self.editing, Some(Editing::Features(_)) | Some(Editing::Script(_)) | Some(Editing::Instructions(_))) {
                     self.commit_editing(cx);
                 } else {
                     self.editing = None;
@@ -1012,6 +1026,7 @@ impl Render for Workbench {
             Screen::Drawing => self.drawing_screen(cx).into_any_element(),
             Screen::Spacing => self.spacing_screen(cx),
             Screen::Features => self.features_screen(cx),
+            Screen::Instructions => self.instructions_screen(cx),
             Screen::Info => self.info_screen(cx),
             Screen::Preview => self.preview_screen(window, cx),
             Screen::Masters => self.masters_screen(cx),

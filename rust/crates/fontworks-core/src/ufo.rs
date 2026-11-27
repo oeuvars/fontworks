@@ -43,6 +43,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
                     }
                 })
                 .collect(),
+            instructions: None,
             edited: false,
         })
         .collect();

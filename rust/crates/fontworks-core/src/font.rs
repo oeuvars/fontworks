@@ -43,6 +43,8 @@ pub struct Glyph {
     pub background: Vec<Contour>,
     /// Glyph colour as UFO `public.markColor`: "r,g,b,a", each 0 to 1.
     pub mark: Option<String>,
+    /// A TrueType program typed in by hand; `None` keeps the source's.
+    pub instructions: Option<Vec<u8>>,
     /// Changed since the font was opened. Saving rewrites only these glyphs
     /// so untouched glyphs keep their hinting and source formatting.
     pub edited: bool,
@@ -148,6 +150,8 @@ pub struct Font {
     pub kerning: Kerning,
     /// Vertical kerning (`vkrn`): values adjust the vertical advance.
     pub vkerning: Kerning,
+    /// `fpgm`, `prep` and `cvt` of a TrueType font.
+    pub programs: Option<crate::hinting::Programs>,
     /// Hand-edited bitmaps; the rest render from outlines.
     pub strikes: crate::bitmaps::Strikes,
     index: HashMap<String, usize>,
@@ -160,7 +164,7 @@ impl Font {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(info: Info, features: String, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
         let index = glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, vkerning: Kerning::default(), strikes: Default::default(), index }
+        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, vkerning: Kerning::default(), programs: None, strikes: Default::default(), index }
     }
 
     /// A new, empty font with the basic Latin letters, figures and space,

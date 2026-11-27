@@ -151,9 +151,11 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     let format = if glyf.is_some() { Format::TrueType } else { Format::Cff };
     // Shapers use the legacy `kern` table only when GPOS has no kerning.
     let vkerning = gpos_kerning(&font, &names, true);
+    let programs = crate::hinting::Programs::read(&font);
     let kerning = Some(gpos_kerning(&font, &names, false)).filter(|k| !k.is_empty()).unwrap_or_else(|| legacy_kerning(&font, &names));
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning);
     font.vkerning = vkerning;
+    font.programs = programs;
     Ok(font)
 }
 
@@ -392,8 +394,11 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
                     .collect(),
                 ..Default::default()
             };
-            // Hints stay valid while the point structure is unchanged.
-            if let Some(GlyfGlyph::Simple(o)) = &original
+            // Hints stay valid while the point structure is unchanged; a
+            // program typed in by hand is written as it is.
+            if let Some(code) = &g.instructions {
+                simple.instructions = code.clone();
+            } else if let Some(GlyfGlyph::Simple(o)) = &original
                 && o.num_points() == g.point_count()
             {
                 simple.instructions = o.instructions().to_vec();
@@ -470,11 +475,18 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
         });
         maxp.max_points = Some(pts.max(maxp.max_points.unwrap_or(0)));
         maxp.max_contours = Some(cts.max(maxp.max_contours.unwrap_or(0)));
+        let longest = font.glyphs.iter().filter_map(|g| g.instructions.as_ref().map(Vec::len)).max().unwrap_or(0) as u16;
+        maxp.max_size_of_instructions = Some(longest.max(maxp.max_size_of_instructions.unwrap_or(0)));
     }
 
     let mut builder = FontBuilder::new();
     if let Some((vmtx, vhea)) = &vertical {
         builder.add_table(vmtx)?.add_table(vhea)?;
+    }
+    if let Some(p) = &font.programs {
+        [(b"fpgm", p.fpgm.clone()), (b"prep", p.prep.clone()), (b"cvt ", p.cvt_bytes())].into_iter().filter(|(_, b)| !b.is_empty()).for_each(|(tag, bytes)| {
+            builder.add_raw(read_fonts::types::Tag::new(tag), bytes);
+        });
     }
     let bytes = builder
         .add_table(&new_glyf)?

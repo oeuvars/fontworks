@@ -15,6 +15,8 @@ enum Change {
     Kern { left: String, right: String, before: Option<f32>, after: Option<f32> },
     Info { before: Box<Info>, after: Box<Info> },
     Features { before: String, after: String },
+    /// The TrueType `fpgm`, `prep` and `cvt`.
+    Programs { before: Box<Option<crate::hinting::Programs>>, after: Box<Option<crate::hinting::Programs>> },
     /// One glyph's bitmap at one size; `None` means rendered from the outline.
     Bitmap { ppem: u16, glyph: String, before: Option<crate::bitmaps::Bitmap>, after: Option<crate::bitmaps::Bitmap> },
     /// The whole glyph list and kerning, for changes that add, remove or
@@ -228,11 +230,21 @@ impl Document {
         self.push(Change::Features { before, after: text });
     }
 
+    /// Replaces the TrueType programs as one undo step.
+    pub fn set_programs(&mut self, programs: crate::hinting::Programs) {
+        self.end();
+        if self.font.programs.as_ref() == Some(&programs) {
+            return;
+        }
+        let before = Box::new(self.font.programs.replace(programs));
+        self.push(Change::Programs { before, after: Box::new(self.font.programs.clone()) });
+    }
+
     /// True when unsaved history holds changes TrueType saving cannot
     /// write: kerning, font info or features.
     fn ufo_only_unsaved(&self) -> bool {
         let since = self.saved_at.unwrap_or(0).min(self.undo.len());
-        self.saved_at.is_none() || self.undo[since..].iter().any(|c| !matches!(c, Change::Glyph { .. } | Change::Batch { kerning: None, .. }))
+        self.saved_at.is_none() || self.undo[since..].iter().any(|c| !matches!(c, Change::Glyph { .. } | Change::Batch { kerning: None, .. } | Change::Programs { .. }))
             // Glyph-count changes are UFO-only too: TrueType saving keeps glyph ids.
             || self.undo[since..].iter().any(|c| matches!(c, Change::Structure { .. }))
     }
@@ -254,6 +266,10 @@ impl Document {
             }
             Change::Features { before, after } => {
                 self.font.features = if forward { after } else { before }.clone();
+                None
+            }
+            Change::Programs { before, after } => {
+                self.font.programs = (**if forward { after } else { before }).clone();
                 None
             }
             Change::Bitmap { ppem, glyph, before, after } => {
@@ -396,6 +412,18 @@ mod tests {
         // Untouched glyphs come back identical, composites included.
         assert_eq!(reopened.glyph("b").unwrap().contours, doc.font.glyph("b").unwrap().contours);
         assert_eq!(reopened.glyph("aacute").unwrap().components, doc.font.glyph("aacute").unwrap().components);
+
+        // Hand-edited instructions and control values are TrueType edits.
+        let a = doc.font.index_of("a").unwrap();
+        let code = crate::hinting::assemble("PUSH 3\nSRP0").unwrap();
+        doc.edit(a, |g| g.instructions = Some(code.clone()));
+        let mut programs = doc.font.programs.clone().unwrap();
+        programs.cvt[0] += 1;
+        doc.set_programs(programs.clone());
+        doc.save().unwrap();
+        let reopened = crate::open(&ttf).unwrap();
+        assert_eq!(crate::hinting::glyph_program(&reopened, a), code);
+        assert_eq!(reopened.programs, Some(programs));
 
         // TTF to UFO, then the same edit cycle on the UFO.
         let ufo = dir.join("Georgia.ufo");

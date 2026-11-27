@@ -11,21 +11,23 @@ use crate::textedit::TextEdit;
 use crate::theme;
 
 const SAMPLE: [&str; 2] = ["office fifty", "The fluff"];
-const CODE_FONT: &str = "Menlo";
+pub(super) const CODE_FONT: &str = "Menlo";
 
 /// Which code the shared code view edits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Code {
     Features,
     Script,
+    Instructions,
 }
 
 impl Workbench {
     fn code_text(&self, kind: Code, cx: &Context<Self>) -> String {
         match (kind, &self.editing) {
-            (Code::Features, Some(Editing::Features(t))) | (Code::Script, Some(Editing::Script(t))) => t.text.clone(),
+            (Code::Features, Some(Editing::Features(t))) | (Code::Script, Some(Editing::Script(t))) | (Code::Instructions, Some(Editing::Instructions(t))) => t.text.clone(),
             (Code::Features, _) => self.doc.read(cx).font.features.clone(),
             (Code::Script, _) => self.scripts.current().to_string(),
+            (Code::Instructions, _) => self.program_text(cx),
         }
     }
 
@@ -33,13 +35,17 @@ impl Workbench {
     /// error) and click-to-edit, shared by Features and Scripts.
     pub(super) fn code_view(&self, kind: Code, text: String, marks: Vec<(usize, String, bool)>, cx: &Context<Self>) -> impl IntoElement {
         let editing = match (&self.editing, kind) {
-            (Some(Editing::Features(t)), Code::Features) | (Some(Editing::Script(t)), Code::Script) => Some(t.clone()),
+            (Some(Editing::Features(t)), Code::Features) | (Some(Editing::Script(t)), Code::Script) | (Some(Editing::Instructions(t)), Code::Instructions) => Some(t.clone()),
             _ => None,
         };
         let (caret_line, caret_col) = editing.as_ref().map_or((usize::MAX, 0), |t| t.line_col());
         let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
         div()
-            .id(if kind == Code::Features { "fea-code" } else { "script-code" })
+            .id(match kind {
+                Code::Features => "fea-code",
+                Code::Script => "script-code",
+                Code::Instructions => "instruction-code",
+            })
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -80,12 +86,16 @@ impl Workbench {
                         // Caret at the end of the clicked line.
                         let offset = (text.split('\n').take(i).map(|l| l.len() + 1).sum::<usize>() + line_len).min(text.len());
                         match (&mut this.editing, kind) {
-                            (Some(Editing::Features(t)), Code::Features) | (Some(Editing::Script(t)), Code::Script) => t.caret = offset,
+                            (Some(Editing::Features(t)), Code::Features) | (Some(Editing::Script(t)), Code::Script) | (Some(Editing::Instructions(t)), Code::Instructions) => t.caret = offset,
                             _ => {
                                 if this.commit_editing(cx) {
                                     let mut t = TextEdit::new(text, true);
                                     t.caret = offset;
-                                    this.editing = Some(if kind == Code::Features { Editing::Features(t) } else { Editing::Script(t) });
+                                    this.editing = Some(match kind {
+                                        Code::Features => Editing::Features(t),
+                                        Code::Script => Editing::Script(t),
+                                        Code::Instructions => Editing::Instructions(t),
+                                    });
                                 }
                             }
                         }

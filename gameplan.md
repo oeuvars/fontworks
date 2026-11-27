@@ -156,7 +156,7 @@ The list was built from the font view's menus in `fontforgeexe/fontview.c` (File
 - [~] Merge glyphs from another font (scaled to this em, kerning between known glyphs). Not yet: interpolate fonts, compare fonts
 - [x] Legacy imports: BDF (pixels become merged outlines plus a strike that renders back to the same pixels), Glyphs (`.glyphs`/`.glyphspackage` compiled with fontc's reader and opened; Glyphs-only structure such as smart components is lost), Type 1 `.pfb`/`.pfa` (eexec and charstrings run into cubics, flex as curves, `seac` as base and accent components, names mapped to Unicode; hints dropped)
 - [~] Vertical metrics and vertical kerning: per-glyph vertical advance and origin read from `vmtx`/`VORG`, UFO `height`/`public.verticalOrigin` and SFD `VWidth`/`VerticalOrigin`, saved to UFO and rebuilt into `vmtx`/`vhea` on TrueType save; vhea ascender, descender and line gap on Font info; `height N` in the palette; vertical kerning read from SFD `VKerns` and GPOS `vkrn`, kept in the UFO lib and compiled as a generated `vkrn` feature. Not yet: editing vertical kerning pairs and a vertical preview
-- [ ] TrueType hinting: autoinstr through ttfautohint, instruction editing, `cvt`/`fpgm`/`prep`
+- [~] TrueType hinting: an Instructions screen for TrueType fonts shows each glyph program, `fpgm`, `prep` and `cvt` as text (FreeType opcode names, byte-exact round trip on every Georgia program), assembles edits back with line-marked errors, undoes them, and writes them on TrueType save with `maxp` kept current. Not yet: autohinting (ttfautohint is not installed here), instructions in UFO sources
 - [ ] PostScript hints: stems, BlueValues, histograms
 - [ ] MATH, BASE and JSTF tables
 - [ ] CID-keyed fonts and Multiple Master
