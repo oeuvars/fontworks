@@ -564,6 +564,12 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
         maxp.max_contours = Some(cts.max(maxp.max_contours.unwrap_or(0)));
         let longest = font.glyphs.iter().filter_map(|g| g.instructions.as_ref().map(Vec::len)).max().unwrap_or(0) as u16;
         maxp.max_size_of_instructions = Some(longest.max(maxp.max_size_of_instructions.unwrap_or(0)));
+        // Programs replaced wholesale (autohinting) bring their own limits.
+        if let Some(p) = font.programs.as_ref().filter(|p| p.limits[0] != 0) {
+            let [zones, twilight, storage, fdefs, idefs, stack] = p.limits;
+            (maxp.max_zones, maxp.max_twilight_points, maxp.max_storage) = (Some(zones), Some(twilight), Some(storage));
+            (maxp.max_function_defs, maxp.max_instruction_defs, maxp.max_stack_elements) = (Some(fdefs), Some(idefs), Some(stack));
+        }
     }
 
     let mut builder = FontBuilder::new();
@@ -581,10 +587,17 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
         .add_table(&hmtx)?
         .add_table(&hhea)?
         .add_table(&head)?
-        .add_table(&maxp)?
-        .copy_missing_tables(src)
-        .build();
-    Ok(bytes)
+        .add_table(&maxp)?;
+    // The model's programs replace the source's whole: an empty one is
+    // left out, not copied back from the source.
+    let replaced: &[&[u8; 4]] = if font.programs.is_some() { &[b"fpgm", b"prep", b"cvt "] } else { &[] };
+    let missing: Vec<_> = src.table_directory().table_records().iter().map(|r| r.tag()).filter(|t| !bytes.contains(*t) && !replaced.iter().any(|r| read_fonts::types::Tag::new(r) == *t)).collect();
+    missing.into_iter().for_each(|tag| {
+        if let Some(data) = src.data_for_tag(tag) {
+            bytes.add_raw(tag, data);
+        }
+    });
+    Ok(bytes.build())
 }
 
 fn composite(font: &Font, g: &Glyph) -> Result<WGlyph, SaveError> {

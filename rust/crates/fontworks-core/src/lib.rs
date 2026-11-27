@@ -2,6 +2,7 @@
 
 mod binary;
 mod agl;
+pub mod autohint;
 pub mod bitmaps;
 mod document;
 pub mod compare;

@@ -37,6 +37,7 @@ enum Run {
     /// Respaces A–Z (`true`) or a–z against H or n.
     AutoWidth(bool),
     MeasureHints,
+    Autohint,
     ToggleBackground,
     /// Font-wide encoding work; returns how many glyphs changed.
     Encoding(fn(&mut Font) -> usize),
@@ -138,7 +139,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 52] = [
+const COMMANDS: [Command; 53] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
     Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
@@ -175,6 +176,7 @@ const COMMANDS: [Command; 52] = [
     Command { group: "Spacing", name: "Auto kern capitals", keys: "", run: Run::AutoKern(true) },
     Command { group: "Spacing", name: "Auto kern lowercase", keys: "", run: Run::AutoKern(false) },
     Command { group: "Hints", name: "Measure PostScript hints", keys: "", run: Run::MeasureHints },
+    Command { group: "Hints", name: "Autohint TrueType", keys: "", run: Run::Autohint },
     Command { group: "Layers", name: "Edit background layer", keys: "", run: Run::ToggleBackground },
     Command { group: "Layers", name: "Copy foreground to background", keys: "", run: Run::Glyph(|_, g, _| g.background = g.contours.clone()) },
     Command { group: "Layers", name: "Swap foreground and background", keys: "", run: Run::Glyph(|_, g, _| std::mem::swap(&mut g.contours, &mut g.background)) },
@@ -445,6 +447,27 @@ impl Workbench {
                 let list = fontworks_core::pshints::list_text;
                 self.message = Some((format!("{} blue zones, horizontal stems {}, vertical stems {}", ps.blue_values.len() / 2, list(&ps.stem_snap_h), list(&ps.stem_snap_v)), false));
                 self.go(Screen::Info, cx);
+            }
+            Run::Autohint => {
+                let r = self.doc.update(cx, |doc, cx| {
+                    cx.notify();
+                    // Instructions address TrueType points, so cubic outlines cannot take them.
+                    if doc.font.glyphs.iter().flat_map(|g| g.contours.iter().flat_map(|c| &c.points)).any(|p| p.typ == fontworks_core::PointType::Curve) {
+                        return Err("Autohinting needs TrueType (quadratic) outlines".to_string());
+                    }
+                    let (result, _) = doc.edit_many(fontworks_core::autohint::autohint);
+                    result.map(|(programs, count)| {
+                        doc.set_programs(programs);
+                        count
+                    })
+                });
+                self.message = Some(match r {
+                    Ok(n) => (format!("Autohinted {n} glyphs"), false),
+                    Err(e) => (e, true),
+                });
+                if self.message.as_ref().is_some_and(|m| !m.1) {
+                    self.go(Screen::Instructions, cx);
+                }
             }
         }
         cx.notify();
