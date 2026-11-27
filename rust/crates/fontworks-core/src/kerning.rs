@@ -291,15 +291,62 @@ pub mod auto {
     /// gap. Only tightening is kept: round sides measure wide by profile but
     /// are already spaced for that by the designer. Values under 1% of the
     /// em are dropped; the rest round to 5 units.
+    ///
+    /// Glyphs in kerning groups are kerned by class: the group's first
+    /// member among `glyphs` is measured and the pair goes on the group.
     pub fn kern(font: &Font, glyphs: &[usize], reference: (usize, usize)) -> Vec<(String, String, f32)> {
         let Some(target) = gap(font, reference.0, reference.1) else { return Vec::new() };
         let min = font.metrics.units_per_em * 0.01;
+        // One representative per left key and per right key.
+        let keyed = |left: bool| {
+            let mut seen = std::collections::HashSet::new();
+            glyphs
+                .iter()
+                .filter_map(|&i| {
+                    let name = &font.glyphs[i].name;
+                    let group = if left { font.kerning.left_group(name) } else { font.kerning.right_group(name) };
+                    let key = group.map_or_else(|| name.clone(), str::to_string);
+                    seen.insert(key.clone()).then_some((i, key))
+                })
+                .collect::<Vec<_>>()
+        };
+        let (lefts, rights) = (keyed(true), keyed(false));
+        lefts
+            .iter()
+            .flat_map(|l| rights.iter().map(move |r| (l, r)))
+            .filter_map(|((l, lk), (r, rk))| {
+                let v = ((target - gap(font, *l, *r)?) / 5.0).round() * 5.0;
+                (v <= -min).then(|| (lk.clone(), rk.clone(), v))
+            })
+            .collect()
+    }
+
+    /// Mean depth of each side's ink from the glyph's box, per band where
+    /// it has ink, capped like `gap`: `(left, right)`.
+    fn side_depths(font: &Font, index: usize, bottom: f32, top: f32) -> Option<(f32, f32)> {
+        let (x0, _, x1, _) = font.bounds(index)?;
+        let cap = font.metrics.units_per_em * 0.4;
+        let bands: Vec<(f32, f32)> = profile(font, index, bottom, top).into_iter().flatten().collect();
+        let n = bands.len() as f32;
+        (n > 0.0).then(|| (bands.iter().map(|b| (b.0 - x0).min(cap)).sum::<f32>() / n, bands.iter().map(|b| (x1 - b.1).min(cap)).sum::<f32>() / n))
+    }
+
+    /// New sidebearings for `glyphs` so each side's mean optical space
+    /// matches the reference glyph's (FontForge's Auto Width, measured
+    /// between the baseline and `top`): `(index, left, right)`, rounded.
+    pub fn width(font: &Font, glyphs: &[usize], reference: usize, top: f32) -> Vec<(usize, f32, f32)> {
+        let Some((rx0, _, rx1, _)) = font.bounds(reference) else { return Vec::new() };
+        let Some((dl, dr)) = side_depths(font, reference, 0.0, top) else { return Vec::new() };
+        // Half the depth difference: full equalisation of white space
+        // over-corrects (Georgia's v came out at −90 against the designer's
+        // −19); half lands within a few units on diagonals.
+        const K: f32 = 0.5;
+        let (target_l, target_r) = (rx0 + K * dl, font.glyphs[reference].advance - rx1 + K * dr);
         glyphs
             .iter()
-            .flat_map(|&l| glyphs.iter().map(move |&r| (l, r)))
-            .filter_map(|(l, r)| {
-                let v = ((target - gap(font, l, r)?) / 5.0).round() * 5.0;
-                (v <= -min).then(|| (font.glyphs[l].name.clone(), font.glyphs[r].name.clone(), v))
+            .filter_map(|&i| {
+                let (l, r) = side_depths(font, i, 0.0, top)?;
+                Some((i, (target_l - K * l).round(), (target_r - K * r).round()))
             })
             .collect()
     }
@@ -307,6 +354,26 @@ pub mod auto {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use crate::kerning::LEFT_PREFIX as LEFT;
+
+        #[test]
+        fn auto_width_lands_near_the_designers_sidebearings() {
+            let font = crate::open("/System/Library/Fonts/Supplemental/Georgia.ttf").unwrap();
+            let letters: Vec<usize> = ('a'..='z').filter_map(|c| font.index_of_char(c)).collect();
+            let n = font.index_of_char('n').unwrap();
+            let w = width(&font, &letters, n, font.info.x_height);
+            let actual = |i: usize| {
+                let (x0, _, x1, _) = font.bounds(i).unwrap();
+                (x0, font.glyphs[i].advance - x1)
+            };
+            // The reference keeps its own sidebearings.
+            let (_, l, r) = *w.iter().find(|x| x.0 == n).unwrap();
+            assert_eq!((l, r), (actual(n).0.round(), actual(n).1.round()));
+            // Across a–z the result stays near Georgia's hand spacing: a
+            // first pass, not a replacement for the designer.
+            let err: f32 = w.iter().map(|&(i, l, r)| (l - actual(i).0).abs() + (r - actual(i).1).abs()).sum::<f32>() / (2 * w.len()) as f32;
+            assert!(err < 30.0, "mean error {err} units at 2048 per em");
+        }
 
         #[test]
         fn tightens_open_pairs_and_leaves_straight_ones() {
@@ -319,6 +386,15 @@ pub mod auto {
             assert!(v("L", "T") <= -120.0, "LT {}", v("L", "T"));
             assert!(v("T", "O") < 0.0 && v("T", "O") > v("A", "V"), "TO lighter than AV");
             assert_eq!((v("H", "H"), v("H", "O"), v("O", "O")), (0.0, 0.0, 0.0));
+            // With A and Á in one left group, the pair goes on the group.
+            let mut grouped = font.clone();
+            let aacute = grouped.index_of_char('Á').map(|i| grouped.glyphs[i].name.clone()).unwrap();
+            grouped.kerning.set_group(&format!("{LEFT}A"), vec!["A".into(), aacute]);
+            let mut with: Vec<usize> = caps.clone();
+            with.push(grouped.index_of_char('Á').unwrap());
+            let pairs = kern(&grouped, &with, (h, h));
+            assert!(pairs.iter().any(|p| p.0 == format!("{LEFT}A") && p.1 == "V"));
+            assert!(pairs.iter().all(|p| p.0 != "A"), "A is kerned through its group");
         }
     }
 }

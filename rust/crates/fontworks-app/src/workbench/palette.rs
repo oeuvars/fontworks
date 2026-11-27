@@ -32,6 +32,8 @@ enum Run {
     Merge,
     /// Kerns A–Z (`true`) or a–z against HH or nn.
     AutoKern(bool),
+    /// Respaces A–Z (`true`) or a–z against H or n.
+    AutoWidth(bool),
     MeasureHints,
     /// Adds small capitals, superiors or inferiors as new glyphs.
     Scaled(ops::ScaledSet),
@@ -110,7 +112,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 43] = [
+const COMMANDS: [Command; 45] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
     Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
@@ -140,6 +142,8 @@ const COMMANDS: [Command; 43] = [
     }) },
     Command { group: "Build", name: "Unlink references", keys: "", run: Run::Glyph(|f, g, _| ops::decompose(f, g)) },
     Command { group: "Spacing", name: "Center in width", keys: "", run: Run::Glyph(|f, g, _| center(f, g)) },
+    Command { group: "Spacing", name: "Auto width capitals", keys: "", run: Run::AutoWidth(true) },
+    Command { group: "Spacing", name: "Auto width lowercase", keys: "", run: Run::AutoWidth(false) },
     Command { group: "Spacing", name: "Auto kern capitals", keys: "", run: Run::AutoKern(true) },
     Command { group: "Spacing", name: "Auto kern lowercase", keys: "", run: Run::AutoKern(false) },
     Command { group: "Hints", name: "Measure PostScript hints", keys: "", run: Run::MeasureHints },
@@ -332,6 +336,30 @@ impl Workbench {
                 self.message = Some((format!("Auto kern: {n} pairs; pairs already kerned were kept"), false));
             }
             Run::Merge => self.pending_merge = true,
+            Run::AutoWidth(caps) => {
+                let n = self.doc.update(cx, |doc, cx| {
+                    let f = &doc.font;
+                    let letters: Vec<usize> = if caps { ('A'..='Z').filter_map(|c| f.index_of_char(c)).collect() } else { ('a'..='z').filter_map(|c| f.index_of_char(c)).collect() };
+                    let (r, top) = if caps { ('H', f.info.cap_height) } else { ('n', f.info.x_height) };
+                    let Some(reference) = f.index_of_char(r) else { return 0 };
+                    let widths = fontworks_core::kerning::auto::width(f, &letters, reference, top);
+                    let bounds: Vec<Option<(f32, f32, f32, f32)>> = widths.iter().map(|(i, _, _)| f.bounds(*i)).collect();
+                    let n = widths.len();
+                    doc.edit_many(|font| {
+                        widths.iter().zip(&bounds).for_each(|((i, l, r), b)| {
+                            let Some((x0, _, x1, _)) = *b else { return };
+                            let g = &mut font.glyphs[*i];
+                            let dx = l - x0;
+                            ops::transform(g, [1.0, 0.0, 0.0, 1.0, dx, 0.0]);
+                            g.components.iter_mut().for_each(|c| c.transform[4] += dx);
+                            g.advance = (x1 + dx + r).round();
+                        })
+                    });
+                    cx.notify();
+                    n
+                });
+                self.message = Some((format!("Auto width: {n} glyphs respaced against {}", if caps { "H" } else { "n" }), false));
+            }
             Run::Scaled(set) => {
                 let r = self.doc.update(cx, |doc, cx| {
                     cx.notify();
