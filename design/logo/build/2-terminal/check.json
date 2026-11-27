@@ -1,0 +1,56 @@
+{
+ "direction": "Loose terminal",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "2.99 px",
+   "pass_at": ">= 1.5 px",
+   "ok": true
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "0 of 0",
+   "pass_at": "same as at 512 px",
+   "ok": true
+  },
+  {
+   "check": "ink on paper",
+   "value": "15.46:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "4.32:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.025",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.0249,
+   "ref": "refs/world/logo-typefaces/1201250.jpg"
+  },
+  {
+   "score": 0.0244,
+   "ref": "refs/arena/logotype-logomark/12883564.jpg"
+  },
+  {
+   "score": 0.0203,
+   "ref": "refs/arena/logotype-logomark/37810233.png"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.3113,
+  "32": 0.3078,
+  "64": 0.309,
+  "512": 0.3092
+ },
+ "ok": true
+}

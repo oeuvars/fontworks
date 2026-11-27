@@ -1,0 +1,56 @@
+{
+ "direction": "Specimen",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "1.69 px",
+   "pass_at": ">= 1.5 px",
+   "ok": true
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "1 of 1",
+   "pass_at": "same as at 512 px",
+   "ok": true
+  },
+  {
+   "check": "ink on paper",
+   "value": "13.93:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "4.71:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.435",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.4351,
+   "ref": "refs/arena/gd-logos-marks-symbols/19649763.png"
+  },
+  {
+   "score": 0.3291,
+   "ref": "refs/world/logo-typefaces/10587744.jpg"
+  },
+  {
+   "score": 0.2887,
+   "ref": "refs/arena/gd-logos-marks-symbols/21883505.png"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.4686,
+  "32": 0.4738,
+  "64": 0.4786,
+  "512": 0.4787
+ },
+ "ok": true
+}

@@ -1,0 +1,50 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  3.0,
+  4.0,
+  45.0,
+  44.0
+ ],
+ "guides": {
+  "x": [
+   3.0,
+   8.0,
+   12.0,
+   24.0,
+   36.0,
+   40.0,
+   45.0
+  ],
+  "y": [
+   4.0,
+   18.0,
+   30.0,
+   42.0,
+   44.0
+  ]
+ },
+ "wordmark": {
+  "text": "fontworks",
+  "font": "IBM Plex Mono",
+  "weight": 500,
+  "cap": 698,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/ibmplexmono/OFL.txt",
+  "reserved_names": [
+   "Plex"
+  ]
+ },
+ "fonts": {
+  "IBM Plex Mono": "/Users/oeuvars/.cache/make-logo/fonts/ibmplexmono/OFL.txt"
+ },
+ "title": "Sidebearings",
+ "idea": "A heavy o standing between its sidebearings: spacing, the half of type design nobody sees.",
+ "palette": {
+  "ink": "#0e2a47",
+  "paper": "#eef2f6",
+  "accent": "#e89a00",
+  "neutral": "#7d8b99",
+  "tint": "#d9e2ec"
+ }
+}

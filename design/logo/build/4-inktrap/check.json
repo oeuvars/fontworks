@@ -1,0 +1,56 @@
+{
+ "direction": "Ink trap",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "2.40 px",
+   "pass_at": ">= 1.5 px",
+   "ok": true
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "0 of 0",
+   "pass_at": "same as at 512 px",
+   "ok": true
+  },
+  {
+   "check": "ink on paper",
+   "value": "16.44:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "4.40:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.223",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.2234,
+   "ref": "refs/world/logo-typefaces/10284954.jpg"
+  },
+  {
+   "score": 0.1448,
+   "ref": "refs/world/logo-typefaces/11577645.jpg"
+  },
+  {
+   "score": 0.1329,
+   "ref": "refs/world/logo-typefaces/12445747.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.498,
+  "32": 0.4974,
+  "64": 0.4972,
+  "512": 0.497
+ },
+ "ok": true
+}

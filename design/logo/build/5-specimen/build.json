@@ -1,0 +1,39 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  2.779,
+  7.691,
+  56.435,
+  40.08
+ ],
+ "guides": {
+  "x": [
+   0.0
+  ],
+  "y": [
+   31.0,
+   33.0
+  ]
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Bagel Fat One",
+  "weight": 400,
+  "cap": 726,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/bagelfatone/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Bagel Fat One": "/Users/oeuvars/.cache/make-logo/fonts/bagelfatone/OFL.txt"
+ },
+ "title": "Specimen",
+ "idea": "Aa, the first line of every specimen, cut once through both counters.",
+ "palette": {
+  "ink": "#2a1f3d",
+  "paper": "#f5f2fa",
+  "accent": "#7a4fe0",
+  "neutral": "#958ca6",
+  "tint": "#e6dff2"
+ }
+}

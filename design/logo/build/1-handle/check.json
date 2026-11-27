@@ -1,0 +1,56 @@
+{
+ "direction": "Handle",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "1.55 px",
+   "pass_at": ">= 1.5 px",
+   "ok": true
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "1 of 1",
+   "pass_at": "same as at 512 px",
+   "ok": true
+  },
+  {
+   "check": "ink on paper",
+   "value": "17.17:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "4.40:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.014",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.0144,
+   "ref": "refs/arena/gd-logos-marks-symbols/21644491.gif"
+  },
+  {
+   "score": 0.0024,
+   "ref": "refs/arena/marks-monograms-symbols/31111304.png"
+  },
+  {
+   "score": 0.0015,
+   "ref": "refs/arena/logotype-logomark/43496809.png"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.2009,
+  "32": 0.1979,
+  "64": 0.1979,
+  "512": 0.1987
+ },
+ "ok": true
+}

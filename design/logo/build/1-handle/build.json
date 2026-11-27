@@ -1,0 +1,57 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  1.5,
+  13.5,
+  47.0,
+  46.5
+ ],
+ "guides": {
+  "x": [
+   1.5,
+   6.0,
+   10.5,
+   25.5,
+   30.0,
+   34.0,
+   34.5,
+   39.0,
+   40.0,
+   43.0,
+   47.0
+  ],
+  "y": [
+   13.5,
+   14.0,
+   17.0,
+   18.0,
+   19.0,
+   22.0,
+   22.5,
+   37.5,
+   42.0,
+   46.5
+  ]
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Space Grotesk",
+  "weight": 500,
+  "cap": 700,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/spacegrotesk/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Space Grotesk": "/Users/oeuvars/.cache/make-logo/fonts/spacegrotesk/OFL.txt"
+ },
+ "title": "Handle",
+ "idea": "One curve segment leaving its node and pulled by its off-curve handle, the move every glyph is drawn with.",
+ "palette": {
+  "ink": "#141414",
+  "paper": "#f7f7f5",
+  "accent": "#2f6fde",
+  "neutral": "#8a8a85",
+  "tint": "#e3e8f0"
+ }
+}

@@ -1,0 +1,63 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  2.0,
+  8.0,
+  46.0,
+  42.0
+ ],
+ "guides": {
+  "x": [
+   2.0,
+   9.0,
+   11.0,
+   13.5,
+   15.0,
+   16.5,
+   18.0,
+   20.0,
+   22.5,
+   24.0,
+   25.5,
+   28.0,
+   30.0,
+   31.5,
+   33.0,
+   34.5,
+   37.0,
+   39.0,
+   46.0
+  ],
+  "y": [
+   8.0,
+   15.0,
+   20.0,
+   21.0,
+   29.0,
+   30.0,
+   35.0,
+   42.0
+  ]
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Syne",
+  "weight": 700,
+  "cap": 650,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/syne/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Syne": "/Users/oeuvars/.cache/make-logo/fonts/syne/OFL.txt"
+ },
+ "title": "Ink trap",
+ "idea": "A W for works, with the ink traps a type designer cuts into tight joins so they survive small sizes.",
+ "palette": {
+  "ink": "#111111",
+  "paper": "#f2efe8",
+  "accent": "#2f7d4a",
+  "neutral": "#8e8a80",
+  "tint": "#e2ddd0"
+ }
+}

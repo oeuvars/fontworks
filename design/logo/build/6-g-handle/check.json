@@ -1,0 +1,56 @@
+{
+ "direction": "Ear as handle",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "0.64 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "0 of 3",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "17.46:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "4.25:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.362",
+   "pass_at": "traced from arena 28027796",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.3616,
+   "ref": "refs/arena/gd-logos-marks-symbols/28027796.jpg"
+  },
+  {
+   "score": 0.0294,
+   "ref": "refs/arena/gd-logos-marks-symbols/19939209.png"
+  },
+  {
+   "score": 0.0225,
+   "ref": "refs/arena/design-logomark-wordmark-symbol/29159057.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.2064,
+  "32": 0.2071,
+  "64": 0.208,
+  "512": 0.2074
+ },
+ "ok": true
+}
