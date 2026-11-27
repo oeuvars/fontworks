@@ -273,7 +273,7 @@ pub fn preview_font(font: &Font) -> Result<Vec<u8>, String> {
                     }
                 });
         }
-        Source::Ufo(_) => compile(font).tables.into_iter().for_each(|(t, d)| {
+        Source::Ufo(_) | Source::Imported => compile(font).tables.into_iter().for_each(|(t, d)| {
             fb.add_raw(read_fonts::types::Tag::new(&t), d);
         }),
     }

@@ -1,0 +1,299 @@
+//! FontForge `.sfd` import, ported from the parts of `fontforge/sfd.cpp`
+//! that carry the design: names and metrics, glyphs with their foreground
+//! splines, references, unicode values, and glyph kerning pairs.
+//!
+//! Hinting, TrueType instructions, OpenType lookups, kerning classes,
+//! anchors, bitmaps (`BDFChar`) and background layers are skipped; they are
+//! listed in gameplan.md under M7. An imported font saves as a UFO beside
+//! the `.sfd`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use crate::font::{Component, Font, Format, Glyph, Source};
+use crate::info::Info;
+use crate::kerning::Kerning;
+use crate::outline::{Contour, Point, PointType};
+use crate::LoadError;
+
+/// A glyph as read, before references and kerning are resolved to names.
+#[derive(Default)]
+struct Raw {
+    glyph: Glyph,
+    enc: i64,
+    orig: Option<usize>,
+    /// (target index, is-orig-pos, transform)
+    refs: Vec<(usize, bool, [f32; 6])>,
+    /// (target index, is-orig-pos, value)
+    kerns: Vec<(usize, bool, f32)>,
+}
+
+fn nums(s: &str) -> Vec<f32> {
+    s.split_whitespace().filter_map(|t| t.parse::<f32>().ok()).collect()
+}
+
+/// Parses the spline lines of one layer into contours. A contour closes
+/// when its last point lands on its first; FontForge writes the start
+/// point again instead of a close command.
+fn splines(lines: &[&str], quadratic: bool) -> Vec<Contour> {
+    let mut contours: Vec<Contour> = Vec::new();
+    let mut current: Vec<Point> = Vec::new();
+    let finish = |pts: &mut Vec<Point>, out: &mut Vec<Contour>| {
+        if pts.is_empty() {
+            return;
+        }
+        let first = pts[0];
+        let last = pts[pts.len() - 1];
+        if pts.len() > 1 && (first.x - last.x).abs() < 0.01 && (first.y - last.y).abs() < 0.01 {
+            let closing = pts.pop().unwrap();
+            pts[0].typ = closing.typ;
+            pts[0].smooth = closing.smooth;
+        }
+        out.push(Contour { points: std::mem::take(pts) });
+    };
+    lines.iter().for_each(|line| {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let Some(op_at) = parts.iter().position(|t| *t == "m" || *t == "l" || *t == "c") else { return };
+        let v: Vec<f32> = parts[..op_at].iter().filter_map(|t| t.parse().ok()).collect();
+        // Point type in the low bits of the flags: 0 curve, 1 corner, 2 tangent.
+        let flags: u32 = parts.get(op_at + 1).and_then(|f| f.split(',').next()?.parse().ok()).unwrap_or(1);
+        let smooth = flags & 3 != 1;
+        match (parts[op_at], v.len()) {
+            ("m", 2..) => {
+                finish(&mut current, &mut contours);
+                current.push(Point { x: v[0], y: v[1], typ: PointType::Move, smooth });
+            }
+            ("l", 2..) => current.push(Point { x: v[0], y: v[1], typ: PointType::Line, smooth }),
+            ("c", 6..) => {
+                let prev = current.last().copied();
+                let controls_flat = prev.is_some_and(|p| (p.x - v[0]).abs() < 0.01 && (p.y - v[1]).abs() < 0.01 && (v[2] - v[4]).abs() < 0.01 && (v[3] - v[5]).abs() < 0.01);
+                if controls_flat {
+                    current.push(Point { x: v[4], y: v[5], typ: PointType::Line, smooth });
+                } else if quadratic {
+                    // Order2 fonts write the single control twice.
+                    current.push(Point::new(v[0], v[1], PointType::OffCurve));
+                    current.push(Point { x: v[4], y: v[5], typ: PointType::QCurve, smooth });
+                } else {
+                    current.push(Point::new(v[0], v[1], PointType::OffCurve));
+                    current.push(Point::new(v[2], v[3], PointType::OffCurve));
+                    current.push(Point { x: v[4], y: v[5], typ: PointType::Curve, smooth });
+                }
+            }
+            _ => {}
+        }
+    });
+    finish(&mut current, &mut contours);
+    contours
+}
+
+/// Reads an `.sfd` file.
+pub fn load(path: &Path) -> Result<Font, LoadError> {
+    let text = std::fs::read_to_string(path)?;
+    let lines: Vec<&str> = text.lines().collect();
+    let header: HashMap<&str, &str> = lines
+        .iter()
+        .take_while(|l| !l.starts_with("BeginChars:"))
+        .filter_map(|l| l.split_once(": "))
+        .collect();
+    if !text.starts_with("SplineFontDB:") {
+        return Err(LoadError::Io(std::io::Error::other("not a FontForge SFD file")));
+    }
+    let num = |k: &str| header.get(k).and_then(|v| v.trim().parse::<f32>().ok());
+    let quadratic = num("Order2") == Some(1.0);
+    let ascent = num("Ascent").unwrap_or(800.0);
+    let descent = num("Descent").unwrap_or(200.0);
+    let upm = ascent + descent;
+    let style = header.get("Weight").map_or("Regular", |s| s.trim());
+    let info = Info {
+        family: header.get("FamilyName").map_or("", |s| s.trim()).to_string(),
+        style: if style == "Medium" || style == "Book" || style == "Normal" { "Regular" } else { style }.to_string(),
+        version: header.get("Version").map_or("1.000".to_string(), |v| {
+            let (a, b) = v.trim().split_once('.').unwrap_or((v.trim(), "0"));
+            format!("{}.{:0>3}", a.trim_start_matches('0').parse::<u32>().unwrap_or(1), b.chars().filter(char::is_ascii_digit).take(3).collect::<String>())
+        }),
+        postscript_name: header.get("FontName").map_or("", |s| s.trim()).to_string(),
+        designer: String::new(),
+        copyright: header.get("Copyright").map_or("", |s| s.trim()).to_string(),
+        license: String::new(),
+        weight_class: 400.0,
+        units_per_em: upm,
+        typo_ascender: num("OS2TypoAscent").filter(|v| *v != 0.0).unwrap_or(ascent),
+        typo_descender: num("OS2TypoDescent").filter(|v| *v != 0.0).unwrap_or(-descent),
+        typo_line_gap: num("OS2TypoLinegap").unwrap_or(0.0),
+        hhea_ascender: num("HheadAscent").filter(|v| *v != 0.0).unwrap_or(ascent),
+        hhea_descender: num("HheadDescent").filter(|v| *v != 0.0).unwrap_or(-descent),
+        hhea_line_gap: num("LineGap").unwrap_or(0.0),
+        win_ascent: num("OS2WinAscent").filter(|v| *v != 0.0).unwrap_or(ascent),
+        win_descent: num("OS2WinDescent").filter(|v| *v != 0.0).unwrap_or(descent),
+        cap_height: upm * 0.7,
+        x_height: upm * 0.5,
+        italic_angle: num("ItalicAngle").unwrap_or(0.0),
+        use_typo_metrics: false,
+    };
+
+    // Glyph blocks: StartChar … EndChar.
+    let mut raws: Vec<Raw> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let Some(name) = lines[i].strip_prefix("StartChar: ") else {
+            i += 1;
+            continue;
+        };
+        let end = (i..lines.len()).find(|&j| lines[j] == "EndChar").unwrap_or(lines.len());
+        let block = &lines[i + 1..end];
+        let mut raw = Raw { glyph: Glyph { name: name.trim().to_string(), ..Default::default() }, enc: -1, ..Default::default() };
+        // The foreground: old files put splines right after `Fore`; newer
+        // ones wrap them in SplineSet … EndSplineSet, possibly under `Layer: 1`.
+        let mut fore: Vec<&str> = Vec::new();
+        let mut in_fore = false;
+        let mut layer = 1;
+        block.iter().for_each(|l| {
+            let key = l.split(':').next().unwrap_or("");
+            match key {
+                "Encoding" => {
+                    let v = nums(&l[9..]);
+                    raw.enc = v.first().map_or(-1, |e| *e as i64);
+                    if let Some(u) = v.get(1).filter(|u| **u >= 0.0).and_then(|u| char::from_u32(*u as u32)) {
+                        raw.glyph.unicodes.push(u);
+                    }
+                    raw.orig = v.get(2).map(|o| *o as usize);
+                }
+                "AltUni2" => {
+                    // Triples: unicode, variation selector, flags.
+                    nums(&l[8..]).chunks(3).filter(|c| c.get(1).is_some_and(|vs| *vs < 0.0)).filter_map(|c| char::from_u32(c[0] as u32)).for_each(|u| raw.glyph.unicodes.push(u));
+                }
+                "Width" => raw.glyph.advance = nums(&l[6..]).first().copied().unwrap_or(0.0),
+                "Refer" | "Ref" => {
+                    let rest = l.split_once(':').map_or("", |(_, r)| r);
+                    let toks: Vec<&str> = rest.split_whitespace().collect();
+                    let target = toks.first().and_then(|t| t.parse::<usize>().ok());
+                    // Refer: index unicode N|S a b c d e f [flags]; Ref: index unicode a b c d e f
+                    let matrix_at = if key == "Refer" { 3 } else { 2 };
+                    let m: Vec<f32> = toks.iter().skip(matrix_at).take(6).filter_map(|t| t.parse().ok()).collect();
+                    if let (Some(t), 6) = (target, m.len()) {
+                        raw.refs.push((t, key == "Refer", [m[0], m[1], m[2], m[3], m[4], m[5]]));
+                    }
+                }
+                "Kerns2" | "Kerns" | "KernsSLI" | "KernsSLIF" | "KernsSLIFO" => {
+                    let rest = l.split_once(':').map_or("", |(_, r)| r);
+                    // Drop device tables and subtable names, keep the numbers.
+                    let mut cleaned = String::new();
+                    let mut depth = 0;
+                    let mut quoted = false;
+                    rest.chars().for_each(|c| match c {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        '"' => {
+                            quoted = !quoted;
+                            cleaned.push(' ');
+                        }
+                        _ if depth == 0 && !quoted => cleaned.push(c),
+                        _ => {}
+                    });
+                    let v: Vec<f32> = nums(&cleaned);
+                    let step = match key {
+                        "Kerns2" | "Kerns" => 2,
+                        "KernsSLI" => 3,
+                        _ => 4,
+                    };
+                    let by_orig = key == "Kerns2" || key == "KernsSLIFO";
+                    v.chunks(step).filter(|c| c.len() == step).for_each(|c| raw.kerns.push((c[0] as usize, by_orig, c[1])));
+                }
+                _ => {}
+            }
+            if l.starts_with("Layer: ") {
+                layer = l[7..].trim().parse().unwrap_or(1);
+                in_fore = layer == 1;
+            } else if *l == "Fore" {
+                in_fore = true;
+                layer = 1;
+            } else if *l == "Back" {
+                in_fore = false;
+            } else if in_fore
+                && layer == 1
+                // Spline lines start with a coordinate; keyword lines such as
+                // `Ligature2: … f l` can also contain a lone m, l or c.
+                && l.split_whitespace().next().is_some_and(|t| t.parse::<f32>().is_ok())
+                && l.split_whitespace().any(|t| t == "m" || t == "l" || t == "c")
+            {
+                fore.push(l);
+            }
+        });
+        raw.glyph.contours = splines(&fore, quadratic);
+        raws.push(raw);
+        i = end + 1;
+    }
+
+    // Index maps for resolving references and kerning.
+    let by_orig: HashMap<usize, String> = raws.iter().enumerate().map(|(i, r)| (r.orig.unwrap_or(i), r.glyph.name.clone())).collect();
+    let by_enc: HashMap<i64, String> = raws.iter().map(|r| (r.enc, r.glyph.name.clone())).collect();
+    let resolve = |t: usize, orig: bool, has_orig: bool| -> Option<String> {
+        if orig || has_orig { by_orig.get(&t).cloned() } else { by_enc.get(&(t as i64)).cloned() }
+    };
+    let has_orig = raws.iter().any(|r| r.orig.is_some());
+    let mut pairs: BTreeMap<(String, String), f32> = BTreeMap::new();
+    raws.iter_mut().for_each(|r| {
+        r.glyph.components = r
+            .refs
+            .iter()
+            .filter_map(|(t, orig, m)| Some(Component { base: resolve(*t, *orig, has_orig)?, transform: *m }))
+            .collect();
+        r.kerns.iter().filter(|k| k.2 != 0.0).for_each(|(t, orig, v)| {
+            if let Some(right) = resolve(*t, *orig, has_orig) {
+                pairs.insert((r.glyph.name.clone(), right), *v);
+            }
+        });
+    });
+    raws.sort_by_key(|r| r.orig.unwrap_or(usize::MAX));
+    let glyphs: Vec<Glyph> = raws.into_iter().map(|r| r.glyph).collect();
+    let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::new(pairs, BTreeMap::new()));
+    // Fill x-height and cap height from the outlines, as FontForge does.
+    let top = |c: char| font.index_of_char(c).and_then(|i| font.bounds(i)).map(|b| b.3);
+    let (x, h) = (top('x'), top('H'));
+    let mut info = font.info.clone();
+    info.x_height = x.unwrap_or(info.x_height);
+    info.cap_height = h.unwrap_or(info.cap_height);
+    font.set_info(info);
+    Ok(font)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fonts/");
+
+    #[test]
+    fn imports_old_and_new_sfd_with_references_and_kerning() {
+        // Version 1, cubic, old `Fore` splines, `Kerns:` by encoding slot.
+        let amb = load(&Path::new(DIR).join("Ambrosia.sfd")).unwrap();
+        assert_eq!(amb.info.family, "Ambrosia");
+        assert_eq!(amb.glyphs.len(), 246);
+        let a = amb.glyph("A").unwrap();
+        assert_eq!((a.advance, a.unicode()), (465.0, Some('A')));
+        assert!(a.contours.iter().all(|c| c.is_closed()) && !a.contours.is_empty());
+        assert!(a.contours.iter().flat_map(|c| &c.points).any(|p| p.typ == PointType::Curve));
+
+        // `Kerns:` lines point at encoding slots: A kerns T (slot 84) by −80.
+        let cal = load(&Path::new(DIR).join("Caliban.sfd")).unwrap();
+        assert_eq!(cal.kerning.value("A", "T"), -80.0);
+        assert_eq!(cal.kerning.value("A", "P"), -20.0);
+
+        // Quadratic (Order2) with references.
+        let dv = load(&Path::new(DIR).join("DejaVuSerif.sfd")).unwrap();
+        assert!(dv.glyphs.len() > 100);
+        assert!(dv.glyphs.iter().flat_map(|g| g.contours.iter().flat_map(|c| &c.points)).any(|p| p.typ == PointType::QCurve));
+        let composite = dv.glyphs.iter().find(|g| !g.components.is_empty()).expect("DejaVu has composites");
+        assert!(composite.components.iter().all(|c| dv.index_of(&c.base).is_some()));
+        // `fl` carries a `Ligature2: … f l` line that must not read as a point.
+        assert!(dv.glyph("fl").unwrap().contours.iter().all(|c| c.is_closed()));
+        // Every outline survives the trip to a UFO and back.
+        let dir = std::env::temp_dir().join(format!("fontworks-test-{}-sfd", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::save_ufo(&cal, dir.join("Caliban.ufo")).unwrap();
+        let back = crate::open(dir.join("Caliban.ufo")).unwrap();
+        assert_eq!(back.glyph("A").unwrap().contours, cal.glyph("A").unwrap().contours);
+        assert_eq!(back.kerning.pairs().len(), cal.kerning.pairs().len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

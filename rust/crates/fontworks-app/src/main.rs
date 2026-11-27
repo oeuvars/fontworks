@@ -1,6 +1,7 @@
 //! Fontworks desktop app.
 //!
-//! Usage: `fontworks-app [FONT] [GLYPH]`. FONT is a `.ttf`, `.otf` or `.ufo`;
+//! Usage: `fontworks-app [FONT] [GLYPH]`. FONT is a `.ttf`, `.otf`, `.ufo`,
+//! `.sfd` or `.designspace`;
 //! GLYPH is a character or glyph name to open in Drawing. Without GLYPH the
 //! app opens on the Glyphs screen. Defaults to Georgia on macOS.
 

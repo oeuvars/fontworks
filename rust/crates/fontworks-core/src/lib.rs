@@ -13,6 +13,7 @@ pub mod problems;
 pub mod script;
 mod font;
 mod outline;
+pub mod sfd;
 mod ufo;
 
 use std::fmt;
@@ -121,6 +122,8 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
     let path = path.as_ref();
     if path.is_dir() {
         ufo::load(path)
+    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfd")) {
+        sfd::load(path)
     } else {
         binary::load(path, std::fs::read(path)?)
     }

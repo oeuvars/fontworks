@@ -113,7 +113,7 @@ fn to_norad(t: PointType) -> norad::PointType {
 pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
     let (mut ufo, all) = match &font.source {
         Source::Ufo(ufo) => ((**ufo).clone(), false),
-        Source::Binary { .. } => (new_ufo(font), true),
+        Source::Binary { .. } | Source::Imported => (new_ufo(font), true),
     };
     font.info.write_ufo(&mut ufo.font_info);
     if font.strikes.values().all(|s| s.is_empty()) {
@@ -169,6 +169,9 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         ufo.lib.insert("public.glyphOrder".into(), plist::Value::Array(order));
     }
     // Write beside the target and swap in, so a failed write leaves the old UFO intact.
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
     let tmp = path.with_extension("ufo.fontworks-tmp");
     if tmp.exists() {
         std::fs::remove_dir_all(&tmp)?;

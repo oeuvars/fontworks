@@ -295,7 +295,7 @@ impl Document {
                 std::fs::rename(&tmp, &self.font.path)?;
                 self.font.path.clone()
             }
-            Format::Cff => {
+            Format::Cff | Format::Sfd => {
                 let path = self.font.path.with_extension("ufo");
                 save_ufo(&self.font, &path)?;
                 path

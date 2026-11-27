@@ -986,6 +986,7 @@ impl Render for Workbench {
             Format::Ufo => "UFO 3",
             Format::TrueType => "TrueType",
             Format::Cff => "OpenType CFF",
+            Format::Sfd => "FontForge SFD, saves as UFO",
         };
         let state = if self.masters.iter().any(|m| m.read(cx).is_dirty()) { "unsaved changes" } else { "saved" };
         let edited = font.edited_count();

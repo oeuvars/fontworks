@@ -99,7 +99,7 @@ impl Workbench {
     fn feature_list(&mut self, cx: &Context<Self>) -> Vec<FeatureSummary> {
         match &self.doc.read(cx).font.source {
             Source::Binary { data } => read_fonts::FontRef::new(data).map(|f| summarize(&f)).unwrap_or_default(),
-            Source::Ufo(_) => self.compiled(cx).features.clone(),
+            Source::Ufo(_) | Source::Imported => self.compiled(cx).features.clone(),
         }
     }
 

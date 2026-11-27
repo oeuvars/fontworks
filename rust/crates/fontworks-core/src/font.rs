@@ -104,12 +104,16 @@ pub enum Format {
     /// CFF outlines, read as cubic curves. Saved as UFO only.
     Cff,
     Ufo,
+    /// FontForge source, imported. Saved as UFO.
+    Sfd,
 }
 
 #[derive(Clone, Debug)]
 pub enum Source {
     Binary { data: Vec<u8> },
     Ufo(Box<norad::Font>),
+    /// Read from a format Fontworks does not write back (SFD).
+    Imported,
 }
 
 #[derive(Clone, Debug)]
