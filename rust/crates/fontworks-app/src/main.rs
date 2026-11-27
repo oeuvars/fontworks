@@ -29,13 +29,19 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let path = args.next().unwrap_or_else(|| DEFAULT_FONT.to_string());
     let glyph_arg = args.next();
-    let font = fontworks_core::open(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let (family, fonts) = if path.ends_with(".designspace") {
+        let (f, fonts) = fontworks_core::family::open_family(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        (Some(f), fonts)
+    } else {
+        (None, vec![fontworks_core::open(&path).unwrap_or_else(|e| panic!("{path}: {e}"))])
+    };
+    let font = &fonts[family.as_ref().and_then(|f| f.default_master()).unwrap_or(0)];
     let glyph = glyph_arg.map(|a| {
         font.index_of(&a)
             .or_else(|| a.chars().next().filter(|_| a.chars().count() == 1).and_then(|c| font.index_of_char(c)))
             .unwrap_or_else(|| panic!("{path} has no glyph {a:?}"))
     });
-    let doc = Document::new(font);
+    let docs: Vec<Document> = fonts.into_iter().map(Document::new).collect();
 
     Application::new().run(move |cx: &mut App| {
         cx.text_system()
@@ -75,7 +81,7 @@ fn main() {
             }),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| cx.new(|cx| Workbench::new(doc, glyph, window, cx))).expect("window opens");
+        cx.open_window(options, |window, cx| cx.new(|cx| Workbench::new_family(family, docs, glyph, window, cx))).expect("window opens");
         cx.on_window_closed(|cx| cx.quit()).detach();
         cx.activate(true);
     });

@@ -3,6 +3,7 @@
 mod binary;
 mod document;
 pub mod edit;
+pub mod family;
 pub mod info;
 pub mod kerning;
 pub mod layout;

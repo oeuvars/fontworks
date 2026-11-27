@@ -13,3 +13,6 @@ plist = "1"
 read-fonts = "0.47"
 skrifa = "0.50"
 write-fonts = "0.56"
+
+[dev-dependencies]
+norad = "0.19"

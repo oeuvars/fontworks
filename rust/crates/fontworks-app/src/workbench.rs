@@ -19,6 +19,7 @@ use crate::theme;
 
 mod features;
 mod info;
+mod masters;
 mod preview;
 
 /// A form field or the feature code being typed into.
@@ -37,6 +38,7 @@ enum Screen {
     Features,
     Info,
     Preview,
+    Masters,
 }
 
 pub struct Workbench {
@@ -60,19 +62,40 @@ pub struct Workbench {
     proof: usize,
     /// OpenType features switched on or off for proofs.
     ot: Vec<(String, bool)>,
+    /// The designspace when one is open; each master is its own document,
+    /// and `doc` is the active one.
+    family: Option<Rc<fontworks_core::family::Family>>,
+    masters: Vec<Entity<Document>>,
+    active: usize,
+    /// Masters screen: selected instance and incompatible glyph.
+    instance: usize,
+    incompatible: Option<String>,
     focus: FocusHandle,
 }
 
 impl Workbench {
-    pub fn new(doc: Document, glyph: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new_family(
+        family: Option<fontworks_core::family::Family>,
+        docs: Vec<Document>,
+        glyph: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus);
-        let start = glyph.or_else(|| doc.font.index_of_char('a')).unwrap_or(0);
-        let doc = cx.new(|_| doc);
+        let active = family.as_ref().and_then(|f| f.default_master()).unwrap_or(0);
+        let start = glyph.or_else(|| docs[active].font.index_of_char('a')).unwrap_or(0);
+        let masters: Vec<Entity<Document>> = docs.into_iter().map(|d| cx.new(|_| d)).collect();
+        masters.iter().for_each(|m| cx.observe(m, |_, _, cx| cx.notify()).detach());
+        let doc = masters[active].clone();
         let editor = cx.new(|cx| GlyphEditor::new(doc.clone(), start, cx));
-        cx.observe(&doc, |_, _, cx| cx.notify()).detach();
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         Workbench {
+            family: family.map(Rc::new),
+            masters,
+            active,
+            instance: 0,
+            incompatible: None,
             doc,
             editor,
             screen: if glyph.is_some() { Screen::Drawing } else { Screen::Glyphs },
@@ -92,10 +115,14 @@ impl Workbench {
         }
     }
 
-    fn replace_document(&mut self, doc: Document, cx: &mut Context<Self>) {
-        self.doc = cx.new(|_| doc);
+    fn replace_document(&mut self, family: Option<fontworks_core::family::Family>, docs: Vec<Document>, cx: &mut Context<Self>) {
+        self.active = family.as_ref().and_then(|f| f.default_master()).unwrap_or(0);
+        self.family = family.map(Rc::new);
+        self.masters = docs.into_iter().map(|d| cx.new(|_| d)).collect();
+        self.masters.iter().for_each(|m| cx.observe(m, |_, _, cx| cx.notify()).detach());
+        self.doc = self.masters[self.active].clone();
+        (self.instance, self.incompatible) = (0, None);
         self.editor = cx.new(|cx| GlyphEditor::new(self.doc.clone(), 0, cx));
-        cx.observe(&self.doc, |_, _, cx| cx.notify()).detach();
         cx.observe(&self.editor, |_, _, cx| cx.notify()).detach();
         (self.screen, self.tabs, self.selected, self.filter, self.message, self.pair) = (Screen::Glyphs, Vec::new(), 0, Filter::All, None, None);
         (self.editing, self.compiled, self.shaper) = (None, None, None);
@@ -130,7 +157,7 @@ impl Workbench {
 
     fn open(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: false, prompt: Some("Open".into()) });
-        let dirty = self.doc.read(cx).is_dirty();
+        let dirty = self.masters.iter().any(|m| m.read(cx).is_dirty());
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -149,8 +176,13 @@ impl Workbench {
     }
 
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        match fontworks_core::open(&path) {
-            Ok(font) => self.replace_document(Document::new(font), cx),
+        let opened = if path.extension().is_some_and(|e| e == "designspace") {
+            fontworks_core::family::open_family(&path).map(|(f, fonts)| (Some(f), fonts.into_iter().map(Document::new).collect()))
+        } else {
+            fontworks_core::open(&path).map(|f| (None, vec![Document::new(f)]))
+        };
+        match opened {
+            Ok((family, docs)) => self.replace_document(family, docs, cx),
             Err(e) => self.message = Some((format!("{}: {e}", path.display()), true)),
         }
         cx.notify();
@@ -158,6 +190,13 @@ impl Workbench {
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
         if !self.commit_editing(cx) {
+            return;
+        }
+        // In a family, every master with changes is saved.
+        let others: Vec<Entity<Document>> = self.masters.iter().filter(|m| **m != self.doc && m.read(cx).is_dirty()).cloned().collect();
+        if let Some(err) = others.iter().find_map(|m| m.update(cx, |doc, _| doc.save().err())) {
+            self.message = Some((format!("Not saved: {err}"), true));
+            cx.notify();
             return;
         }
         self.write(Document::save, cx);
@@ -341,11 +380,14 @@ impl Workbench {
             )
             .child(nav("Spacing", Some(font.kerning.pairs().len()), self.screen == Screen::Spacing).id("nav-spacing").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Spacing, cx))))
             .child(nav("Features", None, self.screen == Screen::Features).id("nav-features").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Features, cx))))
+            .when(self.family.is_some(), |d| {
+                d.child(nav("Masters", Some(self.masters.len()), self.screen == Screen::Masters).id("nav-masters").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Masters, cx))))
+            })
             .child(nav("Font info", None, self.screen == Screen::Info).id("nav-info").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Info, cx))))
             .child(nav("Preview", None, self.screen == Screen::Preview).id("nav-preview").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Preview, cx))))
             .child(hr())
             .children(self.context_sidebar(cx))
-            .when(!matches!(self.screen, Screen::Features | Screen::Preview), |d| {
+            .when(!matches!(self.screen, Screen::Features | Screen::Preview | Screen::Masters), |d| {
                 d.child(group("Show"))
                     .child(filter_nav(self, "Edited", Filter::Edited, cx))
                     .child(filter_nav(self, "Empty", Filter::Empty, cx))
@@ -369,6 +411,7 @@ impl Workbench {
         match self.screen {
             Screen::Features => Some(self.features_sidebar(cx)),
             Screen::Preview => Some(self.preview_sidebar(cx)),
+            Screen::Masters => Some(self.masters_sidebar(cx)),
             _ => None,
         }
     }
@@ -415,20 +458,24 @@ impl Workbench {
                 Screen::Features => Some("Features"),
                 Screen::Info => Some("Font info"),
                 Screen::Preview => Some("Preview"),
+                Screen::Masters => Some("Masters"),
                 _ => None,
             }.map(|t| tab(t.into_any_element(), true)))
             .child(div().flex_1())
             .child(
-                div().flex().items_center().px(px(10.0)).border_l_1().border_color(theme::rule()).child(
+                div().flex().items_center().gap(px(2.0)).px(px(10.0)).border_l_1().border_color(theme::rule()).children(self.masters.iter().enumerate().map(|(i, m)| {
+                    let style = m.read(cx).font.info.style.clone();
+                    let name = self.family.as_ref().map_or(style.clone(), |f| f.masters[i].name.clone());
+                    let on = i == self.active && self.screen != Screen::Masters;
                     div()
+                        .id(("master", i))
                         .px(px(9.0))
                         .py(px(3.0))
-                        .text_color(theme::ink())
-                        .bg(theme::sheet())
-                        .border_1()
-                        .border_color(theme::rule())
-                        .child(if font.info.style.is_empty() { "Regular".to_string() } else { font.info.style.clone() }),
-                ),
+                        .text_color(if on { theme::ink() } else { theme::lead() })
+                        .when(on, |d| d.bg(theme::sheet()).border_1().border_color(theme::rule()))
+                        .child(if name.is_empty() { "Regular".to_string() } else { name })
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_active(i, cx)))
+                })),
             )
             .into_any_element()
     }
@@ -606,6 +653,28 @@ impl Workbench {
 }
 
 impl Workbench {
+    /// Makes master `i` the one being edited, keeping the open glyph.
+    fn set_active(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.masters.len() || !self.commit_editing(cx) {
+            return;
+        }
+        let name = self.doc.read(cx).font.glyphs.get(self.editor.read(cx).index).map(|g| g.name.clone());
+        let tab_names: Vec<String> = self.tabs.iter().filter_map(|&t| self.doc.read(cx).font.glyphs.get(t).map(|g| g.name.clone())).collect();
+        self.active = i;
+        self.doc = self.masters[i].clone();
+        let font = &self.doc.read(cx).font;
+        let index = name.and_then(|n| font.index_of(&n)).unwrap_or(0);
+        self.tabs = tab_names.iter().filter_map(|n| font.index_of(n)).collect();
+        self.selected = self.selected.min(font.glyphs.len().saturating_sub(1));
+        (self.compiled, self.shaper) = (None, None);
+        self.editor = cx.new(|cx| GlyphEditor::new(self.doc.clone(), index, cx));
+        cx.observe(&self.editor, |_, _, cx| cx.notify()).detach();
+        if self.screen == Screen::Masters {
+            self.screen = Screen::Glyphs;
+        }
+        cx.notify();
+    }
+
     fn go(&mut self, screen: Screen, cx: &mut Context<Self>) {
         if self.commit_editing(cx) {
             self.screen = screen;
@@ -867,6 +936,7 @@ impl Render for Workbench {
             Screen::Features => self.features_screen(cx),
             Screen::Info => self.info_screen(cx),
             Screen::Preview => self.preview_screen(window, cx),
+            Screen::Masters => self.masters_screen(cx),
         };
         let doc = self.doc.read(cx);
         let font = &doc.font;
@@ -875,7 +945,7 @@ impl Render for Workbench {
             Format::TrueType => "TrueType",
             Format::Cff => "OpenType CFF",
         };
-        let state = if doc.is_dirty() { "unsaved changes" } else { "saved" };
+        let state = if self.masters.iter().any(|m| m.read(cx).is_dirty()) { "unsaved changes" } else { "saved" };
         let edited = font.edited_count();
 
         let sheet = div()
@@ -933,7 +1003,7 @@ impl Render for Workbench {
                 let handled = match this.screen {
                     Screen::Drawing => this.editor.update(cx, |ed, cx| ed.key_down(e, cx)),
                     Screen::Spacing => this.spacing_key(e, cx),
-                    Screen::Glyphs | Screen::Features | Screen::Info | Screen::Preview => false,
+                    Screen::Glyphs | Screen::Features | Screen::Info | Screen::Preview | Screen::Masters => false,
                 };
                 if handled {
                     cx.stop_propagation();
