@@ -1,0 +1,56 @@
+{
+ "direction": "Gorged swan",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "0.38 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "1 of 1",
+   "pass_at": "same as at 512 px",
+   "ok": true
+  },
+  {
+   "check": "ink on paper",
+   "value": "13.90:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "6.60:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.128",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.1282,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/12164749.png"
+  },
+  {
+   "score": 0.1282,
+   "ref": "refs/royal/animal-logo/animal-logo/12164749.png"
+  },
+  {
+   "score": 0.1109,
+   "ref": "refs/world/logo-typefaces/11220121.png"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.2784,
+  "32": 0.2735,
+  "64": 0.2757,
+  "512": 0.2799
+ },
+ "ok": false
+}

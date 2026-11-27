@@ -1,0 +1,56 @@
+{
+ "direction": "Crowned lion",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "0.52 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "4 of 2",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "11.75:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "4.28:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.682",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.6817,
+   "ref": "refs/world/logo-typefaces/11577645.jpg"
+  },
+  {
+   "score": 0.5658,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/29365909.jpg"
+  },
+  {
+   "score": 0.5263,
+   "ref": "refs/world/logo-typefaces/7506835.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.458,
+  "32": 0.4559,
+  "64": 0.4564,
+  "512": 0.4587
+ },
+ "ok": false
+}

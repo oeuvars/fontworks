@@ -1,0 +1,34 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  2.56,
+  0.8,
+  45.44,
+  47.2
+ ],
+ "guides": {
+  "x": [],
+  "y": []
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Cormorant Garamond",
+  "weight": 700,
+  "cap": 625,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/cormorantgaramond/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Cormorant Garamond": "/Users/oeuvars/.cache/make-logo/fonts/cormorantgaramond/OFL.txt"
+ },
+ "title": "Royal bee",
+ "idea": "A crowned bee in a laurel wreath over the motto Littera manet, the letter remains: patient work that keeps.",
+ "palette": {
+  "ink": "#2a2116",
+  "accent": "#c99a2e",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

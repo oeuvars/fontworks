@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Peacock of nibs",
+ "idea": "A peacock whose tail eyes are pen nibs: display type showing its feathers.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/peacock.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Playfair Display",
+  "weight": 700,
+  "tracking": 0
+ },
+ "lockup": {
+  "mark_scale": 2.2,
+  "gap": 0.6
+ },
+ "palette": {
+  "ink": "#0f3b3a",
+  "accent": "#b08d3c",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

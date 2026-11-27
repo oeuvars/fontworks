@@ -1,0 +1,36 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  0.8,
+  5.23,
+  47.2,
+  42.77
+ ],
+ "guides": {
+  "x": [],
+  "y": []
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Playfair Display",
+  "weight": 700,
+  "cap": 708,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/playfairdisplay/OFL.txt",
+  "reserved_names": [
+   "Playfair Display"
+  ]
+ },
+ "fonts": {
+  "Playfair Display": "/Users/oeuvars/.cache/make-logo/fonts/playfairdisplay/OFL.txt"
+ },
+ "title": "Peacock of nibs",
+ "idea": "A peacock whose tail eyes are pen nibs: display type showing its feathers.",
+ "palette": {
+  "ink": "#0f3b3a",
+  "accent": "#b08d3c",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

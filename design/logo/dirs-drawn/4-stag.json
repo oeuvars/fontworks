@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Stag seal",
+ "idea": "A stag under a star in a lettered seal: an editor that stands on its own ground.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/stag.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cinzel",
+  "weight": 700,
+  "tracking": 40
+ },
+ "lockup": {
+  "mark_scale": 2.2,
+  "gap": 0.6
+ },
+ "palette": {
+  "ink": "#1f3a2e",
+  "accent": "#b08d3c",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

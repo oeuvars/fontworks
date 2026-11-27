@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Royal bee",
+ "idea": "A crowned bee in a laurel wreath over the motto Littera manet, the letter remains: patient work that keeps.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/bee.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Cormorant Garamond",
+  "weight": 700,
+  "tracking": 10
+ },
+ "lockup": {
+  "mark_scale": 2.2,
+  "gap": 0.6
+ },
+ "palette": {
+  "ink": "#2a2116",
+  "accent": "#c99a2e",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

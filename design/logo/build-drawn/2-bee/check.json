@@ -1,0 +1,56 @@
+{
+ "direction": "Royal bee",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "0.25 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "0 of 2",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "13.77:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "6.14:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.149",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.1495,
+   "ref": "refs/world/logo-typefaces/7506835.jpg"
+  },
+  {
+   "score": 0.1477,
+   "ref": "refs/arena/gd-logos-marks-symbols/19939209.png"
+  },
+  {
+   "score": 0.1353,
+   "ref": "refs/royal/ad-heraldry-seal-brandmark-monogram-logo/ad-heraldry-seal-brandmark-monogram-logo/3099171.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.265,
+  "32": 0.2726,
+  "64": 0.2759,
+  "512": 0.2802
+ },
+ "ok": false
+}

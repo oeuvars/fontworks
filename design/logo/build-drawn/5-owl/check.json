@@ -1,0 +1,56 @@
+{
+ "direction": "Owl on a quill",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "0.28 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "1 of 3",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "12.34:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "5.50:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.272",
+   "pass_at": "< 0.734",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.2724,
+   "ref": "refs/world/logo-typefaces/7506835.jpg"
+  },
+  {
+   "score": 0.2365,
+   "ref": "refs/world/logo-typefaces/11209609.png"
+  },
+  {
+   "score": 0.2182,
+   "ref": "refs/world/logo-typefaces/11220121.png"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.3081,
+  "32": 0.3045,
+  "64": 0.3025,
+  "512": 0.301
+ },
+ "ok": false
+}

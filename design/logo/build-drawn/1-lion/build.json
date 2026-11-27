@@ -1,0 +1,34 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  0.8,
+  1.31,
+  47.2,
+  46.69
+ ],
+ "guides": {
+  "x": [],
+  "y": []
+ },
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cinzel",
+  "weight": 700,
+  "cap": 700,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/cinzel/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Cinzel": "/Users/oeuvars/.cache/make-logo/fonts/cinzel/OFL.txt"
+ },
+ "title": "Crowned lion",
+ "idea": "A crowned lion's head in a flame-lock mane over a FONTWORKS banner: the house arms of the editor.",
+ "palette": {
+  "ink": "#5a1420",
+  "accent": "#b8892d",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

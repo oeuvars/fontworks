@@ -1,0 +1,34 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  2.98,
+  0.8,
+  45.02,
+  47.2
+ ],
+ "guides": {
+  "x": [],
+  "y": []
+ },
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "EB Garamond",
+  "weight": 600,
+  "cap": 650,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/ebgaramond/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "EB Garamond": "/Users/oeuvars/.cache/make-logo/fonts/ebgaramond/OFL.txt"
+ },
+ "title": "Owl on a quill",
+ "idea": "A crowned owl perched on a quill in a beaded roundel: the wise eye on every curve.",
+ "palette": {
+  "ink": "#3b1f4a",
+  "accent": "#c99a2e",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

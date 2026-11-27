@@ -1,0 +1,32 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Crowned lion",
+ "idea": "A crowned lion's head in a flame-lock mane over a FONTWORKS banner: the house arms of the editor.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../drawn/lion.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cinzel",
+  "weight": 700,
+  "tracking": 40
+ },
+ "lockup": {
+  "mark_scale": 2.2,
+  "gap": 0.6
+ },
+ "palette": {
+  "ink": "#5a1420",
+  "accent": "#b8892d",
+  "paper": "#f3efe4",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}
