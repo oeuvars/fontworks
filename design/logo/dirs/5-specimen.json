@@ -1,0 +1,42 @@
+{
+ "name": "Fontworks",
+ "title": "Specimen",
+ "idea": "Aa, the first line of every specimen, cut once through both counters.",
+ "grid": 48,
+ "mark": [
+  {
+   "shape": "glyph",
+   "text": "Aa",
+   "font": "Bagel Fat One",
+   "weight": 400,
+   "x": 2,
+   "y": 40,
+   "cap": 32
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 0,
+   "y": 31,
+   "w": 60,
+   "h": 2
+  }
+ ],
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Bagel Fat One",
+  "weight": 400,
+  "tracking": 0
+ },
+ "lockup": {
+  "mark_scale": 1.4,
+  "gap": 0.5
+ },
+ "palette": {
+  "ink": "#2a1f3d",
+  "paper": "#f5f2fa",
+  "accent": "#7a4fe0",
+  "neutral": "#958ca6",
+  "tint": "#e6dff2"
+ }
+}

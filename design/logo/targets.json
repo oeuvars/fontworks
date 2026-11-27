@@ -1,0 +1,92 @@
+{
+ "source": "no personal references given; target = type-world marks (Are.na logo-typefaces), range = general Are.na set",
+ "n_world_marks": 32,
+ "target": {
+  "aspect": {
+   "median": 1.002,
+   "p10": 0.715,
+   "p90": 1.879
+  },
+  "coverage": {
+   "median": 0.422,
+   "p10": 0.214,
+   "p90": 0.598
+  },
+  "solidity": {
+   "median": 0.538,
+   "p10": 0.321,
+   "p90": 0.756
+  },
+  "stroke": {
+   "median": 93.05,
+   "p10": 16.17,
+   "p90": 231.23
+  },
+  "stroke_contrast": {
+   "median": 5.245,
+   "p10": 1.4,
+   "p90": 11.027
+  },
+  "counters": {
+   "median": 1.0,
+   "p10": 0.0,
+   "p90": 6.9
+  },
+  "compactness": {
+   "median": 17.655,
+   "p10": 4.522,
+   "p90": 89.26
+  },
+  "corners": {
+   "median": 19.0,
+   "p10": 8.1,
+   "p90": 141.7
+  }
+ },
+ "range": {
+  "aspect": {
+   "median": 1.767,
+   "p10": 0.747,
+   "p90": 7.323
+  },
+  "coverage": {
+   "median": 0.358,
+   "p10": 0.236,
+   "p90": 0.603
+  },
+  "solidity": {
+   "median": 0.426,
+   "p10": 0.27,
+   "p90": 0.659
+  },
+  "stroke": {
+   "median": 83.95,
+   "p10": 24.25,
+   "p90": 226.67
+  },
+  "stroke_contrast": {
+   "median": 2.98,
+   "p10": 1.25,
+   "p90": 9.62
+  },
+  "counters": {
+   "median": 3.0,
+   "p10": 0.0,
+   "p90": 11.3
+  },
+  "compactness": {
+   "median": 30.935,
+   "p10": 9.454,
+   "p90": 99.447
+  },
+  "corners": {
+   "median": 62.5,
+   "p10": 23.1,
+   "p90": 173.9
+  }
+ },
+ "leanings": {
+  "weight": "medium stroke, crisp square terminals, room for one curve where the curve is the idea",
+  "colour": "one ink on warm paper, matching the app (#f7f7f5)"
+ }
+}

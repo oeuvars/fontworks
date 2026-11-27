@@ -1,0 +1,172 @@
+{
+ "references": 105,
+ "different_pairs": 5459,
+ "same_logo_twice": [
+  [
+   "refs/arena/logotype-logomark/12883564.jpg",
+   "refs/world/logo-typefaces/1201250.jpg"
+  ]
+ ],
+ "measures": {
+  "overlap": {
+   "limit": 0.307,
+   "caught": {
+    "turned 4\u00b0": 0.981,
+    "thicker": 0.99,
+    "thinner": 0.981,
+    "stretched 10%": 0.981,
+    "mirrored": 1.0,
+    "part cut away": 0.99,
+    "part added": 1.0,
+    "three at once": 0.962
+   }
+  },
+  "edges": {
+   "limit": 23.7,
+   "caught": {
+    "turned 4\u00b0": 1.0,
+    "thicker": 0.99,
+    "thinner": 0.99,
+    "stretched 10%": 1.0,
+    "mirrored": 1.0,
+    "part cut away": 0.981,
+    "part added": 1.0,
+    "three at once": 0.943
+   }
+  },
+  "hash": {
+   "limit": 0.683,
+   "caught": {
+    "turned 4\u00b0": 0.99,
+    "thicker": 0.962,
+    "thinner": 1.0,
+    "stretched 10%": 1.0,
+    "mirrored": 1.0,
+    "part cut away": 0.914,
+    "part added": 0.933,
+    "three at once": 0.81
+   }
+  },
+  "similarity": {
+   "limit": 0.609,
+   "caught": {
+    "turned 4\u00b0": 1.0,
+    "thicker": 1.0,
+    "thinner": 1.0,
+    "stretched 10%": 1.0,
+    "mirrored": 1.0,
+    "part cut away": 0.99,
+    "part added": 1.0,
+    "three at once": 0.981
+   }
+  }
+ },
+ "fused": {
+  "weights": [
+   10.4495,
+   -10.668,
+   4.6358,
+   -5.1433
+  ],
+  "features": [
+   "overlap",
+   "edges/100",
+   "hash"
+  ],
+  "limit": 0.7342,
+  "held_out_caught": {
+   "turned 4\u00b0": 0.981,
+   "thicker": 1.0,
+   "thinner": 0.981,
+   "stretched 10%": 0.962,
+   "mirrored": 1.0,
+   "part cut away": 0.981,
+   "part added": 1.0,
+   "three at once": 0.83
+  },
+  "false_alarm": "share of references whose nearest other reference reaches the limit",
+  "nearest_median": 0.3024,
+  "in_sample_caught": {
+   "turned 4\u00b0": 0.99,
+   "thicker": 0.952,
+   "thinner": 0.971,
+   "stretched 10%": 0.981,
+   "mirrored": 1.0,
+   "part cut away": 0.981,
+   "part added": 1.0,
+   "three at once": 0.838
+  }
+ },
+ "limit": 0.7342,
+ "score": "fused",
+ "verdict": {
+  "single edits caught": 0.962,
+  "three at once caught": 0.83
+ },
+ "closest_different": [
+  {
+   "a": "refs/arena/design-logomark-wordmark-symbol/51448468.jpg",
+   "b": "refs/world/logo-typefaces/5709505.png",
+   "overlap": 0.227,
+   "edges": 18.3,
+   "hash": 1.0,
+   "similarity": 0.9
+  },
+  {
+   "a": "refs/arena/design-logomark-wordmark-symbol/51448468.jpg",
+   "b": "refs/arena/logotype-logomark/33168550.jpg",
+   "overlap": 0.404,
+   "edges": 7.6,
+   "hash": 0.651,
+   "similarity": 0.874
+  },
+  {
+   "a": "refs/arena/design-logomark-wordmark-symbol/23467889.jpg",
+   "b": "refs/arena/design-logomark-wordmark-symbol/51448819.jpg",
+   "overlap": 0.337,
+   "edges": 7.6,
+   "hash": 0.683,
+   "similarity": 0.873
+  },
+  {
+   "a": "refs/arena/design-logomark-wordmark-symbol/29016332.png",
+   "b": "refs/arena/design-logomark-wordmark-symbol/51448634.jpg",
+   "overlap": 0.253,
+   "edges": 7.7,
+   "hash": 0.746,
+   "similarity": 0.871
+  },
+  {
+   "a": "refs/arena/design-logomark-wordmark-symbol/29016332.png",
+   "b": "refs/arena/logotype-logomark/33168550.jpg",
+   "overlap": 0.237,
+   "edges": 8.0,
+   "hash": 0.524,
+   "similarity": 0.866
+  },
+  {
+   "a": "refs/arena/marks-monograms-symbols/31814590.jpg",
+   "b": "refs/arena/marks-monograms-symbols/42795910.jpg",
+   "overlap": 0.361,
+   "edges": 8.0,
+   "hash": 0.683,
+   "similarity": 0.866
+  },
+  {
+   "a": "refs/arena/design-logomark-wordmark-symbol/29016340.webp",
+   "b": "refs/arena/design-logomark-wordmark-symbol/51448634.jpg",
+   "overlap": 0.331,
+   "edges": 8.2,
+   "hash": 0.746,
+   "similarity": 0.863
+  },
+  {
+   "a": "refs/arena/logotype-logomark/33168550.jpg",
+   "b": "refs/arena/marks-monograms-symbols/42795910.jpg",
+   "overlap": 0.29,
+   "edges": 8.4,
+   "hash": 0.714,
+   "similarity": 0.86
+  }
+ ]
+}

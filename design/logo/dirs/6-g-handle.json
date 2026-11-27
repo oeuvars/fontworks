@@ -1,0 +1,13 @@
+{"name":"Fontworks","title":"Ear as handle","idea":"A two-storey g whose ear is pulled out into a Bezier handle, mid-edit.","grid":48,
+"traced_from":"arena 28027796",
+"mark":[
+ {"shape":"trace","file":"../trace/g.svg","x":0,"y":0,"size":48},
+ {"op":"cut","shape":"rect","x":16.6,"y":22.7,"w":6.8,"h":4.4},
+ {"op":"cut","shape":"rect","x":32.2,"y":0,"w":10,"h":6.5},
+ {"shape":"polygon","points":[[30.6,5.2],[40.2,0.9],[40.9,2.5],[31.3,6.8]]},
+ {"shape":"rect","x":29.3,"y":4.3,"w":3.2,"h":3.2},
+ {"shape":"ring","cx":42.5,"cy":2.6,"r":2.4,"width":1.2}
+],
+"wordmark":{"text":"Fontworks","font":"Instrument Serif","weight":400,"tracking":0},
+"lockup":{"mark_scale":1.3,"gap":0.5},
+"palette":{"ink":"#121212","paper":"#f7f7f5","accent":"#d1452f","neutral":"#8c8a85","tint":"#ece9e3"}}

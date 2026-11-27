@@ -1,0 +1,46 @@
+{
+ "name": "Fontworks",
+ "title": "Sidebearings",
+ "idea": "A heavy o standing between its sidebearings: spacing, the half of type design nobody sees.",
+ "grid": 48,
+ "mark": [
+  {
+   "shape": "rect",
+   "x": 3,
+   "y": 4,
+   "w": 5,
+   "h": 40
+  },
+  {
+   "shape": "rect",
+   "x": 40,
+   "y": 4,
+   "w": 5,
+   "h": 40
+  },
+  {
+   "shape": "ring",
+   "cx": 24,
+   "cy": 30,
+   "r": 12,
+   "width": 8
+  }
+ ],
+ "wordmark": {
+  "text": "fontworks",
+  "font": "IBM Plex Mono",
+  "weight": 500,
+  "tracking": 0
+ },
+ "lockup": {
+  "mark_scale": 1.5,
+  "gap": 0.7
+ },
+ "palette": {
+  "ink": "#0e2a47",
+  "paper": "#eef2f6",
+  "accent": "#e89a00",
+  "neutral": "#7d8b99",
+  "tint": "#d9e2ec"
+ }
+}

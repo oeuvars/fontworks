@@ -1,0 +1,62 @@
+{
+ "name": "Fontworks",
+ "title": "Handle",
+ "idea": "One curve segment leaving its node and pulled by its off-curve handle, the move every glyph is drawn with.",
+ "grid": 48,
+ "mark": [
+  {
+   "shape": "arc",
+   "cx": 30,
+   "cy": 42,
+   "r": 24,
+   "width": 4.5,
+   "start": 180,
+   "end": 270
+  },
+  {
+   "shape": "rect",
+   "x": 1.5,
+   "y": 37.5,
+   "w": 9,
+   "h": 9
+  },
+  {
+   "shape": "rect",
+   "x": 25.5,
+   "y": 13.5,
+   "w": 9,
+   "h": 9
+  },
+  {
+   "shape": "rect",
+   "x": 34,
+   "y": 17,
+   "w": 6,
+   "h": 2
+  },
+  {
+   "shape": "ring",
+   "cx": 43,
+   "cy": 18,
+   "r": 4,
+   "width": 2.5
+  }
+ ],
+ "wordmark": {
+  "text": "Fontworks",
+  "font": "Space Grotesk",
+  "weight": 500,
+  "tracking": -10
+ },
+ "lockup": {
+  "mark_scale": 1.6,
+  "gap": 0.7
+ },
+ "palette": {
+  "ink": "#141414",
+  "paper": "#f7f7f5",
+  "accent": "#2f6fde",
+  "neutral": "#8a8a85",
+  "tint": "#e3e8f0"
+ }
+}
