@@ -8,21 +8,15 @@ use std::path::Path;
 
 use norad::{AffineTransform, Codepoints, ContourPoint, Name};
 
-use crate::font::{Component, Font, Format, Glyph, Metrics, Source};
+use crate::font::{Component, Font, Format, Glyph, Source};
+use crate::info::Info;
 use crate::kerning::Kerning;
 use crate::outline::{Contour, Point, PointType};
 use crate::{LoadError, SaveError};
 
 pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     let ufo = norad::Font::load(path)?;
-    let info = &ufo.font_info;
-    let metrics = Metrics {
-        units_per_em: info.units_per_em.map_or(1000.0, |u| u.as_f64() as f32),
-        ascender: info.ascender.unwrap_or(750.0) as f32,
-        descender: info.descender.unwrap_or(-250.0) as f32,
-        x_height: info.x_height.unwrap_or(500.0) as f32,
-        cap_height: info.cap_height.unwrap_or(700.0) as f32,
-    };
+    let info = Info::from_ufo(&ufo.font_info);
     let order = glyph_order(&ufo);
     let layer = ufo.default_layer();
     let glyphs = order
@@ -64,10 +58,10 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
             .collect(),
         ufo.groups.iter().map(|(g, m)| (g.to_string(), m.iter().map(|n| n.to_string()).collect())).collect(),
     );
+    let features = ufo.features.clone();
     Ok(Font::new(
-        info.family_name.clone().unwrap_or_default(),
-        info.style_name.clone().unwrap_or_default(),
-        metrics,
+        info,
+        features,
         glyphs,
         path.to_path_buf(),
         Format::Ufo,
@@ -118,6 +112,8 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         Source::Ufo(ufo) => ((**ufo).clone(), false),
         Source::Binary { .. } => (new_ufo(font), true),
     };
+    font.info.write_ufo(&mut ufo.font_info);
+    ufo.features = font.features.clone();
     let layer = ufo.default_layer_mut();
     let todo: Vec<&Glyph> = font.glyphs.iter().filter(|g| all || g.edited || !layer.contains_glyph(&g.name)).collect();
     todo.into_iter().try_for_each(|g| {
@@ -177,16 +173,7 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
     Ok(())
 }
 
-fn new_ufo(font: &Font) -> norad::Font {
-    let mut ufo = norad::Font::new();
-    let m = font.metrics;
-    let info = &mut ufo.font_info;
-    info.family_name = Some(font.family.clone());
-    info.style_name = Some(font.style.clone());
-    info.units_per_em = norad::fontinfo::NonNegativeIntegerOrFloat::new(m.units_per_em as f64);
-    info.ascender = Some(m.ascender as f64);
-    info.descender = Some(m.descender as f64);
-    info.x_height = Some(m.x_height as f64);
-    info.cap_height = Some(m.cap_height as f64);
-    ufo
+fn new_ufo(_: &Font) -> norad::Font {
+    // Font info and features are written by `save` for every source.
+    norad::Font::new()
 }

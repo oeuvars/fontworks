@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use crate::info::Info;
 use crate::kerning::Kerning;
 use crate::outline::{Contour, PathEl};
 
@@ -113,9 +114,12 @@ pub enum Source {
 
 #[derive(Clone, Debug)]
 pub struct Font {
-    pub family: String,
-    pub style: String,
+    pub info: Info,
+    /// Derived from `info`; kept beside it because drawing reads it often.
     pub metrics: Metrics,
+    /// OpenType feature code (`features.fea`). Empty for binary fonts, whose
+    /// compiled features stay in their GSUB and GPOS tables.
+    pub features: String,
     /// In glyph order. For binary fonts the index is the glyph id.
     pub glyphs: Vec<Glyph>,
     pub path: PathBuf,
@@ -130,9 +134,14 @@ const MAX_COMPONENT_DEPTH: usize = 16;
 
 impl Font {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(family: String, style: String, metrics: Metrics, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
+    pub(crate) fn new(info: Info, features: String, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
         let index = glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-        Font { family, style, metrics, glyphs, path, format, source, kerning, index }
+        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, index }
+    }
+
+    pub fn set_info(&mut self, info: Info) {
+        self.metrics = info.metrics();
+        self.info = info;
     }
 
     pub fn index_of(&self, name: &str) -> Option<usize> {

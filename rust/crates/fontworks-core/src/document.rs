@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::font::{Font, Format, Glyph};
+use crate::info::Info;
 use crate::{SaveError, encode_ttf, save_ufo};
 
 /// One undoable step.
@@ -11,6 +12,8 @@ enum Change {
     Glyph { index: usize, before: Glyph, after: Glyph },
     /// A kerning pair under its stored keys; `None` means no pair.
     Kern { left: String, right: String, before: Option<f32>, after: Option<f32> },
+    Info { before: Box<Info>, after: Box<Info> },
+    Features { before: String, after: String },
 }
 
 #[derive(Debug)]
@@ -96,11 +99,33 @@ impl Document {
         });
     }
 
-    /// True when the history holds kerning changes not yet saved; TrueType
-    /// saving cannot write them.
-    fn kerning_unsaved(&self) -> bool {
+    /// Replaces the font info as one undo step.
+    pub fn set_info(&mut self, info: Info) {
+        self.end();
+        if info == self.font.info {
+            return;
+        }
+        let before = Box::new(self.font.info.clone());
+        self.font.set_info(info.clone());
+        self.push(Change::Info { before, after: Box::new(info) });
+    }
+
+    /// Replaces the feature code as one undo step. Typing is coalesced by
+    /// the caller, which commits a whole editing session at once.
+    pub fn set_features(&mut self, text: String) {
+        self.end();
+        if text == self.font.features {
+            return;
+        }
+        let before = std::mem::replace(&mut self.font.features, text.clone());
+        self.push(Change::Features { before, after: text });
+    }
+
+    /// True when unsaved history holds changes TrueType saving cannot
+    /// write: kerning, font info or features.
+    fn ufo_only_unsaved(&self) -> bool {
         let since = self.saved_at.unwrap_or(0).min(self.undo.len());
-        self.saved_at.is_none() || self.undo[since..].iter().any(|c| matches!(c, Change::Kern { .. }))
+        self.saved_at.is_none() || self.undo[since..].iter().any(|c| !matches!(c, Change::Glyph { .. }))
     }
 
     fn apply(&mut self, change: &Change, forward: bool) -> Option<usize> {
@@ -111,6 +136,14 @@ impl Document {
             }
             Change::Kern { left, right, before, after } => {
                 self.font.kerning.set(left, right, if forward { *after } else { *before });
+                None
+            }
+            Change::Info { before, after } => {
+                self.font.set_info(if forward { after } else { before }.as_ref().clone());
+                None
+            }
+            Change::Features { before, after } => {
+                self.font.features = if forward { after } else { before }.clone();
                 None
             }
         }
@@ -151,8 +184,8 @@ impl Document {
                 self.font.path.clone()
             }
             Format::TrueType => {
-                if self.kerning_unsaved() {
-                    return Err(SaveError::KerningInBinary);
+                if self.ufo_only_unsaved() {
+                    return Err(SaveError::UfoOnly);
                 }
                 let bytes = encode_ttf(&self.font)?;
                 let tmp = self.font.path.with_extension("fontworks-tmp");
@@ -285,7 +318,7 @@ mod tests {
         std::fs::copy("/System/Library/Fonts/Supplemental/Georgia.ttf", &ttf).unwrap();
         let mut bin = Document::new(crate::open(&ttf).unwrap());
         bin.set_kerning("T", "o", Some(-50.0));
-        assert!(matches!(bin.save(), Err(SaveError::KerningInBinary)));
+        assert!(matches!(bin.save(), Err(SaveError::UfoOnly)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -348,7 +348,7 @@ impl Workbench {
             .pl(px(78.0))
             .border_b_1()
             .border_color(theme::rule())
-            .child(tab(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child(font.family.clone()).into_any_element(), false))
+            .child(tab(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child(font.info.family.clone()).into_any_element(), false))
             .child(
                 tab("Glyphs".into_any_element(), self.screen == Screen::Glyphs)
                     .id("tab-glyphs")
@@ -372,7 +372,7 @@ impl Workbench {
                         .bg(theme::sheet())
                         .border_1()
                         .border_color(theme::rule())
-                        .child(if font.style.is_empty() { "Regular".to_string() } else { font.style.clone() }),
+                        .child(if font.info.style.is_empty() { "Regular".to_string() } else { font.info.style.clone() }),
                 ),
             )
             .into_any_element()
@@ -731,7 +731,7 @@ impl Render for Workbench {
             .border_color(theme::rule())
             .text_size(px(12.0))
             .text_color(theme::lead())
-            .child(if font.style.is_empty() { "Regular".to_string() } else { font.style.clone() })
+            .child(if font.info.style.is_empty() { "Regular".to_string() } else { font.info.style.clone() })
             .child(format!("{} glyphs", thousands(font.glyphs.len())))
             .when(edited > 0, |d| d.child(format!("{edited} edited")))
             .children(self.message.as_ref().map(|(m, bad)| div().when(*bad, |d| d.text_color(theme::red())).child(m.clone())))

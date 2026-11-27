@@ -23,7 +23,8 @@ use write_fonts::tables::glyf::{
 use write_fonts::tables::hmtx::{Hmtx, LongMetric};
 use write_fonts::types::F2Dot14;
 
-use crate::font::{Component, Font, Format, Glyph, Metrics, Source};
+use crate::font::{Component, Font, Format, Glyph, Source};
+use crate::info::Info;
 use crate::kerning::Kerning;
 use crate::outline::{Contour, Point, PointType, infer_smooth};
 use crate::{LoadError, SaveError};
@@ -31,13 +32,7 @@ use crate::{LoadError, SaveError};
 pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     let font = FontRef::new(&data)?;
     let os2 = font.os2().ok();
-    let metrics = Metrics {
-        units_per_em: font.head()?.units_per_em() as f32,
-        ascender: os2.as_ref().map_or(font.hhea()?.ascender().to_i16(), |o| o.s_typo_ascender()) as f32,
-        descender: os2.as_ref().map_or(font.hhea()?.descender().to_i16(), |o| o.s_typo_descender()) as f32,
-        x_height: os2.as_ref().and_then(|o| o.sx_height()).unwrap_or(0) as f32,
-        cap_height: os2.as_ref().and_then(|o| o.s_cap_height()).unwrap_or(0) as f32,
-    };
+    let hhea = font.hhea()?;
     let name = |id: u16| {
         let table = font.name().ok()?;
         table
@@ -47,9 +42,35 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
             .find_map(|r| r.string(table.string_data()).ok())
             .map(|s| s.chars().collect::<String>())
     };
-    let family = name(16).or_else(|| name(1)).unwrap_or_default();
-    let style = name(17).or_else(|| name(2)).unwrap_or_default();
-
+    let o = |f: &dyn Fn(&read_fonts::tables::os2::Os2) -> f32, fallback: f32| os2.as_ref().map_or(fallback, f);
+    let (asc, desc) = (hhea.ascender().to_i16() as f32, hhea.descender().to_i16() as f32);
+    let version = name(5).map_or("1.000".to_string(), |v| {
+        // "Version 2.104; build 3" → "2.104"
+        v.trim_start_matches("Version ").split([';', ' ']).next().unwrap_or("1.000").to_string()
+    });
+    let info = Info {
+        family: name(16).or_else(|| name(1)).unwrap_or_default(),
+        style: name(17).or_else(|| name(2)).unwrap_or_default(),
+        version,
+        postscript_name: name(6).unwrap_or_default(),
+        designer: name(9).unwrap_or_default(),
+        copyright: name(0).unwrap_or_default(),
+        license: name(13).unwrap_or_default(),
+        weight_class: o(&|o| o.us_weight_class() as f32, 400.0),
+        units_per_em: font.head()?.units_per_em() as f32,
+        typo_ascender: o(&|o| o.s_typo_ascender() as f32, asc),
+        typo_descender: o(&|o| o.s_typo_descender() as f32, desc),
+        typo_line_gap: o(&|o| o.s_typo_line_gap() as f32, 0.0),
+        hhea_ascender: asc,
+        hhea_descender: desc,
+        hhea_line_gap: hhea.line_gap().to_i16() as f32,
+        win_ascent: o(&|o| o.us_win_ascent() as f32, asc),
+        win_descent: o(&|o| o.us_win_descent() as f32, -desc),
+        cap_height: o(&|o| o.s_cap_height().unwrap_or(0) as f32, 0.0),
+        x_height: o(&|o| o.sx_height().unwrap_or(0) as f32, 0.0),
+        italic_angle: font.post().map_or(0.0, |p| p.italic_angle().to_f64() as f32),
+        use_typo_metrics: o(&|o| f32::from(u8::from(o.fs_selection().bits() & (1 << 7) != 0)), 0.0) > 0.0,
+    };
     let count = font.maxp()?.num_glyphs() as u32;
     // skrifa reads names from `post` or, for CFF fonts, the CFF charset,
     // and synthesizes `gidN` where neither has one.
@@ -116,7 +137,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     let format = if glyf.is_some() { Format::TrueType } else { Format::Cff };
     // Shapers use the legacy `kern` table only when GPOS has no kerning.
     let kerning = Some(gpos_kerning(&font, &names)).filter(|k| !k.is_empty()).unwrap_or_else(|| legacy_kerning(&font, &names));
-    Ok(Font::new(family, style, metrics, glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning))
+    Ok(Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning))
 }
 
 /// Glyph pairs from format 0 subtables of the old `kern` table.

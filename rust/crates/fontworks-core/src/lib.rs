@@ -3,7 +3,9 @@
 mod binary;
 mod document;
 pub mod edit;
+pub mod info;
 pub mod kerning;
+pub mod layout;
 mod font;
 mod outline;
 mod ufo;
@@ -61,7 +63,7 @@ pub enum SaveError {
     MixedGlyph(String),
     MissingBase(String),
     BadName(String),
-    KerningInBinary,
+    UfoOnly,
 }
 
 impl fmt::Display for SaveError {
@@ -76,7 +78,7 @@ impl fmt::Display for SaveError {
             SaveError::MixedGlyph(g) => write!(f, "{g} mixes contours and components, which TrueType cannot hold"),
             SaveError::MissingBase(g) => write!(f, "component base {g} does not exist"),
             SaveError::BadName(g) => write!(f, "{g:?} is not a valid glyph name"),
-            SaveError::KerningInBinary => write!(f, "kerning changes save to UFO; use Save as UFO"),
+            SaveError::UfoOnly => write!(f, "kerning, font info and feature changes save to UFO; use Save as UFO"),
         }
     }
 }
