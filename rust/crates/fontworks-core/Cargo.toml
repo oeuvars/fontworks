@@ -5,4 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-read-fonts = "0.41"
+norad = "0.19"
+plist = "1"
+read-fonts = "0.47"
+skrifa = "0.50"
+write-fonts = "0.56"

@@ -1,0 +1,206 @@
+//! An open font with undo history and save state.
+
+use std::path::PathBuf;
+
+use crate::font::{Font, Format, Glyph};
+use crate::{SaveError, encode_ttf, save_ufo};
+
+/// One undoable step: a glyph before and after.
+#[derive(Clone, Debug)]
+struct Change {
+    index: usize,
+    before: Glyph,
+    after: Glyph,
+}
+
+#[derive(Debug)]
+pub struct Document {
+    pub font: Font,
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+    /// Snapshot taken by `begin`, committed by `end`.
+    pending: Option<(usize, Glyph)>,
+    /// Undo depth at the last save; `None` once that state is unreachable.
+    saved_at: Option<usize>,
+}
+
+impl Document {
+    pub fn new(font: Font) -> Self {
+        Document { font, undo: Vec::new(), redo: Vec::new(), pending: None, saved_at: Some(0) }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.saved_at != Some(self.undo.len())
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Starts an edit of one glyph; changes made through `glyph_mut` until
+    /// `end` become a single undo step. A drag is one begin/end pair.
+    pub fn begin(&mut self, index: usize) {
+        self.end();
+        self.pending = Some((index, self.font.glyphs[index].clone()));
+    }
+
+    pub fn glyph_mut(&mut self, index: usize) -> &mut Glyph {
+        debug_assert!(self.pending.as_ref().is_some_and(|(i, _)| *i == index), "edit outside begin/end");
+        let g = &mut self.font.glyphs[index];
+        g.edited = true;
+        g
+    }
+
+    pub fn end(&mut self) {
+        let Some((index, before)) = self.pending.take() else { return };
+        let after = self.font.glyphs[index].clone();
+        if after.contours == before.contours && after.components == before.components && after.advance == before.advance && after.unicodes == before.unicodes {
+            self.font.glyphs[index].edited = before.edited;
+            return;
+        }
+        if self.saved_at.is_some_and(|s| s > self.undo.len()) {
+            self.saved_at = None;
+        }
+        self.undo.push(Change { index, before, after });
+        self.redo.clear();
+    }
+
+    pub fn edit(&mut self, index: usize, f: impl FnOnce(&mut Glyph)) {
+        self.begin(index);
+        f(self.glyph_mut(index));
+        self.end();
+    }
+
+    /// Returns the glyph index the step touched.
+    pub fn undo(&mut self) -> Option<usize> {
+        self.end();
+        let change = self.undo.pop()?;
+        self.font.glyphs[change.index] = change.before.clone();
+        let index = change.index;
+        self.redo.push(change);
+        Some(index)
+    }
+
+    pub fn redo(&mut self) -> Option<usize> {
+        self.end();
+        let change = self.redo.pop()?;
+        self.font.glyphs[change.index] = change.after.clone();
+        let index = change.index;
+        self.undo.push(change);
+        Some(index)
+    }
+
+    /// Saves in the font's own format: a UFO in place, a TrueType file in
+    /// place. CFF fonts are saved as a UFO beside the original; the returned
+    /// path says where the font went.
+    pub fn save(&mut self) -> Result<PathBuf, SaveError> {
+        self.end();
+        let path = match self.font.format {
+            Format::Ufo => {
+                save_ufo(&self.font, &self.font.path)?;
+                self.font.path.clone()
+            }
+            Format::TrueType => {
+                let bytes = encode_ttf(&self.font)?;
+                let tmp = self.font.path.with_extension("fontworks-tmp");
+                std::fs::write(&tmp, &bytes)?;
+                std::fs::rename(&tmp, &self.font.path)?;
+                self.font.path.clone()
+            }
+            Format::Cff => {
+                let path = self.font.path.with_extension("ufo");
+                save_ufo(&self.font, &path)?;
+                path
+            }
+        };
+        self.saved_at = Some(self.undo.len());
+        Ok(path)
+    }
+
+    /// Writes a UFO beside the source file and makes it the document's
+    /// source, so later saves go to the UFO.
+    pub fn save_as_ufo(&mut self) -> Result<PathBuf, SaveError> {
+        self.end();
+        let path = self.font.path.with_extension("ufo");
+        save_ufo(&self.font, &path)?;
+        self.font = crate::open(&path).map_err(|e| SaveError::Write(e.to_string()))?;
+        self.undo.clear();
+        self.redo.clear();
+        self.saved_at = Some(0);
+        Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fontworks-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn move_point(doc: &mut Document, name: &str, dx: f32) -> (f32, f32) {
+        let i = doc.font.index_of(name).unwrap();
+        doc.begin(i);
+        let p = &mut doc.glyph_mut(i).contours[0].points[0];
+        p.x += dx;
+        let moved = (p.x, p.y);
+        doc.end();
+        moved
+    }
+
+    /// The M1 criterion as a test: open TTF and UFO, drag, undo, drag again,
+    /// save, reopen, and the change is there.
+    #[test]
+    fn edit_undo_save_reopen_round_trips_ttf_and_ufo() {
+        let dir = scratch("roundtrip");
+        let ttf = dir.join("Georgia.ttf");
+        std::fs::copy("/System/Library/Fonts/Supplemental/Georgia.ttf", &ttf).unwrap();
+
+        let mut doc = Document::new(crate::open(&ttf).unwrap());
+        let original = doc.font.glyph("a").unwrap().contours[0].points[0];
+        move_point(&mut doc, "a", 40.0);
+        assert!(doc.is_dirty());
+        doc.undo();
+        assert_eq!(doc.font.glyph("a").unwrap().contours[0].points[0], original);
+        assert!(!doc.is_dirty() && !doc.font.glyph("a").unwrap().edited);
+        let moved = move_point(&mut doc, "a", -25.0);
+        doc.save().unwrap();
+        assert!(!doc.is_dirty());
+
+        let reopened = crate::open(&ttf).unwrap();
+        let p = reopened.glyph("a").unwrap().contours[0].points[0];
+        assert_eq!((p.x, p.y), moved);
+        assert_eq!(reopened.glyphs.len(), doc.font.glyphs.len());
+        // Untouched glyphs come back identical, composites included.
+        assert_eq!(reopened.glyph("b").unwrap().contours, doc.font.glyph("b").unwrap().contours);
+        assert_eq!(reopened.glyph("aacute").unwrap().components, doc.font.glyph("aacute").unwrap().components);
+
+        // TTF to UFO, then the same edit cycle on the UFO.
+        let ufo = dir.join("Georgia.ufo");
+        save_ufo(&reopened, &ufo).unwrap();
+        let mut doc = Document::new(crate::open(&ufo).unwrap());
+        assert_eq!(doc.font.glyphs.len(), reopened.glyphs.len());
+        assert_eq!(doc.font.glyphs[1].name, reopened.glyphs[1].name, "glyph order survives");
+        let moved = move_point(&mut doc, "a", 7.0);
+        doc.save().unwrap();
+        let back = crate::open(&ufo).unwrap();
+        let p = back.glyph("a").unwrap().contours[0].points[0];
+        assert_eq!((p.x, p.y), moved);
+        assert_eq!(back.glyph("b").unwrap().contours, reopened.glyph("b").unwrap().contours);
+        assert_eq!(back.outline(back.index_of("a").unwrap()), {
+            let mut f = reopened.clone();
+            let i = f.index_of("a").unwrap();
+            f.glyphs[i].contours[0].points[0].x = moved.0;
+            f.outline(i)
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

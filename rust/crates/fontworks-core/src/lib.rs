@@ -1,223 +1,147 @@
 //! Font data model for Fontworks, independent of any UI.
-//!
-//! Outlines keep TrueType's point structure (on-curve and off-curve points per
-//! contour) because that is what the editor shows and moves. Drawing code asks
-//! a contour for its path elements instead of walking points itself.
+
+mod binary;
+mod document;
+mod font;
+mod outline;
+mod ufo;
 
 use std::fmt;
+use std::path::Path;
 
-use read_fonts::tables::glyf::Glyph as GlyfGlyph;
-use read_fonts::{FontRef, TableProvider};
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Point {
-    pub x: f32,
-    pub y: f32,
-    pub on_curve: bool,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Contour {
-    pub points: Vec<Point>,
-}
-
-/// One step of a closed outline, in font units.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PathEl {
-    MoveTo(f32, f32),
-    LineTo(f32, f32),
-    QuadTo(f32, f32, f32, f32),
-    Close,
-}
-
-impl Contour {
-    /// Converts quadratic TrueType points to path elements. Two off-curve
-    /// points in a row imply an on-curve point halfway between them, and a
-    /// contour may start on an off-curve point.
-    pub fn path(&self) -> Vec<PathEl> {
-        let pts = &self.points;
-        let n = pts.len();
-        if n == 0 {
-            return Vec::new();
-        }
-        let mid = |a: Point, b: Point| ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
-        let start_idx = pts.iter().position(|p| p.on_curve);
-        let start = match start_idx {
-            Some(i) => (pts[i].x, pts[i].y),
-            None => mid(pts[n - 1], pts[0]),
-        };
-        let first = start_idx.unwrap_or(0);
-        let mut out = vec![PathEl::MoveTo(start.0, start.1)];
-        // Without an on-curve start, pts[0] is the first control point.
-        let (mut pending, steps) = match start_idx {
-            Some(_) => (None, n),
-            None => (Some(pts[0]), n - 1),
-        };
-        (1..=steps).map(|k| pts[(first + k) % n]).for_each(|p| {
-            match (p.on_curve, pending) {
-                (true, None) => out.push(PathEl::LineTo(p.x, p.y)),
-                (true, Some(c)) => {
-                    out.push(PathEl::QuadTo(c.x, c.y, p.x, p.y));
-                    pending = None;
-                }
-                (false, None) => pending = Some(p),
-                (false, Some(c)) => {
-                    let (mx, my) = mid(c, p);
-                    out.push(PathEl::QuadTo(c.x, c.y, mx, my));
-                    pending = Some(p);
-                }
-            }
-        });
-        if let Some(c) = pending {
-            out.push(PathEl::QuadTo(c.x, c.y, start.0, start.1));
-        }
-        out.push(PathEl::Close);
-        out
-    }
-
-    /// An on-curve point is smooth when both neighbours are off-curve.
-    pub fn is_smooth(&self, index: usize) -> bool {
-        let n = self.points.len();
-        let prev = self.points[(index + n - 1) % n];
-        let next = self.points[(index + 1) % n];
-        self.points[index].on_curve && !prev.on_curve && !next.on_curve
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Metrics {
-    pub units_per_em: u16,
-    pub ascender: i16,
-    pub descender: i16,
-    pub x_height: i16,
-    pub cap_height: i16,
-}
-
-#[derive(Clone, Debug)]
-pub struct Glyph {
-    pub character: char,
-    pub advance: u16,
-    pub contours: Vec<Contour>,
-}
-
-impl Glyph {
-    pub fn point_count(&self) -> usize {
-        self.contours.iter().map(|c| c.points.len()).sum()
-    }
-
-    /// Horizontal extent of the outline, in font units.
-    pub fn x_bounds(&self) -> Option<(f32, f32)> {
-        let xs = self.contours.iter().flat_map(|c| c.points.iter().map(|p| p.x));
-        xs.fold(None, |acc, x| match acc {
-            None => Some((x, x)),
-            Some((lo, hi)) => Some((lo.min(x), hi.max(x))),
-        })
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct FontFile {
-    pub family: String,
-    pub metrics: Metrics,
-}
+pub use document::Document;
+pub use font::{Category, Component, Font, Format, Glyph, Metrics, Source};
+pub use outline::{Contour, PathEl, Point, PointType};
 
 #[derive(Debug)]
 pub enum LoadError {
+    Io(std::io::Error),
     Parse(read_fonts::ReadError),
-    NotMapped(char),
-    Composite(char),
-    Missing(&'static str),
+    Ufo(norad::error::FontLoadError),
 }
 
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            LoadError::Io(e) => write!(f, "{e}"),
             LoadError::Parse(e) => write!(f, "could not read font: {e}"),
-            LoadError::NotMapped(c) => write!(f, "no glyph for {c:?}"),
-            LoadError::Composite(c) => write!(f, "{c:?} is a composite glyph"),
-            LoadError::Missing(what) => write!(f, "font has no {what}"),
+            LoadError::Ufo(e) => write!(f, "could not read UFO: {e}"),
         }
     }
 }
 
 impl std::error::Error for LoadError {}
 
+impl From<std::io::Error> for LoadError {
+    fn from(e: std::io::Error) -> Self {
+        LoadError::Io(e)
+    }
+}
 impl From<read_fonts::ReadError> for LoadError {
     fn from(e: read_fonts::ReadError) -> Self {
         LoadError::Parse(e)
     }
 }
+impl From<norad::error::FontLoadError> for LoadError {
+    fn from(e: norad::error::FontLoadError) -> Self {
+        LoadError::Ufo(e)
+    }
+}
 
-/// Reads the font-wide metrics and one simple glyph from TrueType data.
-pub fn load_glyph(data: &[u8], character: char) -> Result<(FontFile, Glyph), LoadError> {
-    let font = FontRef::new(data)?;
-    let os2 = font.os2()?;
-    let metrics = Metrics {
-        units_per_em: font.head()?.units_per_em(),
-        ascender: os2.s_typo_ascender(),
-        descender: os2.s_typo_descender(),
-        x_height: os2.sx_height().unwrap_or(0),
-        cap_height: os2.s_cap_height().unwrap_or(0),
-    };
-    let family = font
-        .name()?
-        .name_record()
-        .iter()
-        .filter(|r| r.name_id().to_u16() == 1)
-        .find_map(|r| r.string(font.name().ok()?.string_data()).ok())
-        .map(|s| s.chars().collect())
-        .unwrap_or_default();
+#[derive(Debug)]
+pub enum SaveError {
+    Io(std::io::Error),
+    Read(read_fonts::ReadError),
+    Write(String),
+    NotBinary,
+    CffNotWritable,
+    Cubic(String),
+    MixedGlyph(String),
+    MissingBase(String),
+    BadName(String),
+}
 
-    let gid = font
-        .cmap()?
-        .map_codepoint(character)
-        .ok_or(LoadError::NotMapped(character))?;
-    let advance = font.hmtx()?.advance(gid).ok_or(LoadError::Missing("advance"))?;
-    let glyf = font.glyf()?;
-    let contours = match font.loca(None)?.get_glyf(gid, &glyf)? {
-        None => Vec::new(),
-        Some(GlyfGlyph::Composite(_)) => return Err(LoadError::Composite(character)),
-        Some(GlyfGlyph::Simple(simple)) => {
-            let points: Vec<Point> = simple
-                .points()
-                .map(|p| Point { x: p.x as f32, y: p.y as f32, on_curve: p.on_curve })
-                .collect();
-            let ends = simple.end_pts_of_contours().iter().map(|e| e.get() as usize);
-            let mut start = 0;
-            ends.map(|end| {
-                let contour = Contour { points: points[start..=end].to_vec() };
-                start = end + 1;
-                contour
-            })
-            .collect()
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SaveError::Io(e) => write!(f, "{e}"),
+            SaveError::Read(e) => write!(f, "could not reread the source font: {e}"),
+            SaveError::Write(e) => write!(f, "could not write: {e}"),
+            SaveError::NotBinary => write!(f, "this font did not come from a binary file"),
+            SaveError::CffNotWritable => write!(f, "CFF outlines are saved as UFO"),
+            SaveError::Cubic(g) => write!(f, "{g} has cubic curves, which TrueType cannot hold"),
+            SaveError::MixedGlyph(g) => write!(f, "{g} mixes contours and components, which TrueType cannot hold"),
+            SaveError::MissingBase(g) => write!(f, "component base {g} does not exist"),
+            SaveError::BadName(g) => write!(f, "{g:?} is not a valid glyph name"),
         }
-    };
-    Ok((FontFile { family, metrics }, Glyph { character, advance, contours }))
+    }
+}
+
+impl std::error::Error for SaveError {}
+
+impl From<std::io::Error> for SaveError {
+    fn from(e: std::io::Error) -> Self {
+        SaveError::Io(e)
+    }
+}
+impl From<read_fonts::ReadError> for SaveError {
+    fn from(e: read_fonts::ReadError) -> Self {
+        SaveError::Read(e)
+    }
+}
+impl From<norad::error::FontWriteError> for SaveError {
+    fn from(e: norad::error::FontWriteError) -> Self {
+        SaveError::Write(e.to_string())
+    }
+}
+impl From<write_fonts::BuilderError> for SaveError {
+    fn from(e: write_fonts::BuilderError) -> Self {
+        SaveError::Write(e.to_string())
+    }
+}
+impl From<write_fonts::error::Error> for SaveError {
+    fn from(e: write_fonts::error::Error) -> Self {
+        SaveError::Write(e.to_string())
+    }
+}
+
+/// Opens a UFO directory or a TrueType/OpenType file.
+pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
+    let path = path.as_ref();
+    if path.is_dir() {
+        ufo::load(path)
+    } else {
+        binary::load(path, std::fs::read(path)?)
+    }
+}
+
+/// Writes the font as a UFO at `path`.
+pub fn save_ufo(font: &Font, path: impl AsRef<Path>) -> Result<(), SaveError> {
+    ufo::save(font, path.as_ref())
+}
+
+/// Encodes a TrueType font with the edits applied.
+pub fn encode_ttf(font: &Font) -> Result<Vec<u8>, SaveError> {
+    binary::save(font)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn pt(x: f32, y: f32, on_curve: bool) -> Point {
-        Point { x, y, on_curve }
-    }
+    const GEORGIA: &str = "/System/Library/Fonts/Supplemental/Georgia.ttf";
 
     #[test]
-    fn path_handles_implied_points_and_off_curve_start() {
-        let square = Contour { points: vec![pt(0., 0., true), pt(10., 0., true), pt(10., 10., true)] };
-        assert_eq!(
-            square.path(),
-            vec![PathEl::MoveTo(0., 0.), PathEl::LineTo(10., 0.), PathEl::LineTo(10., 10.), PathEl::LineTo(0., 0.), PathEl::Close]
-        );
-
-        // All off-curve: a circle-like contour starts at an implied midpoint.
-        let round = Contour { points: vec![pt(0., 10., false), pt(10., 10., false), pt(10., 0., false), pt(0., 0., false)] };
-        let path = round.path();
-        assert_eq!(path[0], PathEl::MoveTo(0., 5.));
-        assert_eq!(path[1], PathEl::QuadTo(0., 10., 5., 10.));
-        assert_eq!(path.last(), Some(&PathEl::Close));
-        assert_eq!(path.iter().filter(|e| matches!(e, PathEl::QuadTo(..))).count(), 4);
-        assert!(!round.is_smooth(0));
+    fn opens_every_glyph_of_a_truetype_font() {
+        let font = open(GEORGIA).expect("Georgia ships with macOS");
+        let a = font.glyph("a").unwrap();
+        assert_eq!((a.point_count(), a.contours.len(), a.advance), (76, 2, 1032.0));
+        assert_eq!(a.unicode(), Some('a'));
+        assert!(font.glyphs.len() > 600);
+        // Composites keep their component references and resolve for drawing.
+        let aacute = font.glyph("aacute").unwrap();
+        assert!(aacute.contours.is_empty() && aacute.components.iter().any(|c| c.base == "a"));
+        assert!(font.outline(font.index_of("aacute").unwrap()).len() > a.contours.len());
+        assert!(font.used_by("a").contains(&font.index_of("aacute").unwrap()));
     }
 }

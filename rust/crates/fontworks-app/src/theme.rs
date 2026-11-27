@@ -3,7 +3,6 @@
 use gpui::{Hsla, Rgba, rgb};
 
 pub const UI_FONT: &str = "IBM Plex Sans Condensed";
-pub const SPEC_FONT: &str = "Georgia";
 
 pub fn film() -> Rgba {
     rgb(0xE2E6E4)

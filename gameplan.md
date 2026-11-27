@@ -9,8 +9,8 @@ Fontworks moves FontForge to Rust, with a GPUI interface drawn from the v2 draft
 **Where it stands (27 Nov 2026)**
 
 - The v2 design is finished: 14 mockup screens in `design/v2/`.
-- The Rust app opens one letter from a TTF file and draws it like the drafts. You can click and drag its points.
-- Nothing saves yet. Only the Drawing screen exists.
+- Step 1 is done. The app opens a whole TTF, OTF or UFO, shows every glyph on the Glyphs screen, lets you drag points in Drawing, undo and redo, and saves back to TTF or UFO.
+- The Glyphs and Drawing screens exist. The other 12 screens don't yet.
 - None of FontForge's C/C++ (about 488,000 lines) has moved yet.
 
 **How we get there**
@@ -47,10 +47,10 @@ Replace FontForge (C/C++ in `fontforge/`, `fontforgeexe/`, `gdraw/`, `gutils/`) 
 | Area | State |
 | --- | --- |
 | Mockups | 14 v2 screens rendered: start, overview, editor, kerning, info, features, masters, preview, problems, scripts, bitmaps, export, prefs, palette |
-| `rust/crates/fontworks-core` | `Point`, `Contour`, `PathEl`, `Metrics`, `Glyph`, `FontFile`, `LoadError`, `load_glyph(data, char)`. Reads one simple (non-composite) TrueType glyph with read-fonts 0.41. Quadratic only. One unit test |
-| `rust/crates/fontworks-app` | GPUI 0.2.2 window: title bar, sidebar, sheet, title block, status bar (`workbench.rs`); glyph canvas with metrics, dimensions, point hit-testing and dragging (`canvas.rs`); v2 tokens (`theme.rs`). One unit test |
-| Verified | App renders Georgia `a` (76 points, 2 contours, advance 1032) matching the editor draft |
-| Not verified | Point dragging with a real mouse. Only the hit-test and coordinate round-trip unit test covers it |
+| `rust/crates/fontworks-core` | `Font` with every glyph by name (`font.rs`), UFO point types with cubic and quadratic paths (`outline.rs`), TTF/OTF read through read-fonts 0.47 and skrifa 0.50 and TTF write through write-fonts 0.56 (`binary.rs`), UFO read and write through norad 0.19 (`ufo.rs`), undo/redo and save state (`document.rs`). Composites stay references and resolve for drawing. 3 tests, including the M1 round trip on TTF and UFO |
+| `rust/crates/fontworks-app` | GPUI 0.2.2. Glyphs screen with category rows packed to the window and virtualized with `uniform_list`, filters for edited, empty, composite and writing system, and an inspector (`overview.rs`). Drawing screen with glyph tabs; each drag is one undo step (`canvas.rs`). Open, Save, Save as UFO, Undo, Redo, Close glyph in the menu bar and on Cmd keys (`workbench.rs`, `main.rs`). 1 test |
+| Verified (M1) | With real mouse and key events on a copy of Georgia: double-click `a`, drag a point, Cmd-Z restores it, drag again, Cmd-S, relaunch, and the point is where it was left. CoreText loads the saved TTF (1,134 glyphs). Cmd-Shift-S wrote `Georgia.ufo` (1,134 glifs); a drag in the UFO saved and survived a relaunch. Overview inspector for `a` reads width 1032, left 80, right 26, the same figures as the draft |
+| Not verified | CFF (`.otf`) fonts in the app; only the code path exists, saved as UFO. Variable TTFs: `gvar` is copied unchanged, so editing a variable font's outline is unsafe. `hdmx`/`LTSH` stay stale if an advance changes (no advance editing yet) |
 | Legacy C/C++ | Untouched. `fontforge/` 247k lines, `fontforgeexe/` 197k, `gdraw/` 38k, `gutils/` 5k |
 
 Run it:
@@ -83,12 +83,13 @@ Port by hand: `sfd.cpp` (the SFD reader, so existing FontForge projects open), v
 
 Each milestone ends in a state the user can test in the app on a real font. Do not start the next one until the current one meets its criteria.
 
-**M1: open, browse, edit, save**
+**M1: open, browse, edit, save** (done 27 Nov 2026)
 
 - Core model: replace `FontFile` + single `Glyph` with a `Font` holding every glyph by name, its Unicode values, advance, contours and components. Use UFO point types (`move`, `line`, `curve`, `qcurve`, `offcurve`) so cubic (CFF, UFO) and quadratic (glyf) outlines share one model. `Contour::path` must emit `CubicTo` as well as `QuadTo`.
 - Load TTF/OTF through read-fonts, including composites (resolve components for drawing, keep them as references for editing). Load UFO through norad.
 - Overview screen per `?s=overview`: virtualized glyph grid, selection, opening a glyph into Drawing.
 - Save UFO through norad. Save TTF through write-fonts or by compiling with fontc; pick one and record why in this file.
+  - Decision: write-fonts. Saving rebuilds only `glyf`, `loca`, `hmtx`, `hhea`, `head` and `maxp` and copies every other table byte for byte; unedited glyphs keep their instructions, and edited glyphs keep theirs while the point count is unchanged. fontc compiles from sources, so it would drop hinting, `GPOS`, `GSUB` and any table it doesn't generate from a binary. fontc stays the plan for M6 export from UFO sources. CFF fonts save as a UFO beside the original.
 - Undo and redo for point moves.
 - Done when: open a UFO and a TTF, browse every glyph, drag a point, undo it, drag again, save, reopen, and the change is there.
 
@@ -113,6 +114,7 @@ Each milestone ends in a state the user can test in the app on a real font. Do n
 - Keep the `runtime_shaders` feature on gpui for dev builds; the Metal Toolchain is not installed. Release builds need `xcodebuild -downloadComponent MetalToolchain` first.
 - `fontworks-core` has no UI dependency. All font logic and tests live there; the app crate only draws and handles input.
 - Tests: run one crate's test at a time in a single process (`cargo test -p fontworks-core <name>`). Never run the whole workspace suite locally.
+- Driving the app: synthetic CGEvents work once the window is frontmost (`osascript` with System Events, `set frontmost of (first process whose unix id is PID)`). Window bounds come from `CGWindowListCopyWindowInfo`; one point is one CG unit.
 - Visual check: build, launch the app, find its window number with a `CGWindowListCopyWindowInfo` Swift script (owner `fontworks-app`), capture it with `screencapture -x -o -l<ID> out.png`, and compare against the draft PNG. Synara's computer tools have failed in this setup with `caller_turn_inactive`.
 - Render drafts headless with `chrome-headless-shell` (from `npx -y playwright@1.57.0 install chromium-headless-shell`): `--headless --disable-gpu --hide-scrollbars --force-device-scale-factor=2 --window-size=1440,900 --virtual-time-budget=3000 --screenshot=OUT "file://.../drafts.html?s=NAME"`.
 - Git: branch from `master` for each milestone, Conventional Commits, stage only intended files, no AI attribution or `Co-Authored-By` lines. No worktrees.
