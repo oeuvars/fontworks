@@ -131,6 +131,19 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
         italic_angle: num("ItalicAngle").unwrap_or(0.0),
         use_typo_metrics: false,
         vhea: None,
+        ps: {
+            // Private lines read `Key length [values]`.
+            let private = |key: &str| -> Vec<f32> {
+                lines
+                    .iter()
+                    .take_while(|l| !l.starts_with("BeginChars:"))
+                    .find_map(|l| l.strip_prefix(key).filter(|r| r.starts_with(' ')))
+                    .and_then(|r| Some(r[r.find('[')? + 1..r.find(']')?].split_whitespace().filter_map(|t| t.parse().ok()).collect()))
+                    .unwrap_or_default()
+            };
+            let either = |a: &str, b: &str| Some(private(a)).filter(|v| !v.is_empty()).unwrap_or_else(|| private(b));
+            crate::pshints::PsHints { blue_values: private("BlueValues"), other_blues: private("OtherBlues"), stem_snap_h: either("StemSnapH", "StdHW"), stem_snap_v: either("StemSnapV", "StdVW") }
+        },
     };
 
     // Glyph blocks: StartChar … EndChar.
@@ -301,6 +314,7 @@ mod tests {
         assert!(a.contours.iter().all(|c| c.is_closed()) && !a.contours.is_empty());
         assert!(a.contours.iter().flat_map(|c| &c.points).any(|p| p.typ == PointType::Curve));
 
+        assert_eq!(amb.info.ps.blue_values, vec![-19.0, 0.0, 502.0, 517.0, 750.0, 768.0]);
         // `Kerns:` lines point at encoding slots: A kerns T (slot 84) by −80.
         let cal = load(&Path::new(DIR).join("Caliban.sfd")).unwrap();
         assert_eq!(cal.kerning.value("A", "T"), -80.0);

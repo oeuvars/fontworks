@@ -27,6 +27,7 @@ enum Run {
     Merge,
     /// Kerns A–Z (`true`) or a–z against HH or nn.
     AutoKern(bool),
+    MeasureHints,
 }
 
 /// Commands that take a value typed after their keyword: `scale 120`,
@@ -90,7 +91,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 32] = [
+const COMMANDS: [Command; 33] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Correct direction", keys: "", run: Run::Glyph(|_, g, q| ops::correct_direction(g, q)) },
     Command { group: "Outline", name: "Add extrema", keys: "", run: Run::Glyph(|_, g, _| { ops::add_extrema(g); }) },
@@ -117,6 +118,7 @@ const COMMANDS: [Command; 32] = [
     Command { group: "Spacing", name: "Center in width", keys: "", run: Run::Glyph(|f, g, _| center(f, g)) },
     Command { group: "Spacing", name: "Auto kern capitals", keys: "", run: Run::AutoKern(true) },
     Command { group: "Spacing", name: "Auto kern lowercase", keys: "", run: Run::AutoKern(false) },
+    Command { group: "Hints", name: "Measure PostScript hints", keys: "", run: Run::MeasureHints },
     Command { group: "Layers", name: "Copy foreground to background", keys: "", run: Run::Glyph(|_, g, _| g.background = g.contours.clone()) },
     Command { group: "Layers", name: "Swap foreground and background", keys: "", run: Run::Glyph(|_, g, _| std::mem::swap(&mut g.contours, &mut g.background)) },
     Command { group: "Layers", name: "Clear background", keys: "", run: Run::Glyph(|_, g, _| g.background.clear()) },
@@ -273,6 +275,17 @@ impl Workbench {
                 self.message = Some((format!("Auto kern: {n} pairs; pairs already kerned were kept"), false));
             }
             Run::Merge => self.pending_merge = true,
+            Run::MeasureHints => {
+                let ps = self.doc.update(cx, |doc, cx| {
+                    let ps = fontworks_core::pshints::measure(&doc.font);
+                    doc.set_info(fontworks_core::info::Info { ps: ps.clone(), ..doc.font.info.clone() });
+                    cx.notify();
+                    ps
+                });
+                let list = fontworks_core::pshints::list_text;
+                self.message = Some((format!("{} blue zones, horizontal stems {}, vertical stems {}", ps.blue_values.len() / 2, list(&ps.stem_snap_h), list(&ps.stem_snap_v)), false));
+                self.go(Screen::Info, cx);
+            }
         }
         cx.notify();
     }

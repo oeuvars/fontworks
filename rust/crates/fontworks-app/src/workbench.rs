@@ -93,6 +93,8 @@ pub struct Workbench {
     program: instructions::Program,
     /// The line and reason the last instruction text failed to assemble.
     program_error: Option<(usize, String)>,
+    /// Stem width histograms (vertical, horizontal) at a document revision.
+    histograms: Option<(u64, Vec<(i32, usize)>, Vec<(i32, usize)>)>,
     ppem: u16,
     palette: Option<palette::Palette>,
     clipboard: Option<fontworks_core::Glyph>,
@@ -133,6 +135,7 @@ impl Workbench {
             scripts: scripts::Library::default(),
             program: instructions::Program::Glyph,
             program_error: None,
+            histograms: None,
             ppem: 24,
             palette: None,
             clipboard: None,

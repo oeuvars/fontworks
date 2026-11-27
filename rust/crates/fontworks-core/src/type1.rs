@@ -351,6 +351,26 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
     let bbox = numbers("/FontBBox");
     let family = string("/FamilyName").or_else(|| string("/FontName")).unwrap_or_else(|| path.file_stem().map_or("Type 1".into(), |s| s.to_string_lossy().into_owned()));
     let weight = string("/Weight").unwrap_or_else(|| "Regular".into());
+    // Hint values live in the decrypted private dictionary.
+    let private_numbers = |key: &str| -> Vec<f32> {
+        find(&private, key.as_bytes(), 0).map_or(Vec::new(), |at| {
+            let rest = &private[at + key.len()..];
+            let open = rest.iter().position(|b| *b == b'[' || *b == b'{');
+            let close = rest.iter().position(|b| *b == b']' || *b == b'}');
+            match (open, close) {
+                (Some(o), Some(c)) if o < c && rest[..o].iter().all(u8::is_ascii_whitespace) => {
+                    String::from_utf8_lossy(&rest[o + 1..c]).split_whitespace().filter_map(|t| t.parse().ok()).collect()
+                }
+                _ => Vec::new(),
+            }
+        })
+    };
+    let ps = crate::pshints::PsHints {
+        blue_values: private_numbers("/BlueValues"),
+        other_blues: private_numbers("/OtherBlues"),
+        stem_snap_h: { let v = private_numbers("/StemSnapH"); if v.is_empty() { private_numbers("/StdHW") } else { v } },
+        stem_snap_v: { let v = private_numbers("/StemSnapV"); if v.is_empty() { private_numbers("/StdVW") } else { v } },
+    };
     let mut font = Font::new(Info::default(), String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::default());
     let top = |name: &str| font.index_of(name).and_then(|i| font.bounds(i)).map(|b| b.3);
     let (ascent, descent) = (bbox.get(3).copied().unwrap_or(upm * 0.8), bbox.get(1).copied().unwrap_or(-upm * 0.2));
@@ -370,6 +390,7 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
         cap_height: top("H").unwrap_or(ascent * 0.9),
         x_height: top("x").unwrap_or(ascent * 0.6),
         italic_angle: numbers("/ItalicAngle").first().copied().unwrap_or(0.0),
+        ps,
         ..Default::default()
     };
     font.set_info(info);
@@ -389,6 +410,9 @@ mod tests {
         assert_eq!(font.info.units_per_em, 1000.0);
         let o = font.index_of_char('o').unwrap();
         assert_eq!(font.glyphs[o].contours.len(), 2, "o has a counter");
+        // Hint values come from the private dictionary.
+        assert!(font.info.ps.blue_values.len() >= 4 && font.info.ps.blue_values[1] == 0.0, "{:?}", font.info.ps);
+        assert!(!font.info.ps.stem_snap_v.is_empty());
         assert!(font.glyphs[o].advance > 400.0 && font.glyphs[o].advance < 700.0);
         let b = font.bounds(font.index_of_char('H').unwrap()).unwrap();
         assert!((650.0..800.0).contains(&b.3), "cap height {}", b.3);

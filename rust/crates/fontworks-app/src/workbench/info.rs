@@ -31,7 +31,8 @@ impl Workbench {
             _ => None,
         };
         let value = info.get(field);
-        let shown = if value.parse::<f32>().is_ok() { value.replace('-', "−") } else { value.clone() };
+        let numeric = !value.is_empty() && value.split_whitespace().all(|t| t.parse::<f32>().is_ok());
+        let shown = if numeric { value.replace('-', "−") } else { value.clone() };
         div()
             .id(SharedString::from(format!("field-{field:?}")))
             .flex_1()
@@ -80,18 +81,59 @@ impl Workbench {
             )
     }
 
-    pub(super) fn info_screen(&self, cx: &Context<Self>) -> AnyElement {
+    /// Bars of how often each stem width occurs, with the stem values the
+    /// font keeps drawn in ink.
+    fn histogram_row(title: &str, counts: &[(i32, usize)], kept: &[f32]) -> impl IntoElement {
+        let peak = counts.iter().map(|c| c.1).max().unwrap_or(1).max(1);
+        // Widths that occur at least a fiftieth as often as the commonest.
+        let shown: Vec<(i32, usize)> = counts.iter().copied().filter(|c| c.1 * 50 >= peak).collect();
+        let (lo, hi) = (shown.first().map_or(0, |c| c.0), shown.last().map_or(0, |c| c.0));
+        let count = |w: i32| shown.iter().find(|c| c.0 == w).map_or(0, |c| c.1);
+        div()
+            .flex()
+            .items_end()
+            .gap(px(16.0))
+            .py(px(8.0))
+            .child(div().w(px(120.0)).flex_none().text_color(theme::lead()).child(title.to_string()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().h(px(56.0)).flex().items_end().gap(px(1.0)).children((lo..=hi).map(|w| {
+                        let on = kept.iter().any(|k| k.round() as i32 == w);
+                        div().flex_1().max_w(px(4.0)).h(px(56.0 * count(w) as f32 / peak as f32)).bg(if on { theme::ink().into() } else { theme::faded(theme::blue(), 0.5) })
+                    })))
+                    .child(div().flex().justify_between().text_size(px(11.0)).text_color(theme::lead()).child(lo.to_string()).child(hi.to_string())),
+            )
+    }
+
+    pub(super) fn info_screen(&mut self, cx: &Context<Self>) -> AnyElement {
+        let revision = self.doc.read(cx).revision();
+        if self.histograms.as_ref().is_none_or(|h| h.0 != revision) {
+            let font = &self.doc.read(cx).font;
+            let collect = |h: std::collections::BTreeMap<i32, usize>| h.into_iter().collect::<Vec<_>>();
+            self.histograms = Some((revision, collect(fontworks_core::pshints::histogram(font, false)), collect(fontworks_core::pshints::histogram(font, true))));
+        }
+        let (_, vertical, horizontal) = self.histograms.clone().unwrap_or_default();
         let info = &self.doc.read(cx).font.info;
         let notes: Vec<String> = info.problems().into_iter().map(|(_, n)| n).collect();
         let form = div()
+            .id("info-form")
             .flex_1()
             .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
             .px(px(40.0))
             .py(px(30.0))
             .child(div().text_size(px(30.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child(info.family.clone()))
             .child(self.section("Names", &Field::NAMES, 3, cx))
             .child(self.section("Vertical metrics", &Field::METRICS, 4, cx))
             .children(notes.into_iter().map(|n| div().pt(px(6.0)).italic().text_color(theme::red()).child(n)))
+            .child(self.section("PostScript hints", &Field::POSTSCRIPT, 2, cx))
+            .child(Self::histogram_row("Vertical stems", &vertical, &info.ps.stem_snap_v))
+            .child(Self::histogram_row("Horizontal stems", &horizontal, &info.ps.stem_snap_h))
             .child(self.section("Legal", &Field::LEGAL, 2, cx));
         div()
             .size_full()

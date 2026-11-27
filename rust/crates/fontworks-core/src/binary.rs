@@ -70,6 +70,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         x_height: o(&|o| o.sx_height().unwrap_or(0) as f32, 0.0),
         italic_angle: font.post().map_or(0.0, |p| p.italic_angle().to_f64() as f32),
         use_typo_metrics: o(&|o| f32::from(u8::from(o.fs_selection().bits() & (1 << 7) != 0)), 0.0) > 0.0,
+        ps: Default::default(),
         vhea: font.vhea().ok().map(|v| [v.ascender().to_i16() as f32, v.descender().to_i16() as f32, v.line_gap().to_i16() as f32]),
     };
     let count = font.maxp()?.num_glyphs() as u32;

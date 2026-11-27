@@ -29,6 +29,7 @@ pub struct Info {
     /// vhea ascender, descender and line gap; all three set means the font
     /// has vertical metrics, and export writes vhea and vmtx.
     pub vhea: Option<[f32; 3]>,
+    pub ps: crate::pshints::PsHints,
 }
 
 /// Every editable field, in screen order, grouped by section.
@@ -55,6 +56,10 @@ pub enum Field {
     VheaAscender,
     VheaDescender,
     VheaLineGap,
+    BlueValues,
+    OtherBlues,
+    StemSnapH,
+    StemSnapV,
     Copyright,
     License,
 }
@@ -78,6 +83,7 @@ impl Field {
         Field::VheaDescender,
         Field::VheaLineGap,
     ];
+    pub const POSTSCRIPT: [Field; 4] = [Field::BlueValues, Field::OtherBlues, Field::StemSnapH, Field::StemSnapV];
     pub const LEGAL: [Field; 2] = [Field::Copyright, Field::License];
 
     pub fn label(self) -> &'static str {
@@ -103,6 +109,10 @@ impl Field {
             Field::VheaAscender => "vhea ascender",
             Field::VheaDescender => "vhea descender",
             Field::VheaLineGap => "vhea line gap",
+            Field::BlueValues => "Blue values",
+            Field::OtherBlues => "Other blues",
+            Field::StemSnapH => "Horizontal stems",
+            Field::StemSnapV => "Vertical stems",
             Field::Copyright => "Copyright",
             Field::License => "License",
         }
@@ -125,6 +135,7 @@ impl Info {
             Field::License => self.license.clone(),
             Field::UseTypoMetrics => if self.use_typo_metrics { "On" } else { "Off" }.to_string(),
             Field::VheaAscender | Field::VheaDescender | Field::VheaLineGap => self.vhea.map_or(String::new(), |v| num(v[Self::vhea_slot(f)])),
+            Field::BlueValues | Field::OtherBlues | Field::StemSnapH | Field::StemSnapV => crate::pshints::list_text(self.ps_list(f)),
             f => num(*self.number(f).expect("numeric field")),
         }
     }
@@ -145,6 +156,15 @@ impl Info {
             Field::ItalicAngle => &self.italic_angle,
             _ => return None,
         })
+    }
+
+    fn ps_list(&self, f: Field) -> &Vec<f32> {
+        match f {
+            Field::BlueValues => &self.ps.blue_values,
+            Field::OtherBlues => &self.ps.other_blues,
+            Field::StemSnapH => &self.ps.stem_snap_h,
+            _ => &self.ps.stem_snap_v,
+        }
     }
 
     fn vhea_slot(f: Field) -> usize {
@@ -185,6 +205,27 @@ impl Info {
                     "off" | "no" | "false" | "0" => false,
                     _ => return Err("Use typo metrics is On or Off".into()),
                 }
+            }
+            Field::BlueValues | Field::OtherBlues | Field::StemSnapH | Field::StemSnapV => {
+                let v = crate::pshints::parse_list(text).map_err(|e| format!("{}: {e}", f.label()))?;
+                let zones = matches!(f, Field::BlueValues | Field::OtherBlues);
+                if zones && (v.len() % 2 != 0 || v.windows(2).any(|w| w[0] > w[1])) {
+                    return Err(format!("{} are bottom and top pairs, ascending", f.label()));
+                }
+                let max = match f {
+                    Field::BlueValues => 14,
+                    Field::OtherBlues => 10,
+                    _ => 12,
+                };
+                if v.len() > max {
+                    return Err(format!("{} holds at most {max} numbers", f.label()));
+                }
+                *match f {
+                    Field::BlueValues => &mut self.ps.blue_values,
+                    Field::OtherBlues => &mut self.ps.other_blues,
+                    Field::StemSnapH => &mut self.ps.stem_snap_h,
+                    _ => &mut self.ps.stem_snap_v,
+                } = v;
             }
             Field::VheaAscender | Field::VheaDescender | Field::VheaLineGap => {
                 // Empty clears all three: the font drops vertical metrics.
@@ -257,6 +298,7 @@ impl Info {
     }
 
     pub(crate) fn from_ufo(i: &norad::FontInfo) -> Info {
+        let list = |v: &Option<Vec<f64>>| v.as_ref().map_or(Vec::new(), |v| v.iter().map(|x| *x as f32).collect());
         let upm = i.units_per_em.map_or(1000.0, |u| u.as_f64() as f32);
         let asc = i.ascender.unwrap_or(upm as f64 * 0.75) as f32;
         let desc = i.descender.unwrap_or(-(upm as f64) * 0.25) as f32;
@@ -287,6 +329,12 @@ impl Info {
             vhea: match (i.open_type_vhea_vert_typo_ascender, i.open_type_vhea_vert_typo_descender, i.open_type_vhea_vert_typo_line_gap) {
                 (Some(a), Some(d), Some(g)) => Some([a as f32, d as f32, g as f32]),
                 _ => None,
+            },
+            ps: crate::pshints::PsHints {
+                blue_values: list(&i.postscript_blue_values),
+                other_blues: list(&i.postscript_other_blues),
+                stem_snap_h: list(&i.postscript_stem_snap_h),
+                stem_snap_v: list(&i.postscript_stem_snap_v),
             },
         }
     }
@@ -325,6 +373,11 @@ impl Info {
         i.open_type_os2_selection = Some(sel);
         let [a, d, g] = self.vhea.map_or([None; 3], |v| v.map(|x| Some(x.round() as i32)));
         (i.open_type_vhea_vert_typo_ascender, i.open_type_vhea_vert_typo_descender, i.open_type_vhea_vert_typo_line_gap) = (a, d, g);
+        let list = |v: &[f32]| (!v.is_empty()).then(|| v.iter().map(|x| *x as f64).collect());
+        i.postscript_blue_values = list(&self.ps.blue_values);
+        i.postscript_other_blues = list(&self.ps.other_blues);
+        i.postscript_stem_snap_h = list(&self.ps.stem_snap_h);
+        i.postscript_stem_snap_v = list(&self.ps.stem_snap_v);
     }
 }
 
@@ -349,5 +402,8 @@ mod tests {
         assert_eq!(i.vhea, Some([500.0, -500.0, 100.0]));
         i.set(Field::VheaAscender, "").unwrap();
         assert_eq!((i.vhea, i.get(Field::VheaDescender)), (None, String::new()));
+        i.set(Field::BlueValues, "−12 0 500 512").unwrap();
+        assert_eq!(i.get(Field::BlueValues), "-12 0 500 512");
+        assert!(i.set(Field::BlueValues, "0 -12").is_err() && i.set(Field::OtherBlues, "-200").is_err());
     }
 }

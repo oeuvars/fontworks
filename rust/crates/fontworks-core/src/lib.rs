@@ -14,6 +14,7 @@ pub mod layout;
 pub mod legacy;
 pub mod ops;
 pub mod problems;
+pub mod pshints;
 pub mod script;
 mod font;
 mod outline;
