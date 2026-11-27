@@ -1,0 +1,120 @@
+# Fontworks gameplan
+
+Fontworks moves FontForge to Rust, with a GPUI interface drawn from the v2 drafting-sheet design. Part 1 is the short version. Part 2 is the working brief for agents.
+
+---
+
+## Part 1: the short version
+
+**Where it stands (27 Nov 2026)**
+
+- The v2 design is finished: 14 mockup screens in `../fontworks-ui-drafts/v2/`.
+- The Rust app opens one letter from a TTF file and draws it like the drafts. You can click and drag its points.
+- Nothing saves yet. Only the Drawing screen exists.
+- None of FontForge's C/C++ (about 488,000 lines) has moved yet.
+
+**How we get there**
+
+- Use existing Rust font libraries where they exist. Port FontForge code only where nothing exists.
+- Every step ends with something you can open and try.
+
+**The steps, in order**
+
+1. Open a whole font (TTF or UFO), see every glyph, edit one, save it.
+2. Drawing tools: pen, add and delete points, undo.
+3. Spacing and kerning.
+4. Font info, features and the preview text.
+5. Masters and variable fonts.
+6. Problems, export, bitmaps and scripts.
+7. Open old FontForge `.sfd` files and the rest of what FontForge does.
+
+**How to tell a step is done**
+
+- You can do the thing in the app yourself, on a real font.
+- A screenshot of it matches the draft for that screen.
+- It's committed and pushed.
+
+---
+
+## Part 2: agent brief
+
+### Objective
+
+Replace FontForge (C/C++ in `fontforge/`, `fontforgeexe/`, `gdraw/`, `gutils/`) with a Rust workspace in `rust/`, using GPUI for the interface on macOS, Windows and Linux. The visual spec is the v2 drafting-sheet design at `/Users/oeuvars/Documents/fontworks-ui-drafts/v2/drafts.html` (open with `?s=<screen>`; PNG renders sit beside it). The drafts folder is outside this repo and not under git.
+
+### Current state
+
+| Area | State |
+| --- | --- |
+| Mockups | 14 v2 screens rendered: start, overview, editor, kerning, info, features, masters, preview, problems, scripts, bitmaps, export, prefs, palette |
+| `rust/crates/fontworks-core` | `Point`, `Contour`, `PathEl`, `Metrics`, `Glyph`, `FontFile`, `LoadError`, `load_glyph(data, char)`. Reads one simple (non-composite) TrueType glyph with read-fonts 0.41. Quadratic only. One unit test |
+| `rust/crates/fontworks-app` | GPUI 0.2.2 window: title bar, sidebar, sheet, title block, status bar (`workbench.rs`); glyph canvas with metrics, dimensions, point hit-testing and dragging (`canvas.rs`); v2 tokens (`theme.rs`). One unit test |
+| Verified | App renders Georgia `a` (76 points, 2 contours, advance 1032) matching the editor draft |
+| Not verified | Point dragging with a real mouse. Only the hit-test and coordinate round-trip unit test covers it |
+| Legacy C/C++ | Untouched. `fontforge/` 247k lines, `fontforgeexe/` 197k, `gdraw/` 38k, `gutils/` 5k |
+
+Run it:
+
+```sh
+cd rust
+~/.cargo/bin/cargo run -p fontworks-app -- /System/Library/Fonts/Supplemental/Georgia.ttf a
+```
+
+### Strategy
+
+Do not translate FontForge line by line. Most of its file-format and compile work already exists as maintained Rust crates. Build on them and port FontForge code only for behavior with no crate equivalent.
+
+Candidate crates. Check each version and API before adopting, and pin versions that agree with each other (read-fonts must match the version skrifa pulls in):
+
+| Need | Candidate | Replaces in FontForge |
+| --- | --- | --- |
+| Read OpenType | `read-fonts`, `skrifa` (fontations) | `parsettf.c` |
+| Write OpenType | `write-fonts` (fontations) | `tottf.c` |
+| UFO and designspace | `norad` | `ufo.c` |
+| Compile sources to fonts | `fontc` | `tottf.c`, `splinesave.c` for export |
+| Feature files | `fea-rs` | `featurefile.c` |
+| Curve math | `kurbo` | `splineutil.c`, `splineutil2.c` |
+| Shaping for preview | `harfrust` or `rustybuzz` | none (FontForge uses its own) |
+| Boolean ops (remove overlap) | `linesweeper` or a port | `splineoverlap.c` |
+
+Port by hand: `sfd.cpp` (the SFD reader, so existing FontForge projects open), validation checks behind the Problems screen, and any autohint or stem logic still wanted after looking at `ttfautohint`.
+
+### Milestones
+
+Each milestone ends in a state the user can test in the app on a real font. Do not start the next one until the current one meets its criteria.
+
+**M1: open, browse, edit, save**
+
+- Core model: replace `FontFile` + single `Glyph` with a `Font` holding every glyph by name, its Unicode values, advance, contours and components. Use UFO point types (`move`, `line`, `curve`, `qcurve`, `offcurve`) so cubic (CFF, UFO) and quadratic (glyf) outlines share one model. `Contour::path` must emit `CubicTo` as well as `QuadTo`.
+- Load TTF/OTF through read-fonts, including composites (resolve components for drawing, keep them as references for editing). Load UFO through norad.
+- Overview screen per `?s=overview`: virtualized glyph grid, selection, opening a glyph into Drawing.
+- Save UFO through norad. Save TTF through write-fonts or by compiling with fontc; pick one and record why in this file.
+- Undo and redo for point moves.
+- Done when: open a UFO and a TTF, browse every glyph, drag a point, undo it, drag again, save, reopen, and the change is there.
+
+**M2: drawing tools**
+
+- Tool strip and text strip from the editor draft. Pen, add point, delete point, toggle smooth/corner, select by marquee, nudge with arrow keys.
+- Performance: dragging on a 2,000-point glyph holds 60 fps. Measure it; don't estimate.
+
+**M3: spacing and kerning** per `?s=kerning`. Sidebearing edits, kerning pairs and groups, written back to UFO `kerning.plist` and `groups.plist`.
+
+**M4: font info, features, preview** per `?s=info`, `?s=features`, `?s=preview`. Features parsed and checked with fea-rs. Preview shapes text with the font being edited.
+
+**M5: masters** per `?s=masters`. Designspace via norad, master switching in the title bar, compatibility checks, interpolated preview.
+
+**M6: problems, export, bitmaps, scripts** per their drafts. Export compiles with fontc. Scripts needs a decision on the scripting language (Python compatibility with FontForge's API vs. something embedded); record the decision here before building.
+
+**M7: FontForge parity.** SFD import, legacy formats, the remaining FontForge menu commands the user still wants. Make the list from FontForge's menus first, then cut it with the user.
+
+### Working rules
+
+- Cargo is at `~/.cargo/bin/cargo` (1.100.0); call it by full path. rustfmt is not installed.
+- Keep the `runtime_shaders` feature on gpui for dev builds; the Metal Toolchain is not installed. Release builds need `xcodebuild -downloadComponent MetalToolchain` first.
+- `fontworks-core` has no UI dependency. All font logic and tests live there; the app crate only draws and handles input.
+- Tests: run one crate's test at a time in a single process (`cargo test -p fontworks-core <name>`). Never run the whole workspace suite locally.
+- Visual check: build, launch the app, find its window number with a `CGWindowListCopyWindowInfo` Swift script (owner `fontworks-app`), capture it with `screencapture -x -o -l<ID> out.png`, and compare against the draft PNG. Synara's computer tools have failed in this setup with `caller_turn_inactive`.
+- Render drafts headless with `chrome-headless-shell` (from `npx -y playwright@1.57.0 install chromium-headless-shell`): `--headless --disable-gpu --hide-scrollbars --force-device-scale-factor=2 --window-size=1440,900 --virtual-time-budget=3000 --screenshot=OUT "file://.../drafts.html?s=NAME"`.
+- Git: branch from `master` for each milestone, Conventional Commits, stage only intended files, no AI attribution or `Co-Authored-By` lines. No worktrees.
+- Leave the C/C++ tree alone until a milestone needs to read it as a reference. Delete it only after M7 and with the user's approval.
+- Report each milestone with what was verified (and how) separately from what was not.
