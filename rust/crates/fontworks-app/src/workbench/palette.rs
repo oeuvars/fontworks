@@ -7,6 +7,7 @@ use fontworks_core::{Font, Glyph};
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
 use super::{Editing, Screen, Workbench};
+use fontworks_core::encoding;
 use crate::textedit::TextEdit;
 use crate::theme;
 
@@ -36,6 +37,8 @@ enum Run {
     /// Respaces A–Z (`true`) or a–z against H or n.
     AutoWidth(bool),
     MeasureHints,
+    /// Font-wide encoding work; returns how many glyphs changed.
+    Encoding(fn(&mut Font) -> usize),
     /// Adds small capitals, superiors or inferiors as new glyphs.
     Scaled(ops::ScaledSet),
 }
@@ -125,7 +128,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 46] = [
+const COMMANDS: [Command; 51] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
     Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
@@ -163,6 +166,14 @@ const COMMANDS: [Command; 46] = [
     Command { group: "Layers", name: "Copy foreground to background", keys: "", run: Run::Glyph(|_, g, _| g.background = g.contours.clone()) },
     Command { group: "Layers", name: "Swap foreground and background", keys: "", run: Run::Glyph(|_, g, _| std::mem::swap(&mut g.contours, &mut g.background)) },
     Command { group: "Layers", name: "Clear background", keys: "", run: Run::Glyph(|_, g, _| g.background.clear()) },
+    Command { group: "Encoding", name: "Rename glyphs to AGL names", keys: "", run: Run::Encoding(|f| encoding::rename_all(f, encoding::Names::Friendly)) },
+    Command { group: "Encoding", name: "Rename glyphs to uniXXXX names", keys: "", run: Run::Encoding(|f| encoding::rename_all(f, encoding::Names::Production)) },
+    Command { group: "Encoding", name: "Sort glyphs by Unicode", keys: "", run: Run::Encoding(|f| {
+        encoding::sort_by_unicode(f);
+        f.glyphs.len()
+    }) },
+    Command { group: "Encoding", name: "Add glyphs for Latin-1", keys: "", run: Run::Encoding(|f| encoding::add_missing(f, encoding::Encoding::Latin1)) },
+    Command { group: "Encoding", name: "Add glyphs for Windows-1252", keys: "", run: Run::Encoding(|f| encoding::add_missing(f, encoding::Encoding::Windows1252)) },
     Command { group: "Glyphs", name: "Delete glyph", keys: "", run: Run::DeleteGlyph },
     Command { group: "Glyphs", name: "Merge glyphs from a font…", keys: "", run: Run::Merge },
     Command { group: "Glyphs", name: "Compare with a font…", keys: "", run: Run::Compare },
@@ -374,6 +385,13 @@ impl Workbench {
                     n
                 });
                 self.message = Some((format!("Auto width: {n} glyphs respaced against {}", if caps { "H" } else { "n" }), false));
+            }
+            Run::Encoding(op) => {
+                let n = self.doc.update(cx, |doc, cx| {
+                    cx.notify();
+                    doc.restructure(|f| Ok::<_, String>(op(f))).unwrap_or(0)
+                });
+                self.message = Some((format!("{}: {n} glyphs", command.name), false));
             }
             Run::Scaled(set) => {
                 let r = self.doc.update(cx, |doc, cx| {

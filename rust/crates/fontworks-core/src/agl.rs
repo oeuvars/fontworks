@@ -1659,3 +1659,8 @@ pub fn standard_encoding(code: usize) -> Option<&'static str> {
         _ => HIGH.iter().find(|(c, _)| *c == code).map(|(_, n)| *n),
     }
 }
+
+/// The friendly name for a character, when the table has one.
+pub fn name(c: char) -> Option<&'static str> {
+    NAMES.iter().find(|(_, u)| *u == c as u32).map(|(n, _)| *n)
+}

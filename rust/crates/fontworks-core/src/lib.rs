@@ -6,6 +6,7 @@ pub mod bitmaps;
 mod document;
 pub mod compare;
 pub mod edit;
+pub mod encoding;
 pub mod export;
 pub mod family;
 pub mod hinting;
