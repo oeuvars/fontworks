@@ -30,7 +30,7 @@ use std::fmt;
 use std::path::Path;
 
 pub use document::Document;
-pub use font::{Anchor, Category, Cid, Component, Font, Format, Glyph, Metrics, Source};
+pub use font::{Anchor, BACKGROUND, Category, Cid, Component, Font, Format, Glyph, Metrics, Source};
 pub use outline::{Contour, PathEl, Point, PointType};
 
 #[derive(Debug)]

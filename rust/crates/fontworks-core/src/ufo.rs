@@ -22,7 +22,8 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     let info = Info::from_ufo(&ufo.font_info);
     let order = glyph_order(&ufo);
     let layer = ufo.default_layer();
-    let background = ufo.layers.get("public.background");
+    let background = ufo.layers.get(crate::font::BACKGROUND);
+    let named: Vec<&norad::Layer> = ufo.layers.iter().filter(|l| !l.is_default() && l.name().as_str() != crate::font::BACKGROUND).collect();
     let glyphs = order
         .iter()
         .filter_map(|n| layer.get_glyph(n))
@@ -34,6 +35,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
             vertical_origin: g.lib.get("public.verticalOrigin").and_then(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64))).map(|v| v as f32),
             contours: contours_in(&g.contours),
             background: background.and_then(|l| l.get_glyph(g.name())).map_or_else(Vec::new, |b| contours_in(&b.contours)),
+            layers: named.iter().filter_map(|l| l.get_glyph(g.name()).map(|b| (l.name().to_string(), contours_in(&b.contours)))).collect(),
             mark: g.lib.get("public.markColor").and_then(|v| v.as_string()).map(str::to_string),
             components: g
                 .components
@@ -68,6 +70,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     let vkerning = ufo.lib.get(crate::kerning::vertical::LIB_KEY).map(crate::kerning::vertical::from_plist).unwrap_or_default();
     let programs = ufo.lib.get(crate::hinting::FONT_KEY).and_then(crate::hinting::Programs::from_plist);
     let strikes = ufo.lib.get(crate::bitmaps::LIB_KEY).map(crate::bitmaps::from_plist).unwrap_or_default();
+    let layers = named.iter().map(|l| l.name().to_string()).collect();
     let mut font = Font::new(
         info,
         features,
@@ -78,6 +81,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
         kerning,
     );
     font.strikes = strikes;
+    font.layers = layers;
     font.vkerning = vkerning;
     font.programs = programs;
     (font.math, font.base, font.cid) = (math, base, cid);
@@ -175,25 +179,35 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
     gone.iter().for_each(|n| {
         layer.remove_glyph(n);
     });
-    let backgrounds: Vec<norad::Glyph> = font
-        .glyphs
-        .iter()
-        .filter(|g| !g.background.is_empty())
-        .map(|g| {
-            let mut b = norad::Glyph::new(&g.name);
-            b.width = g.advance as f64;
-            b.contours = contours_out(&g.background);
-            b
-        })
-        .collect();
-    if !backgrounds.is_empty() || ufo.layers.get("public.background").is_some() {
-        let layer = ufo.layers.get_or_create_layer("public.background").map_err(|e| SaveError::Write(e.to_string()))?;
+    // Every non-default layer is rewritten from the model. A layer the
+    // model no longer draws on keeps its (emptied) entry so layer order and
+    // names survive.
+    let names = std::iter::once(crate::font::BACKGROUND.to_string()).chain(font.layer_names());
+    names.into_iter().try_for_each(|name| -> Result<(), SaveError> {
+        let outlines: Vec<norad::Glyph> = font
+            .glyphs
+            .iter()
+            .filter_map(|g| {
+                let contours = if name == crate::font::BACKGROUND { &g.background } else { g.layers.get(&name)? };
+                (!contours.is_empty()).then(|| {
+                    let mut b = norad::Glyph::new(&g.name);
+                    b.width = g.advance as f64;
+                    b.contours = contours_out(contours);
+                    b
+                })
+            })
+            .collect();
+        if outlines.is_empty() && ufo.layers.get(&name).is_none() {
+            return Ok(());
+        }
+        let layer = ufo.layers.get_or_create_layer(&name).map_err(|e| SaveError::Write(e.to_string()))?;
         let old: Vec<String> = layer.iter().map(|g| g.name().to_string()).collect();
         old.iter().for_each(|n| {
             layer.remove_glyph(n);
         });
-        backgrounds.into_iter().for_each(|b| layer.insert_glyph(b));
-    }
+        outlines.into_iter().for_each(|b| layer.insert_glyph(b));
+        Ok(())
+    })?;
     let layer = ufo.default_layer_mut();
     let todo: Vec<(usize, &Glyph)> = font.glyphs.iter().enumerate().filter(|(_, g)| all || g.edited || !layer.contains_glyph(&g.name)).collect();
     todo.into_iter().try_for_each(|(index, g)| {

@@ -66,9 +66,10 @@ pub struct GlyphEditor {
     /// The open contour the pen is adding to.
     pen_contour: Option<usize>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// Editing the background layer: every tool works on it, and the
-    /// foreground is drawn grey behind.
-    pub background: bool,
+    /// The layer being edited (`public.background` or a named layer); every
+    /// tool works on it, and the foreground is drawn grey behind. None edits
+    /// the foreground.
+    pub layer: Option<String>,
     /// Set from `FONTWORKS_TRACE`: log paint time and frame interval.
     trace: Option<Rc<Cell<Option<Instant>>>>,
 }
@@ -125,7 +126,7 @@ impl GlyphEditor {
             gesture: Gesture::Idle,
             pen_contour: None,
             bounds: Rc::new(Cell::new(Bounds::default())),
-            background: false,
+            layer: None,
             trace,
         }
     }
@@ -176,18 +177,17 @@ impl GlyphEditor {
             .map(|(ci, pi, _)| (ci, pi))
     }
 
-    /// The glyph as the tools see it: with the layers swapped while the
-    /// background is being edited.
+    /// The glyph as the tools see it: with the edited layer swapped in.
     fn shown(&self, cx: &App) -> Glyph {
-        swap_layers(self.doc.read(cx).font.glyphs[self.index].clone(), self.background)
+        swap_layers(self.doc.read(cx).font.glyphs[self.index].clone(), self.layer.as_deref())
     }
 
     /// Runs one undoable edit of the current glyph.
     fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Glyph) -> R) -> R {
-        let (index, background) = (self.index, self.background);
+        let (index, layer) = (self.index, self.layer.clone());
         self.doc.update(cx, |doc, cx| {
             doc.begin(index);
-            let r = on_layer(doc.glyph_mut(index), background, f);
+            let r = on_layer(doc.glyph_mut(index), layer.as_deref(), f);
             doc.end();
             cx.notify();
             r
@@ -277,9 +277,9 @@ impl GlyphEditor {
                 let total = ((at.0 - origin.0).round(), (at.1 - origin.1).round());
                 let (dx, dy) = (total.0 - applied.0, total.1 - applied.1);
                 if dx != 0.0 || dy != 0.0 {
-                    let (index, sel, background) = (self.index, self.selection.clone(), self.background);
+                    let (index, sel, layer) = (self.index, self.selection.clone(), self.layer.clone());
                     self.doc.update(cx, |doc, cx| {
-                        on_layer(doc.glyph_mut(index), background, |g| edit::move_points(g, &sel, dx, dy));
+                        on_layer(doc.glyph_mut(index), layer.as_deref(), |g| edit::move_points(g, &sel, dx, dy));
                         cx.notify();
                     });
                 }
@@ -403,7 +403,7 @@ impl Render for GlyphEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let doc = self.doc.clone();
         let index = self.index;
-        let background = self.background;
+        let layer = self.layer.clone();
         let selection = self.selection.clone();
         let overlay = self.overlay();
         let bounds_cell = self.bounds.clone();
@@ -443,7 +443,7 @@ impl Render for GlyphEditor {
                     move |bounds, _, _| bounds_cell.set(bounds),
                     move |bounds, _, window, cx| {
                         let started = Instant::now();
-                        let sheet = sheet_glyph(&doc.read(cx).font, index, background);
+                        let sheet = sheet_glyph(&doc.read(cx).font, index, layer.as_deref());
                         paint(bounds, &sheet, &selection, overlay, window, cx);
                         if let Some(last) = &trace {
                             let interval = last.get().map_or(0.0, |l| started.duration_since(l).as_secs_f64() * 1000.0);
@@ -591,29 +591,39 @@ struct SheetGlyph {
     bounds: Option<(f32, f32, f32, f32)>,
 }
 
-fn swap_layers(mut g: Glyph, background: bool) -> Glyph {
-    if background {
-        std::mem::swap(&mut g.contours, &mut g.background);
+/// The glyph with `layer` as its outlines and the foreground as the grey
+/// background.
+fn swap_layers(mut g: Glyph, layer: Option<&str>) -> Glyph {
+    if let Some(name) = layer {
+        let shown = std::mem::take(g.layer_mut(name));
+        g.background = std::mem::replace(&mut g.contours, shown);
     }
     g
 }
 
+/// Exchanges the foreground outlines with `layer`'s. A named layer left
+/// empty is dropped from the glyph.
+fn exchange(g: &mut Glyph, layer: &str) {
+    let other = std::mem::take(g.layer_mut(layer));
+    *g.layer_mut(layer) = std::mem::replace(&mut g.contours, other);
+    if g.layers.get(layer).is_some_and(Vec::is_empty) {
+        g.layers.remove(layer);
+    }
+}
+
 /// Applies `f` to the layer being edited.
-fn on_layer<R>(g: &mut Glyph, background: bool, f: impl FnOnce(&mut Glyph) -> R) -> R {
-    if background {
-        std::mem::swap(&mut g.contours, &mut g.background);
-    }
+fn on_layer<R>(g: &mut Glyph, layer: Option<&str>, f: impl FnOnce(&mut Glyph) -> R) -> R {
+    let Some(name) = layer else { return f(g) };
+    exchange(g, name);
     let r = f(g);
-    if background {
-        std::mem::swap(&mut g.contours, &mut g.background);
-    }
+    exchange(g, name);
     r
 }
 
-fn sheet_glyph(font: &Font, index: usize, background: bool) -> SheetGlyph {
+fn sheet_glyph(font: &Font, index: usize, layer: Option<&str>) -> SheetGlyph {
     SheetGlyph {
         metrics: font.metrics,
-        glyph: swap_layers(font.glyphs[index].clone(), background),
+        glyph: swap_layers(font.glyphs[index].clone(), layer),
         components: font.component_outline(index),
         bounds: font.bounds(index),
     }

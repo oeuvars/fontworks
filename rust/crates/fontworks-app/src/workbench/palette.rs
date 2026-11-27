@@ -39,6 +39,7 @@ enum Run {
     MeasureHints,
     Autohint,
     ToggleBackground,
+    EditForeground,
     /// Font-wide encoding work; returns how many glyphs changed.
     Encoding(fn(&mut Font) -> usize),
     /// Adds small capitals, superiors or inferiors as new glyphs.
@@ -75,9 +76,10 @@ enum ArgKind {
     Color,
     Reencode,
     Face,
+    Layer,
 }
 
-const ARG_COMMANDS: [(&str, ArgKind); 17] = [
+const ARG_COMMANDS: [(&str, ArgKind); 18] = [
     ("scale", ArgKind::Scale),
     ("rotate", ArgKind::Rotate),
     ("slant", ArgKind::Slant),
@@ -95,6 +97,7 @@ const ARG_COMMANDS: [(&str, ArgKind); 17] = [
     ("color", ArgKind::Color),
     ("reencode", ArgKind::Reencode),
     ("face", ArgKind::Face),
+    ("layer", ArgKind::Layer),
 ];
 
 const COLORS: [(&str, &str); 7] =
@@ -129,6 +132,7 @@ fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
             None => format!("Reencode to {}", if arg.is_empty() { "Mac Roman, 1250, 8859-5, KOI8-R…" } else { &arg }),
         },
         ArgKind::Face => format!("Open face {} of the collection", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Layer => format!("Edit layer {}", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Color => format!("Color glyph {}", if arg.is_empty() { COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ") } else { arg.clone() }),
     };
     let _ = name;
@@ -142,7 +146,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 53] = [
+const COMMANDS: [Command; 54] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
     Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
@@ -181,6 +185,7 @@ const COMMANDS: [Command; 53] = [
     Command { group: "Hints", name: "Measure PostScript hints", keys: "", run: Run::MeasureHints },
     Command { group: "Hints", name: "Autohint TrueType", keys: "", run: Run::Autohint },
     Command { group: "Layers", name: "Edit background layer", keys: "", run: Run::ToggleBackground },
+    Command { group: "Layers", name: "Edit foreground", keys: "", run: Run::EditForeground },
     Command { group: "Layers", name: "Copy foreground to background", keys: "", run: Run::Glyph(|_, g, _| g.background = g.contours.clone()) },
     Command { group: "Layers", name: "Swap foreground and background", keys: "", run: Run::Glyph(|_, g, _| std::mem::swap(&mut g.contours, &mut g.background)) },
     Command { group: "Layers", name: "Clear background", keys: "", run: Run::Glyph(|_, g, _| g.background.clear()) },
@@ -294,6 +299,23 @@ impl Workbench {
     /// The glyph commands act on: the one in Drawing, else the selection.
     fn current_glyph(&self, cx: &Context<Self>) -> usize {
         if self.screen == Screen::Drawing { self.editor.read(cx).index } else { self.selected }
+    }
+
+    /// Points every Drawing tool at `layer` (None: the foreground). A named
+    /// layer that does not exist yet is created by the first edit on it.
+    fn edit_layer(&mut self, layer: Option<String>, cx: &mut Context<Self>) {
+        let message = match layer.as_deref() {
+            None => "Editing the foreground".to_string(),
+            Some(fontworks_core::BACKGROUND) => "Editing the background layer".to_string(),
+            Some(name) if self.doc.read(cx).font.layer_names().iter().any(|n| n == name) => format!("Editing layer {name}"),
+            Some(name) => format!("Editing new layer {name}"),
+        };
+        self.editor.update(cx, |e, cx| {
+            e.layer = layer;
+            e.selection.clear();
+            cx.notify();
+        });
+        self.message = Some((message, false));
     }
 
     fn run_command(&mut self, i: usize, all: bool, cx: &mut Context<Self>) {
@@ -431,14 +453,10 @@ impl Workbench {
                     Err(e) => (e, true),
                 });
             }
+            Run::EditForeground => self.edit_layer(None, cx),
             Run::ToggleBackground => {
-                let on = self.editor.update(cx, |e, cx| {
-                    e.background = !e.background;
-                    e.selection.clear();
-                    cx.notify();
-                    e.background
-                });
-                self.message = Some((if on { "Editing the background layer" } else { "Editing the foreground" }.into(), false));
+                let on = self.editor.read(cx).layer.as_deref() != Some(fontworks_core::BACKGROUND);
+                self.edit_layer(on.then(|| fontworks_core::BACKGROUND.to_string()), cx);
             }
             Run::MeasureHints => {
                 let ps = self.doc.update(cx, |doc, cx| {
@@ -595,6 +613,14 @@ impl Workbench {
                         Ok(())
                     }),
                     None => self.message = Some((format!("Colors are {}", COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")), true)),
+                }
+            }
+            ArgKind::Layer => {
+                match arg.trim() {
+                    "" => self.message = Some(("Type a layer name after layer".into(), true)),
+                    // The UFO default layer is the foreground itself.
+                    "public.default" => self.edit_layer(None, cx),
+                    name => self.edit_layer(Some(name.to_string()), cx),
                 }
             }
             ArgKind::Face => {

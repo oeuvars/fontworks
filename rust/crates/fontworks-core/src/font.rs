@@ -65,6 +65,9 @@ pub struct Glyph {
     /// The background layer: reference outlines drawn behind the glyph and
     /// never exported (UFO layer `public.background`).
     pub background: Vec<Contour>,
+    /// Further named layers (UFO layers other than the default and
+    /// `public.background`), by layer name. Never exported.
+    pub layers: std::collections::BTreeMap<String, Vec<Contour>>,
     /// Glyph colour as UFO `public.markColor`: "r,g,b,a", each 0 to 1.
     pub mark: Option<String>,
     /// A TrueType program typed in by hand; `None` keeps the source's.
@@ -74,7 +77,15 @@ pub struct Glyph {
     pub edited: bool,
 }
 
+/// The UFO name of the background layer, which [`Glyph::background`] holds.
+pub const BACKGROUND: &str = "public.background";
+
 impl Glyph {
+    /// The outlines of a non-default layer, created empty when missing.
+    pub fn layer_mut(&mut self, name: &str) -> &mut Vec<Contour> {
+        if name == BACKGROUND { &mut self.background } else { self.layers.entry(name.to_string()).or_default() }
+    }
+
     /// Equal in everything but the edited flag.
     pub fn same_design(&self, other: &Glyph) -> bool {
         Glyph { edited: false, ..self.clone() } == Glyph { edited: false, ..other.clone() }
@@ -186,6 +197,9 @@ pub struct Font {
     pub cid: Option<Cid>,
     /// Hand-edited bitmaps; the rest render from outlines.
     pub strikes: crate::bitmaps::Strikes,
+    /// Named layers in source order, beyond the default and background.
+    /// Glyphs hold their outlines; this keeps the order and empty layers.
+    pub layers: Vec<String>,
     index: HashMap<String, usize>,
 }
 
@@ -196,7 +210,7 @@ impl Font {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(info: Info, features: String, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
         let index = glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-        Font { metrics: info.metrics(), info, features, glyphs, path, collection: None, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), cid: None, strikes: Default::default(), index }
+        Font { metrics: info.metrics(), info, features, glyphs, path, collection: None, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), cid: None, strikes: Default::default(), layers: Vec::new(), index }
     }
 
     /// A new, empty font with the basic Latin letters, figures and space,
@@ -314,6 +328,17 @@ impl Font {
     pub fn set_info(&mut self, info: Info) {
         self.metrics = info.metrics();
         self.info = info;
+    }
+
+    /// Named layers in source order, then any first drawn on since.
+    pub fn layer_names(&self) -> Vec<String> {
+        let mut names = self.layers.clone();
+        self.glyphs.iter().flat_map(|g| g.layers.keys()).for_each(|n| {
+            if !names.contains(n) {
+                names.push(n.clone());
+            }
+        });
+        names
     }
 
     pub fn index_of(&self, name: &str) -> Option<usize> {

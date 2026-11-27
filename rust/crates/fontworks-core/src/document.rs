@@ -544,6 +544,7 @@ mod tests {
         let c = doc.font.index_of("c").unwrap();
         doc.edit(c, |g| {
             g.background = g.contours.clone();
+            *g.layer_mut("sketch") = g.contours[..1].to_vec();
             g.mark = Some("1,0,0,1".into());
         });
         doc.save().unwrap();
@@ -552,6 +553,8 @@ mod tests {
         assert_eq!(back.glyphs.last().unwrap().name, "newglyph");
         assert_eq!(back.glyph("c").unwrap().background, back.glyph("c").unwrap().contours);
         assert_eq!(back.glyph("c").unwrap().mark.as_deref(), Some("1,0,0,1"));
+        assert_eq!(back.layers, ["sketch"]);
+        assert_eq!(back.glyph("c").unwrap().layers["sketch"], back.glyph("c").unwrap().contours[..1]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
