@@ -10,6 +10,7 @@ Fontworks moves FontForge to Rust, with a GPUI interface drawn from the v2 draft
 
 - The v2 design is finished: 14 mockup screens in `design/v2/`.
 - Step 1 is done. The app opens a whole TTF, OTF or UFO, shows every glyph on the Glyphs screen, lets you drag points in Drawing, undo and redo, and saves back to TTF or UFO.
+- Step 2 is done. Drawing has a tool strip (select, pen, add point, rectangle, ellipse, measure), marquee selection, arrow-key nudging, delete, smooth/corner toggling and a proof line under the sheet.
 - The Glyphs and Drawing screens exist. The other 12 screens don't yet.
 - None of FontForge's C/C++ (about 488,000 lines) has moved yet.
 
@@ -50,7 +51,8 @@ Replace FontForge (C/C++ in `fontforge/`, `fontforgeexe/`, `gdraw/`, `gutils/`) 
 | `rust/crates/fontworks-core` | `Font` with every glyph by name (`font.rs`), UFO point types with cubic and quadratic paths (`outline.rs`), TTF/OTF read through read-fonts 0.47 and skrifa 0.50 and TTF write through write-fonts 0.56 (`binary.rs`), UFO read and write through norad 0.19 (`ufo.rs`), undo/redo and save state (`document.rs`). Composites stay references and resolve for drawing. 3 tests, including the M1 round trip on TTF and UFO |
 | `rust/crates/fontworks-app` | GPUI 0.2.2. Glyphs screen with category rows packed to the window and virtualized with `uniform_list`, filters for edited, empty, composite and writing system, and an inspector (`overview.rs`). Drawing screen with glyph tabs; each drag is one undo step (`canvas.rs`). Open, Save, Save as UFO, Undo, Redo, Close glyph in the menu bar and on Cmd keys (`workbench.rs`, `main.rs`). 1 test |
 | Verified (M1) | With real mouse and key events on a copy of Georgia: double-click `a`, drag a point, Cmd-Z restores it, drag again, Cmd-S, relaunch, and the point is where it was left. CoreText loads the saved TTF (1,134 glyphs). Cmd-Shift-S wrote `Georgia.ufo` (1,134 glifs); a drag in the UFO saved and survived a relaunch. Overview inspector for `a` reads width 1032, left 80, right 26, the same figures as the draft |
-| Not verified | CFF (`.otf`) fonts in the app; only the code path exists, saved as UFO. Variable TTFs: `gvar` is copied unchanged, so editing a variable font's outline is unsafe. `hdmx`/`LTSH` stay stale if an advance changes (no advance editing yet) |
+| Verified (M2) | With real mouse and key events on a copy of Georgia: marquee picked 12 points, Shift-→ ×3 moved them 30 units, Delete removed them with the contour still closed, Cmd-Z ×2 restored `a`. Rectangle, ellipse (quadratic in a TTF), a pen contour with one curve closed on its first point, and an add-point split all drew; Cmd-S wrote a TTF CoreText reads with the new contours. Speed, release build, `a` with 2,116 points (`cargo run -p fontworks-core --example dense`), `FONTWORKS_TRACE=1`: 73 frames in 1,216 ms of dragging, interval median 16.66 ms, p95 17.69 ms, one frame over 20 ms; sheet paint 4.4 ms, proof line 2.0 ms. The debug build drags the same glyph at about 53 fps (median 18.7 ms) with dependencies optimized in the dev profile |
+| Not verified | Smooth/corner toggle (double-click or `c`) and smooth-handle following were checked by unit tests only. CFF (`.otf`) fonts in the app; only the code path exists, saved as UFO. Variable TTFs: `gvar` is copied unchanged, so editing a variable font's outline is unsafe. `hdmx`/`LTSH` stay stale if an advance changes (no advance editing yet) |
 | Legacy C/C++ | Untouched. `fontforge/` 247k lines, `fontforgeexe/` 197k, `gdraw/` 38k, `gutils/` 5k |
 
 Run it:
@@ -93,10 +95,11 @@ Each milestone ends in a state the user can test in the app on a real font. Do n
 - Undo and redo for point moves.
 - Done when: open a UFO and a TTF, browse every glyph, drag a point, undo it, drag again, save, reopen, and the change is there.
 
-**M2: drawing tools**
+**M2: drawing tools** (done 27 Nov 2026)
 
 - Tool strip and text strip from the editor draft. Pen, add point, delete point, toggle smooth/corner, select by marquee, nudge with arrow keys.
 - Performance: dragging on a 2,000-point glyph holds 60 fps. Measure it; don't estimate.
+- Shipped: tools on `v` `p` `a` `r` `e` `m`; arrows nudge 1, Shift 10, Cmd 100; Delete; `c` or double-click toggles smooth; Esc ends a pen contour. Knife and ruler from the draft's strip are left out until they exist. Pen and shapes draw quadratic curves in TrueType glyphs and cubic otherwise.
 
 **M3: spacing and kerning** per `?s=kerning`. Sidebearing edits, kerning pairs and groups, written back to UFO `kerning.plist` and `groups.plist`.
 

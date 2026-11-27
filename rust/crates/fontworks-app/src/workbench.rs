@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use fontworks_core::{Document, Format};
+use fontworks_core::{Document, Font, Format};
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, FontWeight, PathPromptOptions, PromptLevel, Render, SharedString,
     Window, actions, div, prelude::*, px, uniform_list,
@@ -160,6 +160,8 @@ impl Workbench {
     /// Undo in Drawing switches to the glyph the step belongs to, so the
     /// change is never invisible.
     fn follow(&mut self, touched: Option<usize>, cx: &mut Context<Self>) {
+        // Point indices may no longer exist after the outline changed back.
+        self.editor.update(cx, |e, _| e.reset());
         if let Some(i) = touched {
             self.selected = i;
             if self.screen == Screen::Drawing {
@@ -234,6 +236,29 @@ fn group(title: &str) -> impl IntoElement {
 
 fn hr() -> impl IntoElement {
     div().my(px(10.0)).border_t_1().border_color(theme::rule())
+}
+
+/// Proofing text around the glyph being drawn, as glyph indices; `None` is a
+/// word space. Lowercase gets the draft's words, other glyphs sit between
+/// control letters of their own case.
+fn context_text(font: &Font, index: usize) -> Vec<Option<usize>> {
+    let g = &font.glyphs[index];
+    let c = g.unicode();
+    let text = match c {
+        Some(c) if c.is_lowercase() => format!("hamburgefonstiv n{c}n o{c}o {c}n{c}o"),
+        Some(c) if c.is_uppercase() => format!("HAMBURGEFONSTIV H{c}H O{c}O {c}H{c}O"),
+        Some(c) if c.is_numeric() => format!("0123456789 1{c}1 0{c}0"),
+        _ => "n\u{0}n o\u{0}o".to_string(),
+    };
+    // Letters the font lacks are dropped rather than shown as spaces.
+    text.chars()
+        .filter_map(|ch| match ch {
+            ' ' => Some(None),
+            '\u{0}' => Some(Some(index)),
+            ch if Some(ch) == c => Some(Some(index)),
+            ch => font.index_of_char(ch).map(Some),
+        })
+        .collect()
 }
 
 fn unicode_label(c: Option<char>) -> String {
@@ -444,7 +469,11 @@ impl Workbench {
         let editor = self.editor.read(cx);
         let font = &self.doc.read(cx).font;
         let g = &font.glyphs[editor.index];
-        let selection = editor.selected.map_or("None".to_string(), |(c, p)| format!("Point {p}, contour {}", c + 1));
+        let selection = match editor.selection.len() {
+            0 => "None".to_string(),
+            1 => editor.selection.first().map_or(String::new(), |(c, p)| format!("Point {p}, contour {}", c + 1)),
+            n => format!("{n} points"),
+        };
         let components = g.components.iter().map(|c| c.base.as_str()).collect::<Vec<_>>().join(", ");
 
         let title_block = div()
@@ -479,13 +508,30 @@ impl Workbench {
                     .child(
                         div()
                             .flex()
-                            .child(cell("Selection", selection, editor.selected.is_some()))
+                            .child(cell("Selection", selection, !editor.selection.is_empty()))
                             .child(cell("Points", g.point_count().to_string(), false))
                             .child(cell("Contours", g.contours.len().to_string(), false))
                             .child(cell("Components", if components.is_empty() { "None".to_string() } else { components }, false)),
                     ),
             );
-        div().size_full().relative().child(div().absolute().size_full().child(self.editor.clone())).child(title_block).into_any_element()
+        let strip = div()
+            .absolute()
+            .left(px(0.0))
+            .bottom(px(0.0))
+            .right(px(600.0))
+            .h(px(58.0))
+            .px(px(22.0))
+            .border_t_1()
+            .border_color(theme::rule())
+            .bg(theme::sheet())
+            .child(overview::text_strip(self.doc.clone(), context_text(font, editor.index), editor.index));
+        div()
+            .size_full()
+            .relative()
+            .child(div().absolute().top(px(0.0)).left(px(0.0)).right(px(0.0)).bottom(px(58.0)).child(self.editor.clone()))
+            .child(strip)
+            .child(title_block)
+            .into_any_element()
     }
 }
 
@@ -551,6 +597,11 @@ impl Render for Workbench {
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_tab(cx)))
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                if this.screen == Screen::Drawing && this.editor.update(cx, |ed, cx| ed.key_down(e, cx)) {
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()

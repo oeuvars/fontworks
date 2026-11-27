@@ -1,27 +1,73 @@
-//! The drawing sheet: one glyph with its metric lines, dimensions and points.
-//! Points can be selected and dragged; each drag is one undo step.
+//! The drawing sheet: one glyph with its metric lines, dimensions and points,
+//! and the drawing tools that edit it. Every gesture is one undo step.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
-use fontworks_core::{Document, Font, Glyph, Metrics, PathEl};
+use fontworks_core::edit::{self, Selection};
+use fontworks_core::{Document, Font, Format, Glyph, Metrics, PathEl};
 use gpui::{
-    App, Bounds, BorderStyle, Context, Entity, FillOptions, Font as UiFont, FontStyle, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, PathBuilder, PathStyle, Pixels, Point, Render, SharedString, TextRun, Window,
-    canvas, div, font, point, prelude::*, px, quad, size,
+    App, Bounds, BorderStyle, Context, Entity, FillOptions, Font as UiFont, FontStyle, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels, Point, Render, SharedString, TextRun,
+    Window, canvas, div, font, point, prelude::*, px, quad, size,
 };
 
 use crate::theme;
 
 /// Pointer distance, in pixels, within which a click grabs a point.
 const HIT_RADIUS: f32 = 9.0;
+/// Drag distance, in pixels, before a pen click becomes a curve handle.
+const HANDLE_THRESHOLD: f32 = 3.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Pen,
+    AddPoint,
+    Rectangle,
+    Ellipse,
+    Measure,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 6] = [Tool::Select, Tool::Pen, Tool::AddPoint, Tool::Rectangle, Tool::Ellipse, Tool::Measure];
+
+    fn key(self) -> &'static str {
+        match self {
+            Tool::Select => "v",
+            Tool::Pen => "p",
+            Tool::AddPoint => "a",
+            Tool::Rectangle => "r",
+            Tool::Ellipse => "e",
+            Tool::Measure => "m",
+        }
+    }
+}
+
+/// What the pointer is doing between mouse down and mouse up.
+#[derive(Clone, Copy, Debug)]
+enum Gesture {
+    Idle,
+    /// Dragging the selection: `applied` is the whole-unit offset already moved.
+    Move { origin: (f32, f32), applied: (f32, f32) },
+    Marquee { from: Point<Pixels>, to: Point<Pixels>, additive: bool },
+    Shape { from: (f32, f32), to: (f32, f32) },
+    Measure { from: (f32, f32), to: (f32, f32) },
+    Pen { at: (f32, f32), handle: Option<(f32, f32)> },
+}
 
 pub struct GlyphEditor {
     pub doc: Entity<Document>,
     pub index: usize,
-    pub selected: Option<(usize, usize)>,
-    dragging: bool,
+    pub tool: Tool,
+    pub selection: Selection,
+    gesture: Gesture,
+    /// The open contour the pen is adding to.
+    pen_contour: Option<usize>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Set from `FONTWORKS_TRACE`: log paint time and frame interval.
+    trace: Option<Rc<Cell<Option<Instant>>>>,
 }
 
 /// Maps font units to window pixels for the current canvas bounds.
@@ -53,22 +99,61 @@ impl View {
     }
 }
 
+/// Transient drawing laid over the glyph while a gesture runs.
+#[derive(Clone, Copy)]
+enum Overlay {
+    None,
+    Marquee(Point<Pixels>, Point<Pixels>),
+    Rectangle((f32, f32), (f32, f32)),
+    Ellipse((f32, f32), (f32, f32)),
+    Measure((f32, f32), (f32, f32)),
+    Pen((f32, f32), Option<(f32, f32)>),
+}
+
 impl GlyphEditor {
     pub fn new(doc: Entity<Document>, index: usize, cx: &mut Context<Self>) -> Self {
         cx.observe(&doc, |_, _, cx| cx.notify()).detach();
-        GlyphEditor { doc, index, selected: None, dragging: false, bounds: Rc::new(Cell::new(Bounds::default())) }
+        let trace = std::env::var_os("FONTWORKS_TRACE").map(|_| Rc::new(Cell::new(None)));
+        GlyphEditor {
+            doc,
+            index,
+            tool: Tool::Select,
+            selection: Selection::new(),
+            gesture: Gesture::Idle,
+            pen_contour: None,
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            trace,
+        }
     }
 
     pub fn show(&mut self, index: usize) {
         if self.index != index {
             self.index = index;
-            self.selected = None;
+            self.reset();
         }
+    }
+
+    /// Drops selection and any half-finished pen contour, for undo and glyph switches.
+    pub fn reset(&mut self) {
+        self.selection.clear();
+        self.pen_contour = None;
+        self.gesture = Gesture::Idle;
+    }
+
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.tool = tool;
+        self.pen_contour = None;
+        cx.notify();
     }
 
     fn view(&self, cx: &App) -> View {
         let font = &self.doc.read(cx).font;
         View::fit(self.bounds.get(), &font.metrics, font.glyphs[self.index].advance)
+    }
+
+    fn quadratic(&self, cx: &App) -> bool {
+        let font = &self.doc.read(cx).font;
+        font.format == Format::TrueType || edit::is_quadratic(&font.glyphs[self.index])
     }
 
     fn hit(&self, position: Point<Pixels>, cx: &App) -> Option<(usize, usize)> {
@@ -87,35 +172,217 @@ impl GlyphEditor {
             .map(|(ci, pi, _)| (ci, pi))
     }
 
+    /// Runs one undoable edit of the current glyph.
+    fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Glyph) -> R) -> R {
+        let index = self.index;
+        self.doc.update(cx, |doc, cx| {
+            doc.begin(index);
+            let r = f(doc.glyph_mut(index));
+            doc.end();
+            cx.notify();
+            r
+        })
+    }
+
+    /// The pen's contour, if it still exists and is still open.
+    fn live_pen_contour(&self, cx: &App) -> Option<usize> {
+        let g = &self.doc.read(cx).font.glyphs[self.index];
+        self.pen_contour.filter(|&c| g.contours.get(c).is_some_and(|k| !k.is_closed()))
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.selected = self.hit(event.position, cx);
-        self.dragging = self.selected.is_some();
-        if self.dragging {
-            let index = self.index;
-            self.doc.update(cx, |doc, _| doc.begin(index));
+        let view = self.view(cx);
+        let at = view.to_font(event.position);
+        let shift = event.modifiers.shift;
+        match self.tool {
+            Tool::Select => match self.hit(event.position, cx) {
+                Some(hit) if event.click_count >= 2 => {
+                    let sel = Selection::from([hit]);
+                    self.edit(cx, |g| edit::toggle_smooth(g, &sel));
+                }
+                Some(hit) => {
+                    if shift {
+                        if !self.selection.remove(&hit) {
+                            self.selection.insert(hit);
+                        }
+                    } else if !self.selection.contains(&hit) {
+                        self.selection = Selection::from([hit]);
+                    }
+                    let index = self.index;
+                    self.doc.update(cx, |doc, _| doc.begin(index));
+                    self.gesture = Gesture::Move { origin: at, applied: (0.0, 0.0) };
+                }
+                None => {
+                    if !shift {
+                        self.selection.clear();
+                    }
+                    self.gesture = Gesture::Marquee { from: event.position, to: event.position, additive: shift };
+                }
+            },
+            Tool::Pen => {
+                let open = self.live_pen_contour(cx);
+                let first = open.and_then(|c| {
+                    let k = &self.doc.read(cx).font.glyphs[self.index].contours[c];
+                    (k.points.iter().filter(|p| p.on_curve()).count() >= 2).then(|| (c, k.points[0]))
+                });
+                // Clicking the first point closes the contour.
+                if let Some((c, p0)) = first.filter(|(_, p0)| {
+                    let s = view.to_screen(p0.x, p0.y);
+                    f32::from(s.x - event.position.x).hypot(f32::from(s.y - event.position.y)) <= HIT_RADIUS
+                }) {
+                    let quad = self.quadratic(cx);
+                    self.edit(cx, |g| {
+                        edit::pen_add(g, Some(c), (p0.x, p0.y), None, quad);
+                        edit::pen_close(g, c);
+                    });
+                    self.selection = Selection::from([(c, 0)]);
+                    self.pen_contour = None;
+                } else {
+                    self.gesture = Gesture::Pen { at, handle: None };
+                }
+            }
+            Tool::AddPoint => {
+                let tolerance = HIT_RADIUS / view.scale;
+                let g = &self.doc.read(cx).font.glyphs[self.index];
+                if let Some((ci, seg, t)) = edit::nearest_segment(g, at.0, at.1, tolerance) {
+                    let added = self.edit(cx, |g| edit::insert_point(g, ci, seg, t));
+                    self.selection = added.map(|p| Selection::from([(ci, p)])).unwrap_or_default();
+                }
+            }
+            Tool::Rectangle | Tool::Ellipse => self.gesture = Gesture::Shape { from: at, to: at },
+            Tool::Measure => self.gesture = Gesture::Measure { from: at, to: at },
         }
         cx.notify();
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((ci, pi)) = self.selected.filter(|_| self.dragging && event.pressed_button == Some(MouseButton::Left)) else {
+        if event.pressed_button != Some(MouseButton::Left) {
             return;
+        }
+        let view = self.view(cx);
+        let at = view.to_font(event.position);
+        self.gesture = match self.gesture {
+            Gesture::Move { origin, applied } => {
+                let total = ((at.0 - origin.0).round(), (at.1 - origin.1).round());
+                let (dx, dy) = (total.0 - applied.0, total.1 - applied.1);
+                if dx != 0.0 || dy != 0.0 {
+                    let (index, sel) = (self.index, self.selection.clone());
+                    self.doc.update(cx, |doc, cx| {
+                        edit::move_points(doc.glyph_mut(index), &sel, dx, dy);
+                        cx.notify();
+                    });
+                }
+                Gesture::Move { origin, applied: total }
+            }
+            Gesture::Marquee { from, additive, .. } => Gesture::Marquee { from, to: event.position, additive },
+            Gesture::Shape { from, .. } => Gesture::Shape { from, to: at },
+            Gesture::Measure { from, .. } => Gesture::Measure { from, to: at },
+            Gesture::Pen { at: p, .. } => {
+                let (hx, hy) = (at.0 - p.0, at.1 - p.1);
+                let far = hx.hypot(hy) * view.scale > HANDLE_THRESHOLD;
+                Gesture::Pen { at: p, handle: far.then_some((hx, hy)) }
+            }
+            Gesture::Idle => Gesture::Idle,
         };
-        let (x, y) = self.view(cx).to_font(event.position);
-        let index = self.index;
-        self.doc.update(cx, |doc, cx| {
-            let p = &mut doc.glyph_mut(index).contours[ci].points[pi];
-            (p.x, p.y) = (x.round(), y.round());
-            cx.notify();
-        });
+        cx.notify();
     }
 
-    fn mouse_up(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.dragging) {
-            self.doc.update(cx, |doc, cx| {
-                doc.end();
-                cx.notify();
-            });
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let gesture = std::mem::replace(&mut self.gesture, Gesture::Idle);
+        let view = self.view(cx);
+        match gesture {
+            Gesture::Move { .. } => self.doc.update(cx, |doc, _| doc.end()),
+            Gesture::Marquee { from, to, additive } => {
+                let (a, b) = (view.to_font(from), view.to_font(to));
+                let (x0, x1, y0, y1) = (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1));
+                let g = &self.doc.read(cx).font.glyphs[self.index];
+                let inside: Selection = g
+                    .contours
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(ci, c)| c.points.iter().enumerate().map(move |(pi, p)| (ci, pi, *p)))
+                    .filter(|(_, _, p)| (x0..=x1).contains(&p.x) && (y0..=y1).contains(&p.y))
+                    .map(|(ci, pi, _)| (ci, pi))
+                    .collect();
+                if !additive {
+                    self.selection.clear();
+                }
+                self.selection.extend(inside);
+            }
+            Gesture::Shape { from, to } if (to.0 - from.0).abs() * view.scale > 2.0 && (to.1 - from.1).abs() * view.scale > 2.0 => {
+                let (quad, tool) = (self.quadratic(cx), self.tool);
+                self.edit(cx, |g| match tool {
+                    Tool::Ellipse => edit::add_ellipse(g, from, to, quad),
+                    _ => edit::add_rectangle(g, from, to, quad),
+                });
+            }
+            Gesture::Pen { at, handle } => {
+                let (open, quad) = (self.live_pen_contour(cx), self.quadratic(cx));
+                let (ci, pi) = self.edit(cx, |g| edit::pen_add(g, open, at, handle, quad));
+                self.pen_contour = Some(ci);
+                self.selection = Selection::from([(ci, pi)]);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Tool letters, arrows to nudge (shift ×10, cmd ×100), delete, escape,
+    /// and `c` to turn points between smooth and corner.
+    pub fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let k = &event.keystroke;
+        let m = k.modifiers;
+        let step = if m.platform { 100.0 } else if m.shift { 10.0 } else { 1.0 };
+        let nudge = match k.key.as_str() {
+            "left" => Some((-step, 0.0)),
+            "right" => Some((step, 0.0)),
+            "up" => Some((0.0, step)),
+            "down" => Some((0.0, -step)),
+            _ => None,
+        };
+        if let Some((dx, dy)) = nudge {
+            if !self.selection.is_empty() {
+                let sel = self.selection.clone();
+                self.edit(cx, |g| edit::move_points(g, &sel, dx, dy));
+            }
+            return true;
+        }
+        if m.platform || m.control || m.alt {
+            return false;
+        }
+        match k.key.as_str() {
+            "backspace" | "delete" => {
+                let sel = std::mem::take(&mut self.selection);
+                if !sel.is_empty() {
+                    self.edit(cx, |g| edit::delete_points(g, &sel));
+                }
+                self.pen_contour = None;
+            }
+            "escape" => {
+                self.pen_contour = None;
+                self.selection.clear();
+            }
+            "c" => {
+                let sel = self.selection.clone();
+                self.edit(cx, |g| edit::toggle_smooth(g, &sel));
+            }
+            key => match Tool::ALL.iter().find(|t| t.key() == key) {
+                Some(&t) => self.set_tool(t, cx),
+                None => return false,
+            },
+        }
+        cx.notify();
+        true
+    }
+
+    fn overlay(&self) -> Overlay {
+        match self.gesture {
+            Gesture::Marquee { from, to, .. } => Overlay::Marquee(from, to),
+            Gesture::Shape { from, to } if self.tool == Tool::Ellipse => Overlay::Ellipse(from, to),
+            Gesture::Shape { from, to } => Overlay::Rectangle(from, to),
+            Gesture::Measure { from, to } => Overlay::Measure(from, to),
+            Gesture::Pen { at, handle } => Overlay::Pen(at, handle),
+            _ => Overlay::None,
         }
     }
 }
@@ -124,24 +391,104 @@ impl Render for GlyphEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let doc = self.doc.clone();
         let index = self.index;
-        let selected = self.selected;
+        let selection = self.selection.clone();
+        let overlay = self.overlay();
         let bounds_cell = self.bounds.clone();
+        let trace = self.trace.clone();
+        let tools = div()
+            .absolute()
+            .left(px(14.0))
+            .top(px(14.0))
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(theme::graphite())
+            .bg(theme::sheet())
+            .children(Tool::ALL.iter().enumerate().map(|(i, &t)| {
+                let on = self.tool == t;
+                div()
+                    .id(("tool", i))
+                    .w(px(34.0))
+                    .h(px(32.0))
+                    .when(i > 0, |d| d.border_t_1().border_color(if i == 3 || i == 5 { theme::graphite() } else { theme::rule() }))
+                    .when(on, |d| d.bg(theme::ink()))
+                    .child(canvas(|_, _, _| {}, move |b, _, window, _| tool_icon(t, b, on, window)).size_full())
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_tool(t, cx);
+                    }))
+            }));
         div()
             .size_full()
+            .relative()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.mouse_up(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.mouse_up(cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .child(
                 canvas(
                     move |bounds, _, _| bounds_cell.set(bounds),
                     move |bounds, _, window, cx| {
+                        let started = Instant::now();
                         let sheet = sheet_glyph(&doc.read(cx).font, index);
-                        paint(bounds, &sheet, selected, window, cx)
+                        paint(bounds, &sheet, &selection, overlay, window, cx);
+                        if let Some(last) = &trace {
+                            let interval = last.get().map_or(0.0, |l| started.duration_since(l).as_secs_f64() * 1000.0);
+                            last.set(Some(started));
+                            eprintln!("frame paint_ms={:.2} interval_ms={interval:.2} points={}", started.elapsed().as_secs_f64() * 1000.0, sheet.glyph.point_count());
+                        }
                     },
                 )
                 .size_full(),
             )
+            .child(tools)
+    }
+}
+
+/// Draws a tool's icon in its strip cell, 18 px, after the draft's SVGs.
+fn tool_icon(tool: Tool, b: Bounds<Pixels>, on: bool, window: &mut Window) {
+    let color: Hsla = if on { theme::sheet().into() } else { theme::graphite().into() };
+    let o = b.origin + point((b.size.width - px(18.0)) / 2.0, (b.size.height - px(18.0)) / 2.0);
+    let p = |x: f32, y: f32| o + point(px(x), px(y));
+    let mut s = PathBuilder::stroke(px(1.4));
+    match tool {
+        Tool::Select => s.add_polygon(&[p(4., 2.), p(14., 9.), p(9., 10.), p(12., 15.), p(10., 16.), p(7., 11.), p(4., 14.)], true),
+        Tool::Pen => {
+            s.move_to(p(3., 15.));
+            s.cubic_bezier_to(p(15., 3.), p(6., 6.), p(12., 6.));
+        }
+        Tool::AddPoint => {
+            s.move_to(p(3., 14.));
+            s.cubic_bezier_to(p(15., 14.), p(5., 7.), p(13., 7.));
+            s.move_to(p(9., 4.));
+            s.line_to(p(9., 8.));
+        }
+        Tool::Rectangle => s.add_polygon(&[p(3., 3.), p(15., 3.), p(15., 15.), p(3., 15.)], true),
+        Tool::Ellipse => {
+            s.move_to(p(15., 9.));
+            s.arc_to(point(px(6.), px(6.)), px(0.), false, true, p(3., 9.));
+            s.arc_to(point(px(6.), px(6.)), px(0.), false, true, p(15., 9.));
+        }
+        Tool::Measure => {
+            s.move_to(p(2., 9.));
+            s.line_to(p(16., 9.));
+            s.move_to(p(9., 2.));
+            s.line_to(p(9., 16.));
+            s.move_to(p(5., 6.));
+            s.line_to(p(2., 9.));
+            s.line_to(p(5., 12.));
+            s.move_to(p(13., 6.));
+            s.line_to(p(16., 9.));
+            s.line_to(p(13., 12.));
+        }
+    }
+    if let Ok(path) = s.build() {
+        window.paint_path(path, color);
+    }
+    if tool == Tool::Pen {
+        [p(3., 15.), p(15., 3.)].iter().for_each(|c| {
+            window.paint_quad(quad(Bounds::new(*c - point(px(1.6), px(1.6)), size(px(3.2), px(3.2))), px(1.6), color, px(0.), color, BorderStyle::default()));
+        });
     }
 }
 
@@ -240,7 +587,7 @@ fn sheet_glyph(font: &Font, index: usize) -> SheetGlyph {
     }
 }
 
-fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selected: Option<(usize, usize)>, window: &mut Window, cx: &mut App) {
+fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay: Overlay, window: &mut Window, cx: &mut App) {
     let glyph = &sg.glyph;
     let m = sg.metrics;
     let view = View::fit(bounds, &m, glyph.advance);
@@ -325,7 +672,7 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selected: Option<(usize, usize
     glyph.contours.iter().enumerate().for_each(|(ci, c)| {
         c.points.iter().enumerate().for_each(|(pi, p)| {
             let s = view.to_screen(p.x, p.y);
-            let is_sel = selected == Some((ci, pi));
+            let is_sel = selection.contains(&(ci, pi));
             let (r, radius, fill, border, border_w) = if !p.on_curve() {
                 (2.4, 2.4, if is_sel { theme::blue_ink() } else { theme::blue() }, theme::blue(), 0.0)
             } else if c.is_smooth(pi) {
@@ -344,8 +691,31 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selected: Option<(usize, usize
         });
     });
 
-    // Leader callout for the selected point.
-    if let Some((ci, pi)) = selected.filter(|(ci, pi)| glyph.contours.get(*ci).is_some_and(|c| *pi < c.points.len())) {
+    // Start-point arrows: a small triangle beside each contour's first
+    // on-curve point, pointing the way the contour runs.
+    glyph.contours.iter().for_each(|c| {
+        let Some(i) = c.points.iter().position(|p| p.on_curve()) else { return };
+        let n = c.points.len();
+        let (p, q) = (c.points[i], c.points[(i + 1) % n]);
+        let (dx, dy) = (q.x - p.x, -(q.y - p.y));
+        let len = dx.hypot(dy);
+        if n < 2 || len == 0.0 {
+            return;
+        }
+        let (ux, uy) = (dx / len, dy / len);
+        let s = view.to_screen(p.x, p.y);
+        let base = s + point(px(ux * 9.0), px(uy * 9.0));
+        let tip = base + point(px(ux * 7.0), px(uy * 7.0));
+        let mut b = PathBuilder::fill();
+        b.add_polygon(&[tip, base + point(px(-uy * 3.0), px(ux * 3.0)), base + point(px(uy * 3.0), px(-ux * 3.0))], true);
+        if let Ok(path) = b.build() {
+            window.paint_path(path, theme::ink());
+        }
+    });
+
+    // Leader callout: coordinates for one point, a count for several.
+    let valid: Vec<(usize, usize)> = selection.iter().copied().filter(|(ci, pi)| glyph.contours.get(*ci).is_some_and(|c| *pi < c.points.len())).collect();
+    if let Some(&(ci, pi)) = valid.first() {
         let c = &glyph.contours[ci];
         let p = c.points[pi];
         let s = view.to_screen(p.x, p.y);
@@ -354,6 +724,51 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selected: Option<(usize, usize
         let kind = if !p.on_curve() { "control" } else if c.is_smooth(pi) { "smooth" } else { "corner" };
         let text = format!("x {}  y {}  {}", p.x.round() as i32, p.y.round() as i32, kind).replace('-', "−");
         label(&text, corner + point(px(6.0), px(-22.0)), 13.0, theme::blue_ink(), true, window, cx);
+        if valid.len() > 1 {
+            label(&format!("{} points", valid.len()), corner + point(px(6.0), px(4.0)), 12.0, theme::lead(), false, window, cx);
+        }
+    }
+
+    paint_overlay(&view, overlay, window, cx);
+}
+
+fn paint_overlay(view: &View, overlay: Overlay, window: &mut Window, cx: &mut App) {
+    let box_edges = |a: Point<Pixels>, b: Point<Pixels>| {
+        let (x0, x1, y0, y1) = (a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y));
+        [(point(x0, y0), point(x1, y0)), (point(x1, y0), point(x1, y1)), (point(x1, y1), point(x0, y1)), (point(x0, y1), point(x0, y0))]
+    };
+    match overlay {
+        Overlay::None => {}
+        Overlay::Marquee(a, b) => {
+            let r = Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y)));
+            window.paint_quad(quad(r, px(0.0), theme::faded(theme::blue(), 0.12), px(1.0), theme::blue_ink(), BorderStyle::Dashed));
+        }
+        Overlay::Rectangle(a, b) => stroke(&box_edges(view.to_screen(a.0, a.1), view.to_screen(b.0, b.1)), 1.0, theme::blue_ink(), window),
+        Overlay::Ellipse(a, b) => {
+            let mut g = Glyph::default();
+            edit::add_ellipse(&mut g, a, b, false);
+            let els: Vec<PathEl> = g.contours.iter().flat_map(|c| c.path()).collect();
+            let mut pb = PathBuilder::stroke(px(1.0));
+            trace(&mut pb, &els, |x, y| view.to_screen(x, y));
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, theme::blue_ink());
+            }
+        }
+        Overlay::Measure(a, b) => {
+            let (sa, sb) = (view.to_screen(a.0, a.1), view.to_screen(b.0, b.1));
+            stroke(&[(sa, sb)], 1.0, theme::blue_ink(), window);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let text = format!("{}  ({}, {})  {:.1}°", dx.hypot(dy).round() as i32, dx.round() as i32, dy.round() as i32, dy.atan2(dx).to_degrees()).replace('-', "−");
+            label(&text, sb + point(px(10.0), px(-22.0)), 13.0, theme::blue_ink(), true, window, cx);
+        }
+        Overlay::Pen(at, handle) => {
+            let s = view.to_screen(at.0, at.1);
+            if let Some((hx, hy)) = handle {
+                let (o, i) = (view.to_screen(at.0 + hx, at.1 + hy), view.to_screen(at.0 - hx, at.1 - hy));
+                stroke(&[(i, o)], 1.0, theme::blue(), window);
+            }
+            window.paint_quad(quad(Bounds::new(s - point(px(4.0), px(4.0)), size(px(8.0), px(8.0))), px(4.0), theme::blue_ink(), px(0.0), theme::blue_ink(), BorderStyle::default()));
+        }
     }
 }
 

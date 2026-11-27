@@ -214,3 +214,36 @@ pub fn strip(doc: Entity<Document>, glyphs: Vec<usize>, em: f32, color: Hsla) ->
     })
     .size_full()
 }
+
+/// The proofing line under the drawing sheet: glyphs drawn from the font,
+/// with the current glyph in blue and underlined. `None` is a word space.
+pub fn text_strip(doc: Entity<Document>, glyphs: Vec<Option<usize>>, current: usize) -> impl gpui::IntoElement {
+    let trace = std::env::var_os("FONTWORKS_TRACE").is_some();
+    canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+        let started = std::time::Instant::now();
+        let font = &doc.read(cx).font;
+        let em = 30.0;
+        let scale = em / font.metrics.units_per_em;
+        let base = bounds.origin.y + px(38.0);
+        let space = font.index_of_char(' ').map_or(em * 0.25, |i| font.glyphs[i].advance * scale);
+        let right = bounds.origin.x + bounds.size.width;
+        glyphs.iter().fold(bounds.origin.x, |x, g| {
+            let Some(i) = *g else { return x + px(space) };
+            let w = px(font.glyphs[i].advance * scale);
+            if x + w > right {
+                return x + w;
+            }
+            let on = i == current;
+            let color: Hsla = if on { theme::blue_ink().into() } else { theme::ink().into() };
+            fill(&font.outline(i), |gx, gy| point(x + px(gx * scale), base - px(gy * scale)), color, window);
+            if on {
+                stroke(&[(point(x, base + px(7.0)), point(x + w, base + px(7.0)))], 1.0, theme::blue_ink(), window);
+            }
+            x + w
+        });
+        if trace {
+            eprintln!("strip paint_ms={:.2}", started.elapsed().as_secs_f64() * 1000.0);
+        }
+    })
+    .size_full()
+}

@@ -5,3 +5,8 @@ members = ["crates/*"]
 [workspace.package]
 edition = "2024"
 license = "GPL-3.0-or-later"
+
+# Dependencies (gpui, lyon tessellation, font crates) run optimized in dev
+# builds; unoptimized they hold dense glyphs to about 9 fps while dragging.
+[profile.dev.package."*"]
+opt-level = 2

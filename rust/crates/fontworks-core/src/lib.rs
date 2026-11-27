@@ -2,6 +2,7 @@
 
 mod binary;
 mod document;
+pub mod edit;
 mod font;
 mod outline;
 mod ufo;
