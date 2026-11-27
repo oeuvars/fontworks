@@ -127,6 +127,8 @@ Each milestone ends in a state the user can test in the app on a real font. Do n
 
 **M6: problems, export, bitmaps, scripts** per their drafts. Export compiles with fontc. Scripts needs a decision on the scripting language (Python compatibility with FontForge's API vs. something embedded); record the decision here before building.
 
+- Decision (27 Nov 2026, the user's call): scripts are Rhai, embedded. No external runtime, sandboxed, with a new API shaped like the Fontworks model. Existing FontForge `.py` scripts do not run and would need rewriting; the draft's `.py` file names become `.rhai`.
+
 **M7: FontForge parity.** SFD import, legacy formats, the remaining FontForge menu commands the user still wants. Make the list from FontForge's menus first, then cut it with the user.
 
 ### Working rules
