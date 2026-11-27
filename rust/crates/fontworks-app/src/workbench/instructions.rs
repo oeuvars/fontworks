@@ -180,7 +180,7 @@ impl Workbench {
             Program::Glyph => format!("{} glyph program", glyph.name),
             p => p.label().to_string(),
         };
-        let status = match (&self.program_error, shown, glyph.instructions.is_some()) {
+        let status = match (&self.program_error, shown, glyph.instructions.is_some() && glyph.edited) {
             (Some((line, _)), _, _) => (format!("Error on line {line}"), true),
             (None, Program::Glyph, true) => ("Edited".to_string(), false),
             _ => (String::new(), false),

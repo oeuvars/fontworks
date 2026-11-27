@@ -47,7 +47,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
                 })
                 .collect(),
             anchors: g.anchors.iter().map(|a| Anchor { name: a.name.as_ref().map_or(String::new(), |n| n.to_string()), x: a.x as f32, y: a.y as f32 }).collect(),
-            instructions: None,
+            instructions: g.lib.get(crate::hinting::GLYPH_KEY).and_then(|v| crate::hinting::from_glyph_lib(v, g.contours.iter().map(|c| c.points.len()).sum())),
             edited: false,
         })
         .collect();
@@ -66,6 +66,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
         crate::font::Cid { registry: text("registry"), ordering: text("ordering"), supplement: d.get("supplement").and_then(plist::Value::as_signed_integer).unwrap_or(0) as i32 }
     });
     let vkerning = ufo.lib.get(crate::kerning::vertical::LIB_KEY).map(crate::kerning::vertical::from_plist).unwrap_or_default();
+    let programs = ufo.lib.get(crate::hinting::FONT_KEY).and_then(crate::hinting::Programs::from_plist);
     let strikes = ufo.lib.get(crate::bitmaps::LIB_KEY).map(crate::bitmaps::from_plist).unwrap_or_default();
     let mut font = Font::new(
         info,
@@ -78,6 +79,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     );
     font.strikes = strikes;
     font.vkerning = vkerning;
+    font.programs = programs;
     (font.math, font.base, font.cid) = (math, base, cid);
     Ok(font)
 }
@@ -151,7 +153,8 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
             ("supplement", plist::Value::Integer((c.supplement as i64).into())),
         ]))
     });
-    lib.into_iter().chain([(CID_KEY, cid)]).for_each(|(key, value)| match value {
+    let programs = font.programs.as_ref().map(crate::hinting::Programs::to_plist);
+    lib.into_iter().chain([(CID_KEY, cid), (crate::hinting::FONT_KEY, programs)]).for_each(|(key, value)| match value {
         Some(v) => {
             ufo.lib.insert(key.into(), v);
         }
@@ -192,8 +195,8 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         backgrounds.into_iter().for_each(|b| layer.insert_glyph(b));
     }
     let layer = ufo.default_layer_mut();
-    let todo: Vec<&Glyph> = font.glyphs.iter().filter(|g| all || g.edited || !layer.contains_glyph(&g.name)).collect();
-    todo.into_iter().try_for_each(|g| {
+    let todo: Vec<(usize, &Glyph)> = font.glyphs.iter().enumerate().filter(|(_, g)| all || g.edited || !layer.contains_glyph(&g.name)).collect();
+    todo.into_iter().try_for_each(|(index, g)| {
         Name::new(&g.name).map_err(|_| SaveError::BadName(g.name.clone()))?;
         let mut out = layer.get_glyph(&g.name).cloned().unwrap_or_else(|| norad::Glyph::new(&g.name));
         out.width = g.advance as f64;
@@ -204,6 +207,14 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
             }
             None => {
                 out.lib.remove("public.verticalOrigin");
+            }
+        }
+        match crate::hinting::glyph_lib(font, index) {
+            Some(v) => {
+                out.lib.insert(crate::hinting::GLYPH_KEY.into(), v);
+            }
+            None => {
+                out.lib.remove(crate::hinting::GLYPH_KEY);
             }
         }
         out.codepoints = Codepoints::new(g.unicodes.iter().copied());

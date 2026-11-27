@@ -8,8 +8,16 @@
 use read_fonts::tables::glyf::bytecode::{Decoder, Opcode};
 use read_fonts::types::GlyphId;
 use read_fonts::{FontRef, TableProvider};
+use write_fonts::from_obj::{FromTableRef, ToOwnedTable};
 
 use crate::font::{Font, Source};
+
+/// UFO glyph lib key: `{assembly, points}`, the program as text and the
+/// point count it was written for. No UFO standard holds FreeType-named
+/// assembly, so the key is ours.
+pub const GLYPH_KEY: &str = "com.fontworks.truetype.instructions";
+/// UFO font lib key: `{fpgm, prep, cvt, maxp}`.
+pub const FONT_KEY: &str = "com.fontworks.truetype.programs";
 
 /// The font-wide TrueType programs and control values.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -17,21 +25,157 @@ pub struct Programs {
     pub fpgm: Vec<u8>,
     pub prep: Vec<u8>,
     pub cvt: Vec<i16>,
+    /// `maxp` limits the programs need: zones, twilight points, storage,
+    /// function defs, instruction defs, stack elements.
+    pub limits: [u16; 6],
 }
 
 impl Programs {
     pub(crate) fn read(font: &FontRef) -> Option<Programs> {
         font.glyf().ok()?;
+        let limits = font.maxp().ok().map_or([0; 6], |m| {
+            [m.max_zones(), m.max_twilight_points(), m.max_storage(), m.max_function_defs(), m.max_instruction_defs(), m.max_stack_elements()].map(|v| v.unwrap_or(0))
+        });
         Some(Programs {
             fpgm: font.fpgm().map_or(Vec::new(), <[u8]>::to_vec),
             prep: font.prep().map_or(Vec::new(), <[u8]>::to_vec),
             cvt: font.cvt().map_or(Vec::new(), |c| c.iter().map(|v| v.get()).collect()),
+            limits,
         })
     }
 
     pub(crate) fn cvt_bytes(&self) -> Vec<u8> {
         self.cvt.iter().flat_map(|v| v.to_be_bytes()).collect()
     }
+
+    pub(crate) fn to_plist(&self) -> plist::Value {
+        let ints = |v: &mut dyn Iterator<Item = i64>| plist::Value::Array(v.map(|i| plist::Value::Integer(i.into())).collect());
+        plist::Value::Dictionary(plist::Dictionary::from_iter([
+            ("fpgm", plist::Value::String(disassemble(&self.fpgm))),
+            ("prep", plist::Value::String(disassemble(&self.prep))),
+            ("cvt", ints(&mut self.cvt.iter().map(|v| *v as i64))),
+            ("maxp", ints(&mut self.limits.iter().map(|v| *v as i64))),
+        ]))
+    }
+
+    pub(crate) fn from_plist(value: &plist::Value) -> Option<Programs> {
+        let d = value.as_dictionary()?;
+        let code = |k: &str| d.get(k).and_then(plist::Value::as_string).map_or(Ok(Vec::new()), assemble).ok();
+        let ints = |k: &str| d.get(k).and_then(plist::Value::as_array).map_or(Vec::new(), |a| a.iter().filter_map(plist::Value::as_signed_integer).collect::<Vec<_>>());
+        let mut limits = [0u16; 6];
+        limits.iter_mut().zip(ints("maxp")).for_each(|(l, v)| *l = v as u16);
+        Some(Programs { fpgm: code("fpgm")?, prep: code("prep")?, cvt: ints("cvt").into_iter().map(|v| v as i16).collect(), limits })
+    }
+}
+
+/// A glyph's program for its UFO lib, or `None` when it has none or its
+/// outline no longer has the points the binary's program was written for.
+pub(crate) fn glyph_lib(font: &Font, index: usize) -> Option<plist::Value> {
+    let g = &font.glyphs[index];
+    let code = match &g.instructions {
+        Some(code) => code.clone(),
+        None => {
+            let (code, points) = source_glyph(font, index)?;
+            if g.edited && points != g.point_count() {
+                return None;
+            }
+            code
+        }
+    };
+    (!code.is_empty()).then(|| {
+        plist::Value::Dictionary(plist::Dictionary::from_iter([
+            ("assembly", plist::Value::String(disassemble(&code))),
+            ("points", plist::Value::Integer((g.point_count() as i64).into())),
+        ]))
+    })
+}
+
+/// A glyph's program from its UFO lib; dropped when the outline was
+/// changed elsewhere and no longer has the points it was written for.
+pub(crate) fn from_glyph_lib(value: &plist::Value, points: usize) -> Option<Vec<u8>> {
+    let d = value.as_dictionary()?;
+    let wrote_for = d.get("points").and_then(plist::Value::as_signed_integer)?;
+    (wrote_for as usize == points).then(|| assemble(d.get("assembly")?.as_string()?).ok()).flatten()
+}
+
+/// The source binary's program and point count for a glyph.
+fn source_glyph(font: &Font, index: usize) -> Option<(Vec<u8>, usize)> {
+    let Source::Binary { data } = &font.source else { return None };
+    let f = FontRef::new(data).ok()?;
+    let (glyf, loca) = (f.glyf().ok()?, f.loca(None).ok()?);
+    match loca.get_glyf(GlyphId::new(index as u32), &glyf).ok()?? {
+        read_fonts::tables::glyf::Glyph::Simple(s) => Some((s.instructions().to_vec(), s.num_points())),
+        read_fonts::tables::glyf::Glyph::Composite(c) => Some((c.instructions().map_or(Vec::new(), <[u8]>::to_vec), 0)),
+    }
+}
+
+/// Puts the font's programs and glyph instructions into a TrueType file
+/// compiled from it (fontc writes none). Glyphs are matched by `post`
+/// name, and a glyph's program goes in only where the compiled outline has
+/// the points it was written for. Returns the file and how many glyph
+/// programs went in.
+pub fn apply(bytes: &[u8], font: &Font) -> Result<(Vec<u8>, usize), String> {
+    let has_glyph_code = font.glyphs.iter().any(|g| g.instructions.as_ref().is_some_and(|c| !c.is_empty()));
+    if font.programs.is_none() && !has_glyph_code {
+        return Ok((bytes.to_vec(), 0));
+    }
+    let src = FontRef::new(bytes).map_err(|e| e.to_string())?;
+    let (glyf, loca) = (src.glyf().map_err(|e| e.to_string())?, src.loca(None).map_err(|e| e.to_string())?);
+    let post = src.post().ok();
+    let count = src.maxp().map_err(|e| e.to_string())?.num_glyphs() as u32;
+    let mut placed = 0;
+    let mut longest = 0usize;
+    let mut builder = write_fonts::tables::glyf::GlyfLocaBuilder::new();
+    (0..count).try_for_each(|gid| {
+        let id = GlyphId::new(gid);
+        let name = post.as_ref().and_then(|p| p.glyph_name(read_fonts::types::GlyphId16::new(gid as u16))).map(str::to_string);
+        let model = match &name {
+            Some(n) => font.index_of(n),
+            None => ((gid as usize) < font.glyphs.len()).then_some(gid as usize),
+        };
+        let code = model.and_then(|i| font.glyphs[i].instructions.clone().map(|c| (c, font.glyphs[i].point_count())));
+        let glyph = match loca.get_glyf(id, &glyf).map_err(|e| e.to_string())? {
+            None => write_fonts::tables::glyf::Glyph::Empty,
+            Some(read_fonts::tables::glyf::Glyph::Simple(s)) => {
+                let mut w = write_fonts::tables::glyf::SimpleGlyph::from_table_ref(&s);
+                if let Some((c, _)) = code.filter(|(c, p)| !c.is_empty() && *p == s.num_points()) {
+                    longest = longest.max(c.len());
+                    w.instructions = c;
+                    placed += 1;
+                }
+                write_fonts::tables::glyf::Glyph::Simple(w)
+            }
+            Some(other) => write_fonts::tables::glyf::Glyph::from_table_ref(&other),
+        };
+        builder.add_glyph(&glyph).map(|_| ()).map_err(|e| e.to_string())
+    })?;
+    let (new_glyf, new_loca, format) = builder.build();
+    let mut head: write_fonts::tables::head::Head = src.head().map_err(|e| e.to_string())?.to_owned_table();
+    head.index_to_loc_format = format as i16;
+    let mut maxp: write_fonts::tables::maxp::Maxp = src.maxp().map_err(|e| e.to_string())?.to_owned_table();
+    let mut out = write_fonts::FontBuilder::new();
+    if let Some(p) = &font.programs {
+        let [zones, twilight, storage, fdefs, idefs, stack] = p.limits;
+        maxp.max_zones = Some(zones.max(1));
+        maxp.max_twilight_points = Some(twilight);
+        maxp.max_storage = Some(storage);
+        maxp.max_function_defs = Some(fdefs);
+        maxp.max_instruction_defs = Some(idefs);
+        maxp.max_stack_elements = Some(stack);
+        [(b"fpgm", p.fpgm.clone()), (b"prep", p.prep.clone()), (b"cvt ", p.cvt_bytes())].into_iter().filter(|(_, b)| !b.is_empty()).for_each(|(tag, b)| {
+            out.add_raw(read_fonts::types::Tag::new(tag), b);
+        });
+    }
+    maxp.max_size_of_instructions = Some((longest as u16).max(maxp.max_size_of_instructions.unwrap_or(0)));
+    let bytes = out
+        .add_table(&new_glyf)
+        .and_then(|b| b.add_table(&new_loca))
+        .and_then(|b| b.add_table(&head))
+        .and_then(|b| b.add_table(&maxp))
+        .map_err(|e| e.to_string())?
+        .copy_missing_tables(src)
+        .build();
+    Ok((bytes, placed))
 }
 
 /// The instructions a glyph runs: its edited program, else the source's.
@@ -158,5 +302,40 @@ mod tests {
         assert_eq!(assemble("PUSH 1 2\nPUSH -1\nSVTCA[x]").unwrap(), vec![0xB1, 1, 2, 0xB8, 0xFF, 0xFF, 0x01]);
         assert!(assemble("PUSHB[1] 1").unwrap_err().contains("Line 1"));
         assert!(assemble("FROB").is_err());
+    }
+
+    #[test]
+    fn programs_survive_a_ufo_and_go_back_into_its_compiled_ttf() {
+        let font = crate::open("/System/Library/Fonts/Supplemental/Georgia.ttf").unwrap();
+        let dir = std::env::temp_dir().join(format!("fontworks-test-{}-hints", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ufo = dir.join("G.ufo");
+        crate::save_ufo(&font, &ufo).unwrap();
+        let back = crate::open(&ufo).unwrap();
+        assert_eq!(back.programs, font.programs);
+        assert!(font.programs.as_ref().unwrap().limits[3] > 0, "function defs");
+        let a = font.index_of("a").unwrap();
+        assert!(!glyph_program(&font, a).is_empty());
+        assert_eq!(glyph_program(&back, back.index_of("a").unwrap()), glyph_program(&font, a));
+
+        let compiled = crate::export::compile(&ufo).unwrap();
+        let (bytes, placed) = apply(&compiled, &back).unwrap();
+        assert!(placed > 500, "{placed} glyph programs placed");
+        let f = FontRef::new(&bytes).unwrap();
+        assert_eq!(f.fpgm().unwrap(), font.programs.as_ref().unwrap().fpgm.as_slice());
+        // The interpreter runs the placed programs: hinted `a` at 12 ppem
+        // differs from the unhinted outline.
+        use skrifa::MetadataProvider;
+        use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions};
+        let outlines = f.outline_glyphs();
+        let hinting = HintingInstance::new(&outlines, skrifa::prelude::Size::new(12.0), skrifa::prelude::LocationRef::default(), HintingOptions { engine: skrifa::outline::Engine::Interpreter, target: Default::default() }).unwrap();
+        let gid = f.charmap().map('a').unwrap();
+        let glyph = outlines.get(gid).unwrap();
+        let mut hinted = skrifa::outline::pen::SvgPen::default();
+        glyph.draw(DrawSettings::hinted(&hinting, true), &mut hinted).unwrap();
+        let mut plain = skrifa::outline::pen::SvgPen::default();
+        glyph.draw(DrawSettings::unhinted(skrifa::prelude::Size::new(12.0), skrifa::prelude::LocationRef::default()), &mut plain).unwrap();
+        assert_ne!(hinted.to_string(), plain.to_string());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

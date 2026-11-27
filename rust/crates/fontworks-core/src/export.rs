@@ -73,6 +73,14 @@ pub fn compile(source: &Path) -> Result<Vec<u8>, String> {
     fontc::generate_font(src, Default::default()).map_err(|e| e.to_string())
 }
 
+/// `compile`, then the source's TrueType programs and glyph instructions
+/// put back in, which fontc leaves out.
+pub fn compile_hinted(ufo: &Path) -> Result<Vec<u8>, String> {
+    let bytes = compile(ufo)?;
+    let font = crate::open(ufo).map_err(|e| e.to_string())?;
+    crate::hinting::apply(&bytes, &font).map(|(b, _)| b)
+}
+
 /// The files a job will write, for the sheet's count before running.
 pub fn planned_files(job: &Job) -> Vec<PathBuf> {
     job.formats
@@ -122,7 +130,7 @@ pub fn run(job: &Job) -> Vec<Outcome> {
         .flat_map(|m| {
             let mut v = Vec::new();
             if wants(Format::Ttf) || wants(Format::Woff2) {
-                let ttf = compile(&m.ufo);
+                let ttf = compile_hinted(&m.ufo);
                 if wants(Format::Ttf) {
                     v.push(write(job.folder.join(file_name(&job.family, &m.style, "ttf")), ttf.clone()));
                 }
