@@ -276,6 +276,17 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                     // Triples: unicode, variation selector, flags.
                     nums(&l[8..]).chunks(3).filter(|c| c.get(1).is_some_and(|vs| *vs < 0.0)).filter_map(|c| char::from_u32(c[0] as u32)).for_each(|u| raw.glyph.unicodes.push(u));
                 }
+                "AnchorPoint" => {
+                    // AnchorPoint: "name" x y basechar|mark|basemark|ligature|entry|exit index
+                    let rest = l.split_once(':').map_or("", |(_, r)| r).trim();
+                    if let Some((name, tail)) = rest.strip_prefix('"').and_then(|r| r.split_once('"')) {
+                        let t: Vec<&str> = tail.split_whitespace().collect();
+                        if let (Some(x), Some(y)) = (t.first().and_then(|v| v.parse::<f32>().ok()), t.get(1).and_then(|v| v.parse::<f32>().ok())) {
+                            let mark = t.get(2).is_some_and(|k| *k == "mark");
+                            raw.glyph.anchors.push(crate::font::Anchor { name: if mark { format!("_{name}") } else { name.to_string() }, x, y });
+                        }
+                    }
+                }
                 "Width" => raw.glyph.advance = nums(&l[6..]).first().copied().unwrap_or(0.0),
                 "VWidth" => raw.glyph.height = nums(&l[7..]).first().copied(),
                 "Refer" | "Ref" => {

@@ -156,14 +156,67 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     // Shapers use the legacy `kern` table only when GPOS has no kerning.
     let vkerning = gpos_kerning(&font, &names, true);
     let programs = crate::hinting::Programs::read(&font);
+    let anchors = gpos_anchors(&font, count as usize, info.x_height);
     let (math, base, jstf) = (crate::tables::read_math(&font, &names), crate::tables::read_base(&font), crate::tables::read_jstf(&font));
     let kerning = Some(gpos_kerning(&font, &names, false)).filter(|k| !k.is_empty()).unwrap_or_else(|| legacy_kerning(&font, &names));
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning);
     font.vkerning = vkerning;
     font.programs = programs;
+    font.glyphs.iter_mut().zip(anchors).for_each(|(g, a)| g.anchors = a);
     font.cid = cid.map(|c| c.0);
     (font.math, font.base, font.jstf) = (math, base, jstf);
     Ok(font)
+}
+
+/// Anchors from GPOS mark-to-base lookups. GPOS keeps classes, not names,
+/// so each class is named by where its marks attach: `top` when the mark
+/// anchors sit above half the x-height, else `bottom`, numbered on repeats.
+fn gpos_anchors(font: &FontRef, count: usize, x_height: f32) -> Vec<Vec<crate::font::Anchor>> {
+    use read_fonts::tables::gpos::{MarkBasePos, PositionSubtables};
+    let mut out: Vec<Vec<crate::font::Anchor>> = vec![Vec::new(); count];
+    let Ok(gpos) = font.gpos() else { return out };
+    let Ok(lookups) = gpos.lookup_list() else { return out };
+    let mut used: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    lookups.lookups().iter().flatten().for_each(|lookup| {
+        let Ok(PositionSubtables::MarkToBase(subs)) = lookup.subtables() else { return };
+        subs.iter().flatten().for_each(|sub| {
+            let MarkBasePos::Format1(sub) = sub else { return };
+            let (Ok(mcov), Ok(bcov), Ok(marks), Ok(bases)) = (sub.mark_coverage(), sub.base_coverage(), sub.mark_array(), sub.base_array()) else { return };
+            let classes = sub.mark_class_count() as usize;
+            let mark_anchors: Vec<(u32, u16, (f32, f32))> = mcov
+                .iter()
+                .zip(marks.mark_records())
+                .filter_map(|(g, r)| {
+                    let a = r.mark_anchor(marks.offset_data()).ok()?;
+                    Some((g.to_u32(), r.mark_class(), (a.x_coordinate() as f32, a.y_coordinate() as f32)))
+                })
+                .collect();
+            let names: Vec<String> = (0..classes)
+                .map(|c| {
+                    let ys: Vec<f32> = mark_anchors.iter().filter(|m| m.1 as usize == c).map(|m| m.2.1).collect();
+                    let above = ys.is_empty() || ys.iter().sum::<f32>() / ys.len() as f32 >= x_height / 2.0;
+                    let stem = if above { "top" } else { "bottom" };
+                    let n = used.entry(stem.to_string()).or_insert(0);
+                    *n += 1;
+                    if *n == 1 { stem.to_string() } else { format!("{stem}{}", *n - 1) }
+                })
+                .collect();
+            mark_anchors.iter().for_each(|(g, c, (x, y))| {
+                if let (Some(slot), Some(name)) = (out.get_mut(*g as usize), names.get(*c as usize)) {
+                    slot.push(crate::font::Anchor { name: format!("_{name}"), x: *x, y: *y });
+                }
+            });
+            bcov.iter().zip(bases.base_records().iter()).for_each(|(g, rec)| {
+                let Ok(rec) = rec else { return };
+                rec.base_anchors(bases.offset_data()).iter().enumerate().for_each(|(c, a)| {
+                    if let (Some(Ok(a)), Some(slot), Some(name)) = (a, out.get_mut(g.to_u32() as usize), names.get(c)) {
+                        slot.push(crate::font::Anchor { name: name.clone(), x: a.x_coordinate() as f32, y: a.y_coordinate() as f32 });
+                    }
+                });
+            });
+        });
+    });
+    out
 }
 
 /// For a CID-keyed CFF font: its registry, ordering and supplement, and

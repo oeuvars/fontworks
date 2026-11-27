@@ -453,6 +453,108 @@ const MARKS: [&str; 14] = ["acute", "grave", "circumflex", "tilde", "dieresis", 
 /// Marks that sit below the base instead of above it.
 const BELOW: [&str; 3] = ["cedilla", "ogonek", "commaaccent"];
 
+/// FontForge's Correct References: a glyph mixing outlines with references,
+/// or holding a flipped or skewed reference, cannot be written as a
+/// TrueType composite, so its references are unlinked into outlines. Plain
+/// composites and plain outlines are left alone.
+pub fn correct_references(font: &Font, g: &mut Glyph) {
+    let skewed = g.components.iter().any(|c| {
+        let [a, b, cc, d, _, _] = c.transform;
+        a * d - b * cc <= 0.0 || b != 0.0 || cc != 0.0
+    });
+    if !g.components.is_empty() && (!g.contours.is_empty() || skewed) {
+        decompose(font, g);
+    }
+}
+
+/// Combining marks and the spacing accents fonts often draw instead.
+const SPACING_MARKS: [(char, char); 16] = [
+    ('\u{0300}', '\u{0060}'),
+    ('\u{0301}', '\u{00B4}'),
+    ('\u{0302}', '\u{02C6}'),
+    ('\u{0303}', '\u{02DC}'),
+    ('\u{0304}', '\u{00AF}'),
+    ('\u{0306}', '\u{02D8}'),
+    ('\u{0307}', '\u{02D9}'),
+    ('\u{0308}', '\u{00A8}'),
+    ('\u{030A}', '\u{02DA}'),
+    ('\u{030B}', '\u{02DD}'),
+    ('\u{030C}', '\u{02C7}'),
+    ('\u{0327}', '\u{00B8}'),
+    ('\u{0328}', '\u{02DB}'),
+    ('\u{0313}', '\u{1FBD}'),
+    ('\u{0314}', '\u{1FFE}'),
+    ('\u{0342}', '\u{1FC0}'),
+];
+
+/// Builds a composite for any precomposed character the font can assemble
+/// (Latin, Greek, Cyrillic and so on): the Unicode decomposition names the
+/// base and marks. Marks land on matching anchors (`top`/`_top`,
+/// `bottom`/`_bottom`, stacking through a mark's own `top`) when both
+/// glyphs have them, else they are centred and lifted by bounds. Falls back
+/// to building from the glyph name.
+pub fn build_composite(font: &Font, name: &str) -> Option<Glyph> {
+    let target = font.glyph(name).and_then(|g| g.unicode()).or_else(|| crate::agl::unicode(name));
+    let parts: Vec<char> = target.map_or_else(Vec::new, |c| icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(&c.to_string()).chars().collect());
+    if parts.len() < 2 {
+        return build_accented(font, name);
+    }
+    let upper = parts[0].is_uppercase();
+    let above_any = parts[1..].iter().any(|m| !matches!(*m as u32, 0x0316..=0x0333));
+    // i and j lose their dots under a mark above.
+    let base_glyph = match parts[0] {
+        'i' if above_any => font.index_of("dotlessi").or_else(|| font.index_of_char('ı')),
+        'j' if above_any => font.index_of("dotlessj").or_else(|| font.index_of_char('ȷ')),
+        _ => None,
+    }
+    .or_else(|| font.index_of_char(parts[0]))?;
+    let bb = font.bounds(base_glyph)?;
+    let mid = (bb.1 + bb.3) / 2.0;
+    let mut components = vec![Component { base: font.glyphs[base_glyph].name.clone(), transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }];
+    // Open attachment points: the base's anchors, replaced on each side by
+    // the last mark's own anchors as marks stack.
+    let mut points: Vec<(String, f32, f32)> = font.glyphs[base_glyph].anchors.iter().filter(|a| !a.name.starts_with('_')).map(|a| (a.name.clone(), a.x, a.y)).collect();
+    let mut top_edge = bb.3;
+    parts[1..].iter().try_for_each(|m| {
+        let below = matches!(*m as u32, 0x0316..=0x0333);
+        let spacing = SPACING_MARKS.iter().find(|(c, _)| c == m).map(|(_, s)| *s);
+        let plain = [Some(*m), spacing].into_iter().flatten().find_map(|c| font.index_of_char(c))?;
+        // Capitals take a `.case` mark when the font has one.
+        let mi = upper.then(|| font.index_of(&format!("{}.case", font.glyphs[plain].name))).flatten().unwrap_or(plain);
+        let mb = font.bounds(mi)?;
+        let side = |y: f32| if below { y < mid } else { y >= mid };
+        // An open point on the mark's side whose name the mark carries as `_name`.
+        let attach = points.iter().filter(|p| side(p.2)).find_map(|(n, x, y)| {
+            let h = font.glyphs[mi].anchors.iter().find(|a| a.name == format!("_{n}"))?;
+            Some((x - h.x, y - h.y))
+        });
+        let (dx, dy) = attach.unwrap_or_else(|| {
+            let dx = ((bb.0 + bb.2) - (mb.0 + mb.2)) / 2.0;
+            let dy = if below { (bb.1.min(0.0) - mb.3.min(0.0)).min(0.0) } else if top_edge > font.metrics.x_height + 20.0 { top_edge - font.metrics.x_height } else { 0.0 };
+            (dx, dy)
+        });
+        let (dx, dy) = (dx.round(), dy.round());
+        let own: Vec<(String, f32, f32)> = font.glyphs[mi].anchors.iter().filter(|a| !a.name.starts_with('_')).map(|a| (a.name.clone(), a.x + dx, a.y + dy)).collect();
+        if !own.is_empty() {
+            points.retain(|p| !side(p.2));
+            points.extend(own);
+        }
+        if !below {
+            top_edge = mb.3 + dy + font.metrics.units_per_em * 0.03;
+        }
+        components.push(Component { base: font.glyphs[mi].name.clone(), transform: [1.0, 0.0, 0.0, 1.0, dx, dy] });
+        Some(())
+    })?;
+    Some(Glyph {
+        name: name.to_string(),
+        unicodes: font.glyph(name).map_or_else(|| target.into_iter().collect(), |g| g.unicodes.clone()),
+        advance: font.glyphs[base_glyph].advance,
+        components,
+        edited: true,
+        ..Default::default()
+    })
+}
+
 /// Builds an accented glyph from its name, as FontForge's Build Accented
 /// Glyph does for the Latin set: the base as one component and the mark as
 /// another, centred over the base and raised for capitals. Returns `None`
@@ -538,6 +640,40 @@ mod tests {
         let one = sups.iter().find(|g| g.name == "one.sups").unwrap();
         let bottom = one.contours.iter().flat_map(|c| c.points.iter().map(|p| p.y)).fold(f32::MAX, f32::min);
         assert!(bottom > font.info.x_height * 0.5, "superiors sit high: {bottom}");
+    }
+
+    #[test]
+    fn composites_build_from_unicode_and_anchors() {
+        let font = crate::open("/System/Library/Fonts/Supplemental/Georgia.ttf").unwrap();
+        let name = |c: char| font.glyphs[font.index_of_char(c).unwrap()].name.clone();
+        let bases = |g: &Glyph| g.components.iter().map(|c| c.base.clone()).collect::<Vec<_>>();
+        // Cyrillic short i: и and a breve.
+        let short_i = build_composite(&font, &name('й')).unwrap();
+        assert_eq!(bases(&short_i)[0], name('и'));
+        assert_eq!(short_i.components.len(), 2);
+        // Greek alpha with tonos, and i loses its dot under an acute.
+        assert_eq!(bases(&build_composite(&font, &name('ά')).unwrap())[0], name('α'));
+        assert_eq!(bases(&build_composite(&font, &name('í')).unwrap())[0], "dotlessi");
+        // Two marks stack: ǖ is u, dieresis, macron, the macron above.
+        let stacked = build_composite(&font, &name('ǖ')).unwrap();
+        assert_eq!(stacked.components.len(), 3);
+        assert!(stacked.components[2].transform[5] > stacked.components[1].transform[5]);
+        // With anchors the mark's _top lands on the base's top.
+        let a = font.index_of_char('a').unwrap();
+        let mut anchored = font.clone();
+        anchored.glyphs.iter_mut().for_each(|g| g.anchors.clear());
+        anchored.glyphs[a].anchors.push(crate::font::Anchor { name: "top".into(), x: 600.0, y: 1000.0 });
+        let accents: Vec<usize> = ['\u{0301}', '´'].iter().filter_map(|c| anchored.index_of_char(*c)).collect();
+        accents.into_iter().for_each(|i| anchored.glyphs[i].anchors.push(crate::font::Anchor { name: "_top".into(), x: 300.0, y: 900.0 }));
+        let aacute = build_composite(&anchored, &name('á')).unwrap();
+        assert_eq!(aacute.components[1].transform[4..], [300.0, 100.0]);
+        // DejaVu's SFD calls its class `above`; the acute lands on it.
+        let dv = crate::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fonts/DejaVuSerif.sfd")).unwrap();
+        let built = build_composite(&dv, "aacute").unwrap();
+        let (base, mark) = (dv.glyph(&built.components[0].base).unwrap(), dv.glyph(&built.components[1].base).unwrap());
+        let at = |g: &Glyph, n: &str| g.anchors.iter().find(|a| a.name == n).map(|a| (a.x, a.y)).unwrap();
+        let t = &built.components[1].transform;
+        assert_eq!((at(mark, "_above").0 + t[4], at(mark, "_above").1 + t[5]), at(base, "above"));
     }
 
     #[test]

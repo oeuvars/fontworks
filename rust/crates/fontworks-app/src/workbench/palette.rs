@@ -62,6 +62,7 @@ enum ArgKind {
     Stroke,
     Weight,
     Height,
+    Anchor,
     Interpolate,
     Thin,
     Outline,
@@ -72,13 +73,14 @@ enum ArgKind {
     Color,
 }
 
-const ARG_COMMANDS: [(&str, ArgKind); 14] = [
+const ARG_COMMANDS: [(&str, ArgKind); 15] = [
     ("scale", ArgKind::Scale),
     ("rotate", ArgKind::Rotate),
     ("slant", ArgKind::Slant),
     ("stroke", ArgKind::Stroke),
     ("weight", ArgKind::Weight),
     ("height", ArgKind::Height),
+    ("anchor", ArgKind::Anchor),
     ("interpolate", ArgKind::Interpolate),
     ("thin", ArgKind::Thin),
     ("outline", ArgKind::Outline),
@@ -108,6 +110,7 @@ fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
         ArgKind::Stroke => format!("Expand stroke, {} units", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Weight => format!("Add weight, {} units", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Height => format!("Set vertical advance to {}", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Anchor => format!("Add anchor {}", if arg.is_empty() { "top, bottom, _top…" } else { &arg }),
         ArgKind::Interpolate => format!("Interpolate {}% toward a font…", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Thin => format!("Remove weight, {} units", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Outline => format!("Outline, {} units thick", if arg.is_empty() { "…" } else { &arg }),
@@ -128,7 +131,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 51] = [
+const COMMANDS: [Command; 53] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
     Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
@@ -152,10 +155,12 @@ const COMMANDS: [Command; 51] = [
     Command { group: "Style", name: "Build superiors", keys: "", run: Run::Scaled(ops::ScaledSet::Superiors) },
     Command { group: "Style", name: "Build inferiors", keys: "", run: Run::Scaled(ops::ScaledSet::Inferiors) },
     Command { group: "Build", name: "Build accented glyph", keys: "", run: Run::Glyph(|f, g, _| {
-        if let Some(b) = ops::build_accented(f, &g.name) {
-            *g = Glyph { unicodes: g.unicodes.clone(), ..b };
+        if let Some(b) = ops::build_composite(f, &g.name) {
+            *g = Glyph { unicodes: if g.unicodes.is_empty() { b.unicodes.clone() } else { g.unicodes.clone() }, anchors: g.anchors.clone(), ..b };
         }
     }) },
+    Command { group: "Build", name: "Correct references", keys: "", run: Run::Glyph(|f, g, _| ops::correct_references(f, g)) },
+    Command { group: "Build", name: "Clear anchors", keys: "", run: Run::Glyph(|_, g, _| g.anchors.clear()) },
     Command { group: "Build", name: "Unlink references", keys: "", run: Run::Glyph(|f, g, _| ops::decompose(f, g)) },
     Command { group: "Spacing", name: "Center in width", keys: "", run: Run::Glyph(|f, g, _| center(f, g)) },
     Command { group: "Spacing", name: "Auto width capitals", keys: "", run: Run::AutoWidth(true) },
@@ -485,6 +490,23 @@ impl Workbench {
                 Ok(n) => glyph_op(self, cx, &|g, q| ops::embolden(g, n, q)),
                 Err(_) => need_number(self),
             },
+            ArgKind::Anchor => {
+                // Placed over the glyph's middle: `top`/`_top` at its top,
+                // `bottom`/`_bottom` at its foot, others at its centre.
+                let name = arg.trim().to_string();
+                let font = &self.doc.read(cx).font;
+                let Some((x0, y0, x1, y1)) = font.bounds(current) else { return };
+                let base = name.trim_start_matches('_');
+                let y = if base.starts_with("top") || base.starts_with("above") { if name.starts_with('_') { y0 } else { y1 } } else if base.starts_with("bottom") || base.starts_with("below") { if name.starts_with('_') { y1 } else { y0 } } else { (y0 + y1) / 2.0 };
+                let anchor = fontworks_core::Anchor { name: name.clone(), x: ((x0 + x1) / 2.0).round(), y: y.round() };
+                self.doc.update(cx, |doc, cx| {
+                    doc.edit(current, |g| {
+                        g.anchors.retain(|a| a.name != anchor.name);
+                        g.anchors.push(anchor);
+                    });
+                    cx.notify();
+                });
+            }
             ArgKind::Interpolate => match number {
                 Ok(n) => self.pending_file = Some(FileAction::Interpolate(n / 100.0)),
                 Err(_) => need_number(self),

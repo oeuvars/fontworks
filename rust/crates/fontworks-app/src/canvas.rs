@@ -667,6 +667,14 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay
         }
     }
 
+    // Anchors: a red cross with its name; marks' `_name` anchors too.
+    glyph.anchors.iter().for_each(|a| {
+        let s = view.to_screen(a.x, a.y);
+        let arm = px(6.0);
+        stroke(&[(point(s.x - arm, s.y), point(s.x + arm, s.y)), (point(s.x, s.y - arm), point(s.x, s.y + arm))], 1.4, theme::red(), window);
+        label(&a.name, point(s.x + px(8.0), s.y - px(18.0)), 11.0, theme::red(), false, window, cx);
+    });
+
     // Handles from each control point to its on-curve neighbours.
     let handles: Vec<_> = glyph
         .contours

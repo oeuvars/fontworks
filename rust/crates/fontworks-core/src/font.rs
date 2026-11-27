@@ -31,6 +31,15 @@ pub struct Metrics {
     pub cap_height: f32,
 }
 
+/// A named attachment point. Marks carry `_name` anchors that land on a
+/// base's `name` anchor (UFO convention).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Anchor {
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// A reference to another glyph, drawn through an affine transform
 /// `[xx, xy, yx, yy, dx, dy]` (UFO component order).
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +61,7 @@ pub struct Glyph {
     pub vertical_origin: Option<f32>,
     pub contours: Vec<Contour>,
     pub components: Vec<Component>,
+    pub anchors: Vec<Anchor>,
     /// The background layer: reference outlines drawn behind the glyph and
     /// never exported (UFO layer `public.background`).
     pub background: Vec<Contour>,

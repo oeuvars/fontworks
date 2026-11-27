@@ -8,7 +8,7 @@ use std::path::Path;
 
 use norad::{AffineTransform, Codepoints, ContourPoint, Name};
 
-use crate::font::{Component, Font, Format, Glyph, Source};
+use crate::font::{Anchor, Component, Font, Format, Glyph, Source};
 use crate::info::Info;
 use crate::kerning::Kerning;
 use crate::outline::{Contour, Point, PointType};
@@ -46,6 +46,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
                     }
                 })
                 .collect(),
+            anchors: g.anchors.iter().map(|a| Anchor { name: a.name.as_ref().map_or(String::new(), |n| n.to_string()), x: a.x as f32, y: a.y as f32 }).collect(),
             instructions: None,
             edited: false,
         })
@@ -227,6 +228,7 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
                 ))
             })
             .collect::<Result<_, SaveError>>()?;
+        out.anchors = g.anchors.iter().map(|a| norad::Anchor::new(a.x as f64, a.y as f64, Name::new(&a.name).ok(), None, None)).collect();
         layer.insert_glyph(out);
         Ok::<_, SaveError>(())
     })?;
