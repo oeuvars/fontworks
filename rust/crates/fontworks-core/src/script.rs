@@ -58,7 +58,10 @@ impl GlyphRef {
     }
 
     fn set_width(&mut self, v: f64) {
-        self.font.borrow_mut().glyphs[self.index].advance = v.max(0.0) as f32;
+        let mut f = self.font.borrow_mut();
+        let g = &mut f.glyphs[self.index];
+        g.advance = v.max(0.0) as f32;
+        g.edited = true;
     }
 
     fn left_bearing(&mut self) -> f64 {
@@ -76,6 +79,7 @@ impl GlyphRef {
         g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| p.x += dx);
         g.components.iter_mut().for_each(|c| c.transform[4] += dx);
         g.advance += dx;
+        g.edited = true;
     }
 
     fn set_left_bearing(&mut self, v: f64) {
@@ -151,6 +155,7 @@ fn engine(output: Rc<RefCell<Vec<String>>>) -> Engine {
         .register_get("contours", |g: &mut GlyphRef| g.font.borrow().glyphs[g.index].contours.len() as i64)
         .register_fn("move", |g: &mut GlyphRef, dx: f64, dy: f64| {
             let mut f = g.font.borrow_mut();
+            f.glyphs[g.index].edited = true;
             f.glyphs[g.index].contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| {
                 p.x += dx as f32;
                 p.y += dy as f32;
@@ -158,6 +163,7 @@ fn engine(output: Rc<RefCell<Vec<String>>>) -> Engine {
         })
         .register_fn("move", |g: &mut GlyphRef, dx: i64, dy: i64| {
             let mut f = g.font.borrow_mut();
+            f.glyphs[g.index].edited = true;
             f.glyphs[g.index].contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| {
                 p.x += dx as f32;
                 p.y += dy as f32;
@@ -227,7 +233,7 @@ mod tests {
         assert_eq!(r.changed, 3);
         let b = doc.font.bounds(n).unwrap();
         assert_eq!((b.0.round(), (doc.font.glyphs[n].advance - b.2).round()), (82.0, 82.0));
-        assert_eq!(r.output.len(), 2);
+        assert_eq!(r.output[0], "Updated 3 glyphs");
         doc.undo();
         assert!(!doc.font.glyphs[n].edited, "one undo reverts the whole run");
 

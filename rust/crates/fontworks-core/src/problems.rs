@@ -147,7 +147,7 @@ fn inner_extremum(pts: &[f32]) -> Option<f32> {
     (1..20).map(|k| k as f32 / 20.0).map(bez).find(|v| *v < lo - 1.0 || *v > hi + 1.0)
 }
 
-fn outline_problems(font: &Font, g: &Glyph, out: &mut Vec<Problem>) {
+fn outline_problems(quadratic: bool, g: &Glyph, out: &mut Vec<Problem>) {
     let name = Some(g.name.clone());
     g.contours.iter().enumerate().for_each(|(ci, c)| {
         if !c.is_closed() && c.points.len() > 1 {
@@ -207,7 +207,6 @@ fn outline_problems(font: &Font, g: &Glyph, out: &mut Vec<Problem>) {
     // Direction: the largest contour should run clockwise in TrueType
     // (quadratic) outlines and counter-clockwise in PostScript ones.
     if let Some(outer) = g.contours.iter().filter(|c| c.is_closed()).max_by(|a, b| signed_area(a).abs().total_cmp(&signed_area(b).abs())) {
-        let quadratic = crate::edit::is_quadratic(g) || font.format == crate::Format::TrueType;
         let ccw = signed_area(outer) > 0.0;
         if ccw == quadratic && signed_area(outer).abs() > 1.0 {
             let p = outer.points[0];
@@ -232,7 +231,10 @@ fn outline_problems(font: &Font, g: &Glyph, out: &mut Vec<Problem>) {
 /// Runs every font-level check.
 pub fn check(font: &Font) -> Vec<Problem> {
     let mut out = Vec::new();
-    font.glyphs.iter().for_each(|g| outline_problems(font, g, &mut out));
+    // Direction follows the font's curve type: a glyph of straight lines in
+    // a TrueType-derived font is still TrueType.
+    let quadratic = font.format == crate::Format::TrueType || font.glyphs.iter().any(crate::edit::is_quadratic);
+    font.glyphs.iter().for_each(|g| outline_problems(quadratic, g, &mut out));
     let mut seen: HashMap<char, &str> = HashMap::new();
     font.glyphs.iter().for_each(|g| {
         g.unicodes.iter().for_each(|c| {

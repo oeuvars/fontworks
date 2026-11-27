@@ -15,6 +15,8 @@ enum Change {
     Kern { left: String, right: String, before: Option<f32>, after: Option<f32> },
     Info { before: Box<Info>, after: Box<Info> },
     Features { before: String, after: String },
+    /// One glyph's bitmap at one size; `None` means rendered from the outline.
+    Bitmap { ppem: u16, glyph: String, before: Option<crate::bitmaps::Bitmap>, after: Option<crate::bitmaps::Bitmap> },
     /// Several glyphs and the kerning, changed together (a script run).
     Batch { glyphs: Vec<(usize, Glyph, Glyph)>, kerning: Option<Box<(Kerning, Kerning)>> },
 }
@@ -135,6 +137,54 @@ impl Document {
         (r, count)
     }
 
+    /// Sets one pixel of a glyph's bitmap at `ppem` (column and row in
+    /// pixels, row counted up from the baseline), as one undo step. The
+    /// grid grows to hold pixels outside it.
+    pub fn set_pixel(&mut self, index: usize, ppem: u16, col: i32, row: i32, on: bool) {
+        self.end();
+        let name = self.font.glyphs[index].name.clone();
+        let (mut b, stored) = crate::bitmaps::bitmap(&self.font, index, ppem);
+        let before = stored.then(|| b.clone());
+        let width = b.width() as i32;
+        if col < b.left {
+            let pad = (b.left - col) as usize;
+            b.rows.iter_mut().for_each(|r| {
+                r.splice(0..0, std::iter::repeat_n(false, pad));
+            });
+            b.left = col;
+        }
+        if col >= b.left + width.max(b.width() as i32) {
+            let extra = (col - b.left + 1) as usize - b.width();
+            b.rows.iter_mut().for_each(|r| r.extend(std::iter::repeat_n(false, extra)));
+        }
+        let w = b.width().max(1);
+        if row >= b.top {
+            (0..(row - b.top + 1)).for_each(|_| b.rows.insert(0, vec![false; w]));
+            b.top = row + 1;
+        }
+        while b.top - (b.rows.len() as i32) > row {
+            b.rows.push(vec![false; w]);
+        }
+        let (c, r) = ((col - b.left) as usize, (b.top - 1 - row) as usize);
+        if b.rows[r].len() < w {
+            b.rows[r].resize(w, false);
+        }
+        if b.rows[r][c] == on {
+            return;
+        }
+        b.rows[r][c] = on;
+        self.font.strikes.entry(ppem).or_default().insert(name.clone(), b.clone());
+        self.push(Change::Bitmap { ppem, glyph: name, before, after: Some(b) });
+    }
+
+    /// Drops a glyph's hand edits at `ppem` so it renders from the outline.
+    pub fn regenerate_bitmap(&mut self, index: usize, ppem: u16) {
+        self.end();
+        let name = self.font.glyphs[index].name.clone();
+        let Some(before) = self.font.strikes.get_mut(&ppem).and_then(|s| s.remove(&name)) else { return };
+        self.push(Change::Bitmap { ppem, glyph: name, before: Some(before), after: None });
+    }
+
     /// Replaces the font info as one undo step.
     pub fn set_info(&mut self, info: Info) {
         self.end();
@@ -182,6 +232,14 @@ impl Document {
             Change::Features { before, after } => {
                 self.font.features = if forward { after } else { before }.clone();
                 None
+            }
+            Change::Bitmap { ppem, glyph, before, after } => {
+                let strike = self.font.strikes.entry(*ppem).or_default();
+                match if forward { after } else { before } {
+                    Some(b) => strike.insert(glyph.clone(), b.clone()),
+                    None => strike.remove(glyph),
+                };
+                self.font.index_of(glyph)
             }
             Change::Batch { glyphs, kerning } => {
                 glyphs.iter().for_each(|(i, before, after)| self.font.glyphs[*i] = if forward { after } else { before }.clone());

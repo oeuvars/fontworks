@@ -13,10 +13,11 @@ pub enum Format {
     Woff2,
     VariableTtf,
     Ufo,
+    Bdf,
 }
 
 impl Format {
-    pub const ALL: [Format; 4] = [Format::Ttf, Format::Woff2, Format::VariableTtf, Format::Ufo];
+    pub const ALL: [Format; 5] = [Format::Ttf, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Bdf];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -24,6 +25,7 @@ impl Format {
             Format::Woff2 => "WOFF2",
             Format::VariableTtf => "Variable TrueType",
             Format::Ufo => "UFO 3",
+            Format::Bdf => "Bitmap strikes (.bdf)",
         }
     }
 }
@@ -59,6 +61,11 @@ fn file_name(family: &str, style: &str, ext: &str) -> String {
     format!("{}-{}.{ext}", clean(family), clean(style))
 }
 
+/// `Family-Style-24.bdf` for one strike.
+fn strike_name(family: &str, style: &str, ppem: u16) -> String {
+    file_name(family, style, "bdf").replace(".bdf", &format!("-{ppem}.bdf"))
+}
+
 /// Compiles a UFO or designspace with fontc and returns the font's bytes.
 pub fn compile(source: &Path) -> Result<Vec<u8>, String> {
     let input = fontc::Input::new(source).map_err(|e| e.to_string())?;
@@ -74,6 +81,11 @@ pub fn planned_files(job: &Job) -> Vec<PathBuf> {
             Format::Ttf => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ttf")).collect::<Vec<_>>(),
             Format::Woff2 => job.masters.iter().map(|m| file_name(&job.family, &m.style, "woff2")).collect(),
             Format::Ufo => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ufo")).collect(),
+            Format::Bdf => job
+                .masters
+                .iter()
+                .flat_map(|m| crate::bitmaps::STRIKES.map(|p| strike_name(&job.family, &m.style, p)))
+                .collect(),
             Format::VariableTtf if job.designspace.is_some() => {
                 let clean: String = job.family.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
                 vec![format!("{clean}[{}].ttf", job.axes.join(","))]
@@ -117,6 +129,15 @@ pub fn run(job: &Job) -> Vec<Outcome> {
                 if wants(Format::Woff2) {
                     let woff = ttf.and_then(|b| ttf2woff2::encode(&b, ttf2woff2::BrotliQuality::default()).map_err(|e| e.to_string()));
                     v.push(write(job.folder.join(file_name(&job.family, &m.style, "woff2")), woff));
+                }
+            }
+            if wants(Format::Bdf) {
+                match crate::open(&m.ufo) {
+                    Ok(font) => crate::bitmaps::STRIKES.iter().for_each(|&p| {
+                        let file = job.folder.join(strike_name(&job.family, &m.style, p));
+                        v.push(write(file, Ok(crate::bitmaps::bdf(&font, p).into_bytes())));
+                    }),
+                    Err(e) => v.push(Outcome { file: m.ufo.clone(), result: Err(e.to_string()) }),
                 }
             }
             if wants(Format::Ufo) {

@@ -1,6 +1,7 @@
 //! Font data model for Fontworks, independent of any UI.
 
 mod binary;
+pub mod bitmaps;
 mod document;
 pub mod edit;
 pub mod export;

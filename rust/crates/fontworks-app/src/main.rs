@@ -19,7 +19,7 @@ use gpui::{
     actions, point, px, size,
 };
 
-use crate::workbench::{CloseTab, Open, OpenSelected, Redo, Save, SaveAsUfo, Undo, Workbench};
+use crate::workbench::{CloseTab, Export, Open, OpenSelected, Redo, RunScript, Save, SaveAsUfo, Undo, Workbench};
 
 const DEFAULT_FONT: &str = "/System/Library/Fonts/Supplemental/Georgia.ttf";
 
@@ -60,6 +60,8 @@ fn main() {
             KeyBinding::new("cmd-shift-z", Redo, None),
             KeyBinding::new("enter", OpenSelected, Some("Glyphs")),
             KeyBinding::new("cmd-w", CloseTab, None),
+            KeyBinding::new("cmd-e", Export, None),
+            KeyBinding::new("cmd-r", RunScript, None),
             KeyBinding::new("cmd-q", Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -67,9 +69,10 @@ fn main() {
             Menu { name: "Fontworks".into(), items: vec![MenuItem::action("Quit Fontworks", Quit)] },
             Menu {
                 name: "File".into(),
-                items: vec![MenuItem::action("Open…", Open), MenuItem::action("Save", Save), MenuItem::action("Save as UFO", SaveAsUfo), MenuItem::separator(), MenuItem::action("Close Glyph", CloseTab)],
+                items: vec![MenuItem::action("Open…", Open), MenuItem::action("Save", Save), MenuItem::action("Save as UFO", SaveAsUfo), MenuItem::action("Export…", Export), MenuItem::separator(), MenuItem::action("Close Glyph", CloseTab)],
             },
             Menu { name: "Edit".into(), items: vec![MenuItem::action("Undo", Undo), MenuItem::action("Redo", Redo)] },
+            Menu { name: "Script".into(), items: vec![MenuItem::action("Run Script", RunScript)] },
         ]);
 
         let options = WindowOptions {

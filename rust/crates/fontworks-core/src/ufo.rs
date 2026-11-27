@@ -59,7 +59,8 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
         ufo.groups.iter().map(|(g, m)| (g.to_string(), m.iter().map(|n| n.to_string()).collect())).collect(),
     );
     let features = ufo.features.clone();
-    Ok(Font::new(
+    let strikes = ufo.lib.get(crate::bitmaps::LIB_KEY).map(crate::bitmaps::from_plist).unwrap_or_default();
+    let mut font = Font::new(
         info,
         features,
         glyphs,
@@ -67,7 +68,9 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
         Format::Ufo,
         Source::Ufo(Box::new(ufo)),
         kerning,
-    ))
+    );
+    font.strikes = strikes;
+    Ok(font)
 }
 
 /// `public.glyphOrder` when present; any glyph it leaves out follows, sorted
@@ -113,6 +116,11 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         Source::Binary { .. } => (new_ufo(font), true),
     };
     font.info.write_ufo(&mut ufo.font_info);
+    if font.strikes.values().all(|s| s.is_empty()) {
+        ufo.lib.remove(crate::bitmaps::LIB_KEY);
+    } else {
+        ufo.lib.insert(crate::bitmaps::LIB_KEY.into(), crate::bitmaps::to_plist(&font.strikes));
+    }
     ufo.features = font.features.clone();
     let layer = ufo.default_layer_mut();
     let todo: Vec<&Glyph> = font.glyphs.iter().filter(|g| all || g.edited || !layer.contains_glyph(&g.name)).collect();

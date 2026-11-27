@@ -4,7 +4,7 @@
 //! Bold widens every glyph, Italic slants it, Bold Italic does both, so the
 //! masters stay compatible. Three glyphs are broken on purpose: `g` loses a
 //! point in Bold, `germandbls` swaps contours in Italic, `at` starts on a
-//! different point in Bold Italic.
+//! different point in Bold Italic. Set `FAMILY_CLEAN=1` to skip the breakage.
 
 use std::path::Path;
 
@@ -42,15 +42,16 @@ fn main() {
         ("Italic", derive(&base, 1.0, 0.2), 400.0, 1.0),
         ("Bold Italic", derive(&base, 1.08, 0.2), 700.0, 1.0),
     ];
+    let clean = std::env::var_os("FAMILY_CLEAN").is_some();
     let mut doc = Document::new(masters[1].1.clone());
-    if let Some(g) = doc.font.index_of("g") {
+    if let Some(g) = doc.font.index_of("g").filter(|_| !clean) {
         doc.edit(g, |g| edit::delete_points(g, &Selection::from([(0, 0)])));
     }
     masters[1].1 = doc.font;
-    if let Some(g) = masters[2].1.glyphs.iter_mut().find(|g| g.name == "germandbls" && g.contours.len() > 1) {
+    if let Some(g) = masters[2].1.glyphs.iter_mut().find(|g| !clean && g.name == "germandbls" && g.contours.len() > 1) {
         g.contours.reverse();
     }
-    if let Some(g) = masters[3].1.glyphs.iter_mut().find(|g| g.name == "at") {
+    if let Some(g) = masters[3].1.glyphs.iter_mut().find(|g| !clean && g.name == "at") {
         g.contours.iter_mut().for_each(|c| c.points.rotate_left(1));
     }
     let mut ds = DesignSpaceDocument { format: 5.0, ..Default::default() };

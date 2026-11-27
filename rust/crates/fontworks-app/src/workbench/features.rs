@@ -13,7 +13,87 @@ use crate::theme;
 const SAMPLE: [&str; 2] = ["office fifty", "The fluff"];
 const CODE_FONT: &str = "Menlo";
 
+/// Which code the shared code view edits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Code {
+    Features,
+    Script,
+}
+
 impl Workbench {
+    fn code_text(&self, kind: Code, cx: &Context<Self>) -> String {
+        match (kind, &self.editing) {
+            (Code::Features, Some(Editing::Features(t))) | (Code::Script, Some(Editing::Script(t))) => t.text.clone(),
+            (Code::Features, _) => self.doc.read(cx).font.features.clone(),
+            (Code::Script, _) => self.scripts.current().to_string(),
+        }
+    }
+
+    /// Numbered code lines with a caret, problem marks (line, message,
+    /// error) and click-to-edit, shared by Features and Scripts.
+    pub(super) fn code_view(&self, kind: Code, text: String, marks: Vec<(usize, String, bool)>, cx: &Context<Self>) -> impl IntoElement {
+        let editing = match (&self.editing, kind) {
+            (Some(Editing::Features(t)), Code::Features) | (Some(Editing::Script(t)), Code::Script) => Some(t.clone()),
+            _ => None,
+        };
+        let (caret_line, caret_col) = editing.as_ref().map_or((usize::MAX, 0), |t| t.line_col());
+        let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+        div()
+            .id(if kind == Code::Features { "fea-code" } else { "script-code" })
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py(px(8.0))
+            .font_family(CODE_FONT)
+            .text_size(px(12.0))
+            .children(lines.into_iter().enumerate().map(|(i, line)| {
+                let n = i + 1;
+                let mark = marks.iter().find(|m| m.0 == n).cloned();
+                let line_len = line.len();
+                let body = if i == caret_line {
+                    let split = line.char_indices().nth(caret_col).map_or(line.len(), |(j, _)| j);
+                    let (a, b) = line.split_at(split);
+                    div().flex().child(a.to_string()).child(div().w(px(1.5)).h(px(14.0)).bg(theme::blue_ink())).child(b.to_string()).into_any_element()
+                } else {
+                    div().child(if line.is_empty() { " ".to_string() } else { line.clone() }).into_any_element()
+                };
+                div()
+                    .id(("code-line", i))
+                    .flex()
+                    .h(px(18.0))
+                    .items_center()
+                    .when(mark.is_some(), |d| d.bg(theme::faded(theme::red(), 0.08)))
+                    .child(div().w(px(44.0)).flex_none().pr(px(10.0)).flex().justify_end().text_color(theme::lead()).child(n.to_string()))
+                    .child(div().flex_1().whitespace_nowrap().text_color(theme::ink()).child(body))
+                    .children(mark.map(|(_, message, error)| {
+                        div()
+                            .px(px(12.0))
+                            .italic()
+                            .font_family(crate::theme::UI_FONT)
+                            .text_size(px(13.0))
+                            .text_color(if error { theme::red() } else { theme::lead() })
+                            .whitespace_nowrap()
+                            .child(message)
+                    }))
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                        let text = this.code_text(kind, cx);
+                        // Caret at the end of the clicked line.
+                        let offset = (text.split('\n').take(i).map(|l| l.len() + 1).sum::<usize>() + line_len).min(text.len());
+                        match (&mut this.editing, kind) {
+                            (Some(Editing::Features(t)), Code::Features) | (Some(Editing::Script(t)), Code::Script) => t.caret = offset,
+                            _ => {
+                                if this.commit_editing(cx) {
+                                    let mut t = TextEdit::new(text, true);
+                                    t.caret = offset;
+                                    this.editing = Some(if kind == Code::Features { Editing::Features(t) } else { Editing::Script(t) });
+                                }
+                            }
+                        }
+                        cx.notify();
+                    }))
+            }))
+    }
+
     /// Compiled features: from the feature code for UFO sources, from the
     /// binary's own GSUB and GPOS otherwise.
     fn feature_list(&mut self, cx: &Context<Self>) -> Vec<FeatureSummary> {
@@ -49,10 +129,6 @@ impl Workbench {
         let problems = compiled.as_ref().map_or(Vec::new(), |c| c.problems.clone());
         let errors = problems.iter().filter(|p| p.error).count();
         let text = self.feature_text(cx);
-        let editing = match &self.editing {
-            Some(Editing::Features(t)) => Some(t.clone()),
-            _ => None,
-        };
         let header = |t: &str| div().flex_1().px(px(8.0)).py(px(5.0)).italic().text_color(theme::lead()).child(t.to_string());
         let table = div()
             .border_b_1()
@@ -66,62 +142,8 @@ impl Workbench {
                     .child(div().flex_1().px(px(8.0)).py(px(4.0)).child(f.lookups.to_string()))
             }));
 
-        let (caret_line, caret_col) = editing.as_ref().map_or((usize::MAX, 0), |t| t.line_col());
-        let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-        let code = div()
-            .id("fea-code")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .py(px(8.0))
-            .font_family(CODE_FONT)
-            .text_size(px(12.0))
-            .children(lines.into_iter().enumerate().map(|(i, line)| {
-                let n = i + 1;
-                let problem = problems.iter().find(|p| p.line == Some(n)).cloned();
-                let line_len = line.len();
-                let body = if i == caret_line {
-                    let split = line.char_indices().nth(caret_col).map_or(line.len(), |(j, _)| j);
-                    let (a, b) = line.split_at(split);
-                    div().flex().child(a.to_string()).child(div().w(px(1.5)).h(px(14.0)).bg(theme::blue_ink())).child(b.to_string()).into_any_element()
-                } else {
-                    div().child(if line.is_empty() { " ".to_string() } else { line.clone() }).into_any_element()
-                };
-                div()
-                    .id(("fea-line", i))
-                    .flex()
-                    .h(px(18.0))
-                    .items_center()
-                    .when(problem.is_some(), |d| d.bg(theme::faded(theme::red(), 0.08)))
-                    .child(div().w(px(44.0)).flex_none().pr(px(10.0)).flex().justify_end().text_color(theme::lead()).child(n.to_string()))
-                    .child(div().flex_1().whitespace_nowrap().text_color(theme::ink()).child(body))
-                    .children(problem.map(|p| {
-                        div()
-                            .px(px(12.0))
-                            .italic()
-                            .font_family(crate::theme::UI_FONT)
-                            .text_size(px(13.0))
-                            .text_color(if p.error { theme::red() } else { theme::lead() })
-                            .whitespace_nowrap()
-                            .child(p.message)
-                    }))
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                        let text = this.feature_text(cx);
-                        // Caret at the end of the clicked line.
-                        let offset = text.split('\n').take(i).map(|l| l.len() + 1).sum::<usize>() + line_len;
-                        match &mut this.editing {
-                            Some(Editing::Features(t)) => t.caret = offset.min(t.text.len()),
-                            _ => {
-                                if this.commit_editing(cx) {
-                                    let mut t = TextEdit::new(text, true);
-                                    t.caret = offset.min(t.text.len());
-                                    this.editing = Some(Editing::Features(t));
-                                }
-                            }
-                        }
-                        cx.notify();
-                    }))
-            }));
+        let marks: Vec<(usize, String, bool)> = problems.iter().filter_map(|p| Some((p.line?, p.message.clone(), p.error))).collect();
+        let code = self.code_view(Code::Features, text.clone(), marks, cx);
         let generated_problems: Vec<String> = problems.iter().filter(|p| p.line.is_none()).map(|p| format!("Kerning: {}", p.message)).collect();
         let status = match (binary, errors) {
             (true, _) => "Compiled tables".to_string(),

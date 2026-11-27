@@ -17,18 +17,23 @@ use crate::spacing;
 use crate::textedit::{Outcome, TextEdit};
 use crate::theme;
 
+mod bitmaps;
+mod export;
 mod features;
 mod info;
 mod masters;
 mod preview;
+mod problems;
+mod scripts;
 
 /// A form field or the feature code being typed into.
 pub(crate) enum Editing {
     Field(fontworks_core::info::Field, TextEdit),
     Features(TextEdit),
+    Script(TextEdit),
 }
 
-actions!(fontworks, [Open, Save, SaveAsUfo, Undo, Redo, OpenSelected, CloseTab]);
+actions!(fontworks, [Open, Save, SaveAsUfo, Undo, Redo, OpenSelected, CloseTab, Export, RunScript]);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -39,6 +44,9 @@ enum Screen {
     Info,
     Preview,
     Masters,
+    Problems,
+    Scripts,
+    Bitmaps,
 }
 
 pub struct Workbench {
@@ -70,6 +78,13 @@ pub struct Workbench {
     /// Masters screen: selected instance and incompatible glyph.
     instance: usize,
     incompatible: Option<String>,
+    /// Problems: cached by revision, the selected row and the check filter.
+    problems: Option<(u64, Rc<Vec<fontworks_core::problems::Problem>>)>,
+    problem: usize,
+    check: Option<fontworks_core::problems::Check>,
+    export: Option<export::Sheet>,
+    scripts: scripts::Library,
+    ppem: u16,
     focus: FocusHandle,
 }
 
@@ -96,6 +111,12 @@ impl Workbench {
             active,
             instance: 0,
             incompatible: None,
+            problems: None,
+            problem: 0,
+            check: None,
+            export: None,
+            scripts: scripts::Library::default(),
+            ppem: 24,
             doc,
             editor,
             screen: if glyph.is_some() { Screen::Drawing } else { Screen::Glyphs },
@@ -121,7 +142,8 @@ impl Workbench {
         self.masters = docs.into_iter().map(|d| cx.new(|_| d)).collect();
         self.masters.iter().for_each(|m| cx.observe(m, |_, _, cx| cx.notify()).detach());
         self.doc = self.masters[self.active].clone();
-        (self.instance, self.incompatible) = (0, None);
+        (self.instance, self.incompatible, self.problems, self.problem, self.export) = (0, None, None, 0, None);
+        self.scripts = scripts::Library::default();
         self.editor = cx.new(|cx| GlyphEditor::new(self.doc.clone(), 0, cx));
         cx.observe(&self.editor, |_, _, cx| cx.notify()).detach();
         (self.screen, self.tabs, self.selected, self.filter, self.message, self.pair) = (Screen::Glyphs, Vec::new(), 0, Filter::All, None, None);
@@ -385,9 +407,13 @@ impl Workbench {
             })
             .child(nav("Font info", None, self.screen == Screen::Info).id("nav-info").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Info, cx))))
             .child(nav("Preview", None, self.screen == Screen::Preview).id("nav-preview").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Preview, cx))))
+            .child(self.problems_nav(cx))
+            .child(hr())
+            .child(nav("Scripts", Some(self.scripts.count()), self.screen == Screen::Scripts).id("nav-scripts").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Scripts, cx))))
+            .child(nav("Bitmaps", Some(fontworks_core::bitmaps::STRIKES.len()), self.screen == Screen::Bitmaps).id("nav-bitmaps").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Bitmaps, cx))))
             .child(hr())
             .children(self.context_sidebar(cx))
-            .when(!matches!(self.screen, Screen::Features | Screen::Preview | Screen::Masters), |d| {
+            .when(matches!(self.screen, Screen::Glyphs | Screen::Drawing | Screen::Spacing | Screen::Info), |d| {
                 d.child(group("Show"))
                     .child(filter_nav(self, "Edited", Filter::Edited, cx))
                     .child(filter_nav(self, "Empty", Filter::Empty, cx))
@@ -412,6 +438,9 @@ impl Workbench {
             Screen::Features => Some(self.features_sidebar(cx)),
             Screen::Preview => Some(self.preview_sidebar(cx)),
             Screen::Masters => Some(self.masters_sidebar(cx)),
+            Screen::Problems => Some(self.problems_sidebar(cx)),
+            Screen::Scripts => Some(self.scripts_sidebar(cx)),
+            Screen::Bitmaps => Some(self.bitmaps_sidebar(cx)),
             _ => None,
         }
     }
@@ -459,6 +488,9 @@ impl Workbench {
                 Screen::Info => Some("Font info"),
                 Screen::Preview => Some("Preview"),
                 Screen::Masters => Some("Masters"),
+                Screen::Problems => Some("Problems"),
+                Screen::Bitmaps => Some("Bitmaps"),
+                Screen::Scripts => Some("Scripts"),
                 _ => None,
             }.map(|t| tab(t.into_any_element(), true)))
             .child(div().flex_1())
@@ -666,7 +698,7 @@ impl Workbench {
         let index = name.and_then(|n| font.index_of(&n)).unwrap_or(0);
         self.tabs = tab_names.iter().filter_map(|n| font.index_of(n)).collect();
         self.selected = self.selected.min(font.glyphs.len().saturating_sub(1));
-        (self.compiled, self.shaper) = (None, None);
+        (self.compiled, self.shaper, self.problems) = (None, None, None);
         self.editor = cx.new(|cx| GlyphEditor::new(self.doc.clone(), index, cx));
         cx.observe(&self.editor, |_, _, cx| cx.notify()).detach();
         if self.screen == Screen::Masters {
@@ -687,6 +719,10 @@ impl Workbench {
     fn commit_editing(&mut self, cx: &mut Context<Self>) -> bool {
         match self.editing.take() {
             None => true,
+            Some(Editing::Script(t)) => {
+                self.scripts.set_current(t.text);
+                true
+            }
             Some(Editing::Features(t)) => {
                 self.doc.update(cx, |doc, cx| {
                     doc.set_features(t.text);
@@ -720,7 +756,7 @@ impl Workbench {
         if k.modifiers.platform && k.key == "v" {
             if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                 match &mut self.editing {
-                    Some(Editing::Field(_, t)) | Some(Editing::Features(t)) => t.insert(&text),
+                    Some(Editing::Field(_, t)) | Some(Editing::Features(t)) | Some(Editing::Script(t)) => t.insert(&text),
                     None => {}
                 }
                 cx.notify();
@@ -728,7 +764,7 @@ impl Workbench {
             return true;
         }
         let outcome = match &mut self.editing {
-            Some(Editing::Field(_, t)) | Some(Editing::Features(t)) => t.key(k),
+            Some(Editing::Field(_, t)) | Some(Editing::Features(t)) | Some(Editing::Script(t)) => t.key(k),
             None => return false,
         };
         match outcome {
@@ -737,7 +773,7 @@ impl Workbench {
             }
             Outcome::Cancel => {
                 // Escape in the code view keeps the typing; in a field it drops it.
-                if matches!(self.editing, Some(Editing::Features(_))) {
+                if matches!(self.editing, Some(Editing::Features(_)) | Some(Editing::Script(_))) {
                     self.commit_editing(cx);
                 } else {
                     self.editing = None;
@@ -927,8 +963,11 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Counts in the nav and sidebar read the problem list, so build it first.
+        self.all_problems(cx);
         let title_bar = self.title_bar(cx);
         let sidebar = self.sidebar(cx);
+        let export_overlay = self.export_sheet(cx);
         let content = match self.screen {
             Screen::Glyphs => self.glyphs_screen(window, cx).into_any_element(),
             Screen::Drawing => self.drawing_screen(cx).into_any_element(),
@@ -937,6 +976,9 @@ impl Render for Workbench {
             Screen::Info => self.info_screen(cx),
             Screen::Preview => self.preview_screen(window, cx),
             Screen::Masters => self.masters_screen(cx),
+            Screen::Problems => self.problems_screen(cx),
+            Screen::Scripts => self.scripts_screen(cx),
+            Screen::Bitmaps => self.bitmaps_screen(cx),
         };
         let doc = self.doc.read(cx);
         let font = &doc.font;
@@ -993,6 +1035,8 @@ impl Render for Workbench {
                 }
             }))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_tab(cx)))
+            .on_action(cx.listener(|this, _: &Export, _, cx| this.open_export(cx)))
+            .on_action(cx.listener(|this, _: &RunScript, _, cx| this.run_script(cx)))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
                 if this.editing.is_some() {
                     if this.edit_key(e, cx) {
@@ -1003,7 +1047,8 @@ impl Render for Workbench {
                 let handled = match this.screen {
                     Screen::Drawing => this.editor.update(cx, |ed, cx| ed.key_down(e, cx)),
                     Screen::Spacing => this.spacing_key(e, cx),
-                    Screen::Glyphs | Screen::Features | Screen::Info | Screen::Preview | Screen::Masters => false,
+                    Screen::Bitmaps => this.bitmaps_key(e, cx),
+                    _ => false,
                 };
                 if handled {
                     cx.stop_propagation();
@@ -1017,7 +1062,7 @@ impl Render for Workbench {
             .text_size(px(13.0))
             .text_color(theme::graphite())
             .child(title_bar)
-            .child(div().flex().flex_1().min_h_0().child(sidebar).child(div().relative().flex_1().child(sheet)))
+            .child(div().flex().flex_1().min_h_0().child(sidebar).child(div().relative().flex_1().child(sheet).children(export_overlay)))
             .child(status)
     }
 }

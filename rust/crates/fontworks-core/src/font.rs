@@ -126,6 +126,8 @@ pub struct Font {
     pub format: Format,
     pub source: Source,
     pub kerning: Kerning,
+    /// Hand-edited bitmaps; the rest render from outlines.
+    pub strikes: crate::bitmaps::Strikes,
     index: HashMap<String, usize>,
 }
 
@@ -136,7 +138,7 @@ impl Font {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(info: Info, features: String, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
         let index = glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, index }
+        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, strikes: Default::default(), index }
     }
 
     pub fn set_info(&mut self, info: Info) {
