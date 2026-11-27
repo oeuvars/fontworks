@@ -145,6 +145,35 @@ impl Font {
         Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, strikes: Default::default(), index }
     }
 
+    /// A new, empty font with the basic Latin letters, figures and space,
+    /// to be saved as a UFO at `path`.
+    pub fn blank(path: PathBuf) -> Font {
+        let info = Info {
+            family: path.file_stem().map_or("Untitled".to_string(), |s| s.to_string_lossy().into_owned()),
+            style: "Regular".into(),
+            version: "1.000".into(),
+            weight_class: 400.0,
+            units_per_em: 1000.0,
+            typo_ascender: 750.0,
+            typo_descender: -250.0,
+            hhea_ascender: 750.0,
+            hhea_descender: -250.0,
+            win_ascent: 750.0,
+            win_descent: 250.0,
+            cap_height: 700.0,
+            x_height: 500.0,
+            ..Default::default()
+        };
+        let glyph = |name: String, unicodes: Vec<char>, advance: f32| Glyph { name, unicodes, advance, ..Default::default() };
+        let glyphs = std::iter::once(glyph(".notdef".into(), vec![], 500.0))
+            .chain(std::iter::once(glyph("space".into(), vec![' '], 250.0)))
+            .chain(('A'..='Z').map(|c| glyph(c.to_string(), vec![c], 600.0)))
+            .chain(('a'..='z').map(|c| glyph(c.to_string(), vec![c], 500.0)))
+            .chain(["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"].iter().zip('0'..='9').map(|(n, c)| glyph(n.to_string(), vec![c], 550.0)))
+            .collect();
+        Font::new(info, String::new(), glyphs, path, Format::Ufo, Source::Imported, Kerning::default())
+    }
+
     pub fn set_info(&mut self, info: Info) {
         self.metrics = info.metrics();
         self.info = info;

@@ -23,6 +23,7 @@ mod features;
 mod info;
 mod masters;
 mod palette;
+mod prefs;
 mod preview;
 mod problems;
 mod scripts;
@@ -35,7 +36,7 @@ pub(crate) enum Editing {
     Palette(TextEdit),
 }
 
-actions!(fontworks, [Open, Save, SaveAsUfo, Undo, Redo, OpenSelected, CloseTab, Export, RunScript, Palette, CopyGlyph, PasteGlyph]);
+actions!(fontworks, [Open, NewFont, Save, SaveAsUfo, Undo, Redo, OpenSelected, CloseTab, Export, RunScript, Palette, CopyGlyph, PasteGlyph, Settings]);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -90,6 +91,7 @@ pub struct Workbench {
     palette: Option<palette::Palette>,
     clipboard: Option<fontworks_core::Glyph>,
     clipboard_width: Option<f32>,
+    prefs_open: bool,
     focus: FocusHandle,
 }
 
@@ -125,6 +127,7 @@ impl Workbench {
             palette: None,
             clipboard: None,
             clipboard_width: None,
+            prefs_open: false,
             doc,
             editor,
             screen: if glyph.is_some() { Screen::Drawing } else { Screen::Glyphs },
@@ -212,7 +215,10 @@ impl Workbench {
             fontworks_core::open(&path).map(|f| (None, vec![Document::new(f)]))
         };
         match opened {
-            Ok((family, docs)) => self.replace_document(family, docs, cx),
+            Ok((family, docs)) => {
+                crate::prefs::opened(&path);
+                self.replace_document(family, docs, cx);
+            }
             Err(e) => self.message = Some((format!("{}: {e}", path.display()), true)),
         }
         cx.notify();
@@ -330,7 +336,7 @@ fn nav(label: &str, count: Option<usize>, on: bool) -> gpui::Div {
         .children(count.map(|c| div().text_color(theme::lead()).child(thousands(c))))
 }
 
-fn thousands(n: usize) -> String {
+pub(crate) fn thousands(n: usize) -> String {
     let s = n.to_string();
     let len = s.len();
     s.chars().enumerate().fold(String::new(), |mut out, (i, c)| {
@@ -990,7 +996,7 @@ impl Render for Workbench {
         self.all_problems(cx);
         let title_bar = self.title_bar(cx);
         let sidebar = self.sidebar(cx);
-        let export_overlay = self.export_sheet(cx).or_else(|| self.palette_view(cx));
+        let export_overlay = self.export_sheet(cx).or_else(|| self.palette_view(cx)).or_else(|| self.prefs_view(cx));
         let content = match self.screen {
             Screen::Glyphs => self.glyphs_screen(window, cx).into_any_element(),
             Screen::Drawing => self.drawing_screen(cx).into_any_element(),
@@ -1066,6 +1072,15 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &Export, _, cx| this.open_export(cx)))
             .on_action(cx.listener(|this, _: &RunScript, _, cx| this.run_script(cx)))
             .on_action(cx.listener(|this, _: &Palette, _, cx| this.open_palette(cx)))
+            .on_action(cx.listener(|this, _: &Settings, _, cx| {
+                this.prefs_open = true;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NewFont, _, cx| {
+                let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Documents");
+                let path = (1..).map(|n| home.join(if n == 1 { "Untitled.ufo".to_string() } else { format!("Untitled {n}.ufo") })).find(|p| !p.exists()).unwrap_or_default();
+                this.replace_document(None, vec![Document::new(fontworks_core::Font::blank(path))], cx);
+            }))
             .on_action(cx.listener(|this, _: &CopyGlyph, _, cx| this.copy_glyph(cx)))
             .on_action(cx.listener(|this, _: &PasteGlyph, _, cx| this.paste_glyph(cx)))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {

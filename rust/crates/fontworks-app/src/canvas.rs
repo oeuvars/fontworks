@@ -332,7 +332,8 @@ impl GlyphEditor {
     pub fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let k = &event.keystroke;
         let m = k.modifiers;
-        let step = if m.platform { 100.0 } else if m.shift { 10.0 } else { 1.0 };
+        let prefs = crate::prefs::get();
+        let step = if m.platform { 100.0 } else if m.shift { prefs.shift_step } else { prefs.step };
         let nudge = match k.key.as_str() {
             "left" => Some((-step, 0.0)),
             "right" => Some((step, 0.0)),
@@ -631,12 +632,15 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay
     stroke(&ext, 1.0, theme::faded(theme::blue(), 0.7), window);
     let sx = |x: f32| view.to_screen(x, 0.0).x;
     let adv = glyph.advance;
-    if sg.bounds.is_some() {
+    let dims = crate::prefs::get().dimensions;
+    if dims && sg.bounds.is_some() {
         hdim(sx(0.0), sx(x_min), desc_y + px(48.0), &fmt(x_min), theme::blue_ink(), window, cx);
         hdim(sx(x_min), sx(x_max), desc_y + px(48.0), &fmt(x_max - x_min), theme::lead(), window, cx);
         hdim(sx(x_max), sx(adv), desc_y + px(48.0), &fmt(adv - x_max), theme::blue_ink(), window, cx);
     }
-    hdim(sx(0.0), sx(adv), desc_y + px(84.0), &fmt(adv), theme::blue_ink(), window, cx);
+    if dims {
+        hdim(sx(0.0), sx(adv), desc_y + px(84.0), &fmt(adv), theme::blue_ink(), window, cx);
+    }
 
     // Components are references: drawn solid in lead, not editable here.
     fill(&sg.components, |x, y| view.to_screen(x, y), theme::faded(theme::lead(), 0.55), window);

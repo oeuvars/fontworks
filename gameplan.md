@@ -15,7 +15,7 @@ Fontworks moves FontForge to Rust, with a GPUI interface drawn from the v2 draft
 - Step 4 is done. Font info edits names and vertical metrics with clipping checks; Features edits `features.fea` with fea-rs errors on their lines; Preview shapes proof texts with harfrust at 72 to 9 px.
 - Step 5 is done for sources. The app opens a `.designspace`, switches masters in the title bar, lists glyphs that cannot interpolate with the reason, and shows specimens interpolated at each instance. Building a variable font waits for export (step 6).
 - Step 6 is done. Problems lists outline, encoding, metric, feature and master problems with one-click fixes; Export compiles TrueType, WOFF2, a variable TrueType and BDF strikes with fontc; Bitmaps edits pixels per strike; Scripts runs Rhai against the font as one undo step.
-- Every v2 screen except Start, Prefs and the command palette exists.
+- All 14 v2 screens exist, including Start, Prefs and the command palette.
 - Step 7 has started. FontForge `.sfd` files open (and save as UFO). The rest of the parity list, agreed with the user, is in Part 2 under M7.
 - None of FontForge's C/C++ (about 488,000 lines) has moved yet.
 
@@ -142,7 +142,7 @@ Each milestone ends in a state the user can test in the app on a real font. Do n
 The list was built from the font view's menus in `fontforgeexe/fontview.c` (File, Edit, Element, Tools, Hints, Encoding, View, Metrics, CID, MM; about 300 commands), grouped into 16 areas, and put to the user on 27 Nov 2026. The user kept all 16. Order below is by value per effort; check items off as they ship (`[~]` is partly shipped, with what is missing).
 
 - [x] SFD import (`sfd.rs`): header names and metrics, glyphs with foreground splines (old `Fore` and new `SplineSet` forms, cubic and `Order2`), references (`Refer`/`Ref`), unicode values (`Encoding`, `AltUni2`), glyph kerning (`Kerns`, `KernsSLI[F[O]]`, `Kerns2`). Saves as a UFO beside the file. Not read yet: kerning classes, lookups and features, anchors, background layers, hints, instructions, `BDFChar` bitmaps.
-- [ ] Start screen and Prefs from the v2 drafts
+- [x] Start screen (no file given: New font, Open, drop a file, recent fonts with specimens set in each font) and Prefs (Cmd-,: Film, Vellum and Night film sheets, arrow and Shift steps, dimension lines), saved under `~/Library/Application Support/Fontworks/prefs.txt`
 - [x] Command palette (Cmd-K): commands filtered as you type, Enter runs on the current glyph, Option-Enter on every glyph, one undo step per run
 - [~] Clipboard: copy and paste glyphs (Cmd-C/V on Glyphs and Drawing), copy and paste width. Not yet: cut, paste into, copy bearings, copy reference, system clipboard
 - [~] Remove overlap through `linesweeper` 0.5 (agrees with kurbo 0.13). Not yet: intersect, find intersections
