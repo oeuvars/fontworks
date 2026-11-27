@@ -1,0 +1,420 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Condensed:ital,wght@0,400;0,500;0,600;1,400;1,500&display=swap" rel="stylesheet">
+<script src="a.js"></script>
+<link rel="stylesheet" href="more.css">
+<style>
+:root{
+ --film:#E2E6E4; --film2:#D3D9D6; --rule:#C3CAC7; --sheet:#F8F9F7;
+ --ink:#000; --graphite:#3A4043; --lead:#7A8286;
+ --blue:#45B0DA; --blue-ink:#1C7EA8; --blue-wash:rgba(69,176,218,.12);
+ --red:#CF2A2F;
+ --ui:'IBM Plex Sans Condensed',sans-serif; --spec:Georgia,serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1440px;height:900px;overflow:hidden;background:var(--film);color:var(--graphite);font:13px/1.35 var(--ui);font-feature-settings:"tnum"}
+.app{display:grid;grid-template-rows:36px 1fr 24px;height:900px}
+/* title bar */
+.tb{display:flex;align-items:stretch;border-bottom:1px solid var(--rule);padding-left:78px}
+.tb .lights{position:absolute;left:14px;top:12px;display:flex;gap:8px}
+.tb .lights i{width:12px;height:12px;border-radius:50%;background:var(--film2);border:1px solid var(--rule)}
+.tb .font{display:flex;align-items:center;padding:0 14px;font-weight:600;color:var(--ink);border-right:1px solid var(--rule)}
+.tb .tab{display:flex;align-items:center;gap:8px;padding:0 14px;border-right:1px solid var(--rule);color:var(--lead)}
+.tb .tab.on{background:var(--sheet);color:var(--ink);box-shadow:inset 0 -1px 0 var(--sheet)}
+.tb .tab .g{font:19px var(--spec);color:inherit}
+.tb .sp{flex:1}
+.tb .masters{display:flex;align-items:center;gap:2px;padding:0 10px;border-left:1px solid var(--rule)}
+.tb .masters span{padding:3px 9px;color:var(--lead)}
+.tb .masters span.on{color:var(--ink);background:var(--sheet);outline:1px solid var(--rule)}
+/* body */
+.body{display:grid;grid-template-columns:200px 1fr;min-height:0}
+.side{border-right:1px solid var(--rule);padding:10px 0;display:flex;flex-direction:column;gap:2px}
+.side a{display:flex;justify-content:space-between;padding:4px 16px;color:var(--graphite);text-decoration:none}
+.side a.on{background:var(--sheet);color:var(--ink);box-shadow:inset 2px 0 0 var(--ink)}
+.side a .n{color:var(--lead)}
+.side a .n.bad{color:var(--red)}
+.side hr{border:0;border-top:1px solid var(--rule);margin:10px 0}
+.side .grp{padding:2px 16px 4px;color:var(--lead);font-style:italic}
+.main{position:relative;min-height:0;display:grid}
+.sheet{position:absolute;inset:12px;background:var(--sheet);border:1px solid var(--rule);overflow:hidden}
+.status{display:flex;gap:18px;align-items:center;padding:0 12px;border-top:1px solid var(--rule);color:var(--lead);font-size:12px}
+.status .sp{flex:1}
+.status .bad{color:var(--red)}
+.screen{display:none}
+/* title block */
+.tblock{position:absolute;right:-1px;bottom:-1px;display:grid;border:1px solid var(--graphite);background:var(--sheet)}
+.tblock>div{border-right:1px solid var(--rule);border-bottom:1px solid var(--rule);padding:5px 9px 6px;min-width:0}
+.tblock>div:last-child{border-right:0}
+.tblock small{display:block;font-size:11px;color:var(--lead);margin-bottom:1px}
+.tblock b{font-weight:500;color:var(--ink);font-size:14px;white-space:nowrap}
+.tblock .big{font:44px/1 var(--spec);color:var(--ink)}
+.tblock .blue{color:var(--blue-ink)}
+.tblock .red{color:var(--red)}
+.note{position:absolute;color:var(--red);font-style:italic;font-size:13px;white-space:nowrap}
+/* OVERVIEW */
+.ov{position:absolute;inset:0 330px 0 0;padding:22px 34px;overflow:hidden}
+.row{display:grid;grid-template-columns:118px 1fr;margin-bottom:14px}
+.row .lab{font-style:italic;color:var(--lead);padding-top:20px}
+.cells{display:flex;flex-wrap:wrap}
+.c{position:relative;font:52px/59px var(--spec);color:var(--ink);padding:0 8px;height:72px;
+ background:
+ linear-gradient(var(--blue),var(--blue)) 0 47px/100% 1px no-repeat,
+ linear-gradient(rgba(69,176,218,.35),rgba(69,176,218,.35)) 0 22px/100% 1px no-repeat}
+.c.ch::before{content:"";position:absolute;left:50%;top:0;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:var(--blue-ink)}
+.c.empty{color:transparent}
+.c.empty::after{content:"";position:absolute;left:6px;right:6px;top:10px;bottom:25px;border:1px dashed var(--rule)}
+.c.ref{color:var(--lead)}
+.c.sel{--k:var(--blue-ink);background:
+ linear-gradient(var(--k),var(--k)) 0 0/9px 1.5px no-repeat,linear-gradient(var(--k),var(--k)) 0 0/1.5px 9px no-repeat,
+ linear-gradient(var(--k),var(--k)) 100% 0/9px 1.5px no-repeat,linear-gradient(var(--k),var(--k)) 100% 0/1.5px 9px no-repeat,
+ linear-gradient(var(--k),var(--k)) 0 100%/9px 1.5px no-repeat,linear-gradient(var(--k),var(--k)) 0 100%/1.5px 9px no-repeat,
+ linear-gradient(var(--k),var(--k)) 100% 100%/9px 1.5px no-repeat,linear-gradient(var(--k),var(--k)) 100% 100%/1.5px 9px no-repeat,
+ var(--blue-wash);
+}
+.c.sel .nm{position:absolute;left:0;right:0;bottom:-2px;text-align:center;font:italic 11px var(--ui);color:var(--blue-ink)}
+.c .ring{position:absolute;left:-6px;top:-4px;width:calc(100% + 12px);height:66px;pointer-events:none;overflow:visible}
+.insp{position:absolute;right:0;top:0;bottom:0;width:330px;border-left:1px solid var(--rule);display:flex;flex-direction:column}
+.insp .hero{flex:1;position:relative;border-bottom:1px solid var(--rule)}
+.insp .uses{padding:12px 14px;border-bottom:1px solid var(--rule)}
+.insp .uses p{display:flex;justify-content:space-between;padding:3px 0}
+.insp .uses p span:last-child{color:var(--lead)}
+.insp .uses .g{font:17px var(--spec);color:var(--ink);letter-spacing:.04em}
+.insp .tblock{position:static;grid-template-columns:1fr 1fr 1fr;border:0;border-top:1px solid var(--graphite)}
+/* EDITOR */
+.tools{position:absolute;left:14px;top:14px;display:flex;flex-direction:column;border:1px solid var(--graphite);background:var(--sheet);z-index:3}
+.tools i{width:34px;height:32px;display:grid;place-items:center;border-bottom:1px solid var(--rule)}
+.tools i:last-child{border-bottom:0}
+.tools i.on{background:var(--ink)}
+.tools i.on svg{stroke:var(--sheet)}
+.tools svg{width:18px;height:18px;fill:none;stroke:var(--graphite);stroke-width:1.4}
+.tools hr{border:0;border-top:1px solid var(--graphite)}
+.ctx{position:absolute;left:0;bottom:0;right:600px;height:58px;border-top:1px solid var(--rule);line-height:57px;padding:0 22px;font:30px var(--spec);color:var(--ink);gap:0;white-space:nowrap;overflow:hidden}
+.ctx em{font-style:normal;color:var(--blue-ink);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:7px}
+.ed .tblock{grid-template-columns:repeat(5,auto)}
+/* SPACING */
+.proof{position:absolute;left:0;top:0;right:330px;bottom:0;padding:26px 40px}
+.pl{position:relative;font:64px/1 var(--spec);color:var(--ink);height:118px;white-space:nowrap;display:flex;align-items:flex-start}
+.pl .k{position:relative;display:inline-block}
+.pl .kv{position:absolute;top:76px;font:italic 12px var(--ui);color:var(--blue-ink);transform:translateX(-50%);white-space:nowrap}
+.pl .kv::before{content:"";position:absolute;left:50%;top:-8px;width:1px;height:6px;background:var(--blue)}
+.pl .base{position:absolute;left:0;right:0;top:54px;height:1px;background:var(--blue);opacity:.5}
+.pl .selpair{position:absolute;top:-6px;height:70px;background:var(--blue-wash);outline:1.5px solid var(--blue-ink)}
+.pl.small{font-size:36px;height:66px}
+.pl.small .base{top:30px}
+.wf{margin-top:30px;border-top:1px solid var(--rule);padding-top:16px;display:grid;grid-template-columns:44px 1fr;row-gap:14px;color:var(--ink);font-family:var(--spec)}
+.wf i{font:italic 12px var(--ui);color:var(--lead);padding-top:3px}
+.mtx{padding:12px 14px}
+.mtx table{border-collapse:collapse;width:100%}
+.mtx td,.mtx th{border:1px solid var(--rule);text-align:right;padding:4px 6px;font-weight:400;font-size:12px}
+.mtx th{color:var(--lead);font-style:italic;text-align:left}
+.mtx td{color:var(--blue-ink)}
+.mtx td.z{color:var(--rule)}
+.mtx td.on{outline:1.5px solid var(--blue-ink);outline-offset:-1px;background:var(--blue-wash)}
+.mtx td.bad{color:var(--red)}
+.cap{color:var(--lead);font-style:italic;margin-bottom:8px;display:flex;justify-content:space-between}
+/* INFO */
+.info{position:absolute;inset:0;display:grid;grid-template-columns:1fr 540px}
+.form{padding:26px 36px;overflow:hidden}
+.form h1{font:64px/1 var(--spec);color:var(--ink);font-weight:400;margin-bottom:22px}
+.form .sec{margin-bottom:22px}
+.form .sec>p{color:var(--lead);font-style:italic;margin-bottom:6px}
+.grid{display:grid;border-top:1px solid var(--graphite);border-left:1px solid var(--rule)}
+.grid>div{border-right:1px solid var(--rule);border-bottom:1px solid var(--rule);padding:5px 9px 7px}
+.grid small{display:block;color:var(--lead);font-size:11px}
+.grid b{font-weight:400;color:var(--ink);font-size:14px}
+.grid .hit{background:var(--blue-wash);outline:1.5px solid var(--blue-ink);outline-offset:-1px}
+.elev{position:relative;border-left:1px solid var(--rule)}
+/* PALETTE */
+.scrim{position:absolute;inset:0;background:rgba(226,230,228,.55);z-index:9}
+.slip{position:absolute;left:50%;top:86px;width:620px;margin-left:-210px;background:var(--sheet);border:1px solid var(--graphite);box-shadow:6px 6px 0 var(--film2);z-index:10}
+.slip .q{display:flex;align-items:center;gap:10px;padding:13px 16px;border-bottom:1px solid var(--graphite);font-size:17px;color:var(--ink)}
+.slip .q .scope{margin-left:auto;font-size:12px;color:var(--blue-ink);border:1px solid var(--blue);padding:1px 7px}
+.slip .q .caret{width:1.5px;height:20px;background:var(--ink);margin-left:-8px}
+.slip .grp{padding:9px 16px 3px;color:var(--lead);font-style:italic;font-size:12px}
+.slip .it{display:flex;align-items:center;padding:6px 16px;gap:12px}
+.slip .it.on{background:var(--ink);color:var(--sheet)}
+.slip .it.on .k, .slip .it.on .w{color:#B8C0C3}
+.slip .it .w{color:var(--lead);font-size:12px}
+.slip .it .k{margin-left:auto;color:var(--lead);font-size:12px;letter-spacing:.06em}
+.slip .it mark{background:none;color:inherit;text-decoration:underline;text-underline-offset:3px}
+.slip .it .gl{font:20px var(--spec);width:22px;text-align:center}
+.slip .foot{display:flex;gap:18px;padding:8px 16px;border-top:1px solid var(--rule);color:var(--lead);font-size:12px}
+</style></head>
+<body>
+<div class="app">
+ <div class="tb">
+  <div class="lights"><i></i><i></i><i></i></div>
+  <div class="font">Georgia Revival</div>
+  <div class="tab" data-t="overview">Glyphs</div>
+  <div class="tab" data-t="editor"><span class="g">a</span></div>
+  <div class="tab" data-t="editor2"><span class="g">g</span></div>
+  <div class="tab" data-t="kerning">Spacing</div>
+  <div class="tab" data-t="info">Font info</div>
+  <div class="sp" id="tabsp"></div>
+  <div class="masters"><span class="on">Regular</span><span>Bold</span><span>Italic</span><span>Bold Italic</span></div>
+ </div>
+ <div class="body">
+  <div class="side" id="side"></div>
+  <div class="main">
+   <div class="sheet">
+
+    <!-- OVERVIEW -->
+    <div class="screen" id="overview">
+     <div class="ov" id="ovrows"></div>
+     <div class="insp">
+      <div class="hero" id="pvA"></div>
+      <div class="uses">
+       <div class="cap"><span>Used in</span></div>
+       <p><span><span class="g">à á â ã ä å ǻ</span></span><span>42 composites</span></p>
+       <p><span>Kerning, left side</span><span>@a, 118 pairs</span></p>
+       <p><span>Kerning, right side</span><span>@a, 96 pairs</span></p>
+       <p><span>Features</span><span>aalt, salt, ss01</span></p>
+      </div>
+      <div class="tblock">
+       <div><small>Glyph</small><b>a</b></div><div><small>Unicode</small><b>U+0061</b></div><div><small>Width</small><b>1032</b></div>
+       <div><small>Left</small><b>80</b></div><div><small>Right</small><b>26</b></div><div><small>Edited</small><b class="blue">Yes</b></div>
+      </div>
+     </div>
+    </div>
+
+    <!-- EDITOR -->
+    <div class="screen ed" id="editor">
+     <div class="tools">
+      <i class="on"><svg viewBox="0 0 18 18"><path d="M4 2l10 7-5 1 3 5-2 1-3-5-3 3z"/></svg></i>
+      <i><svg viewBox="0 0 18 18"><path d="M3 15c3-9 9-9 12-12"/><circle cx="3" cy="15" r="1.6"/><circle cx="15" cy="3" r="1.6"/></svg></i>
+      <i><svg viewBox="0 0 18 18"><path d="M3 14c2-7 10-7 12 0"/><path d="M9 4v4"/></svg></i>
+      <i><svg viewBox="0 0 18 18"><path d="M2 16L16 2M6 2l-4 4"/></svg></i>
+      <hr>
+      <i><svg viewBox="0 0 18 18"><rect x="3" y="3" width="12" height="12"/></svg></i>
+      <i><svg viewBox="0 0 18 18"><ellipse cx="9" cy="9" rx="6" ry="6"/></svg></i>
+      <hr>
+      <i><svg viewBox="0 0 18 18"><path d="M2 9h14M9 2v14"/><path d="M5 6l-3 3 3 3M13 6l3 3-3 3"/></svg></i>
+      <i><svg viewBox="0 0 18 18"><path d="M2 15h14M2 15V3"/><path d="M6 15v-2M10 15v-2M14 15v-2"/></svg></i>
+     </div>
+     <div id="cv" style="position:absolute;inset:0 0 58px 0"></div>
+     <div class="ctx">h<em>a</em>mburgefonstiv b<em>a</em>n<em>a</em>n<em>a</em> gr<em>a</em>vel ocean</div>
+     <div class="tblock">
+      <div style="grid-row:span 2;display:grid;place-items:center;padding:6px 16px"><span class="big">a</span></div>
+      <div><small>Glyph</small><b>a</b></div>
+      <div><small>Unicode</small><b>U+0061</b></div>
+      <div><small>Master</small><b>Regular</b></div>
+      <div><small>Layer</small><b>Foreground</b></div>
+      <div><small>Width</small><b>1032</b></div>
+      <div><small>Selection</small><b class="blue">5 points</b></div>
+      <div><small>Anchors</small><b>top, bottom</b></div>
+      <div><small>Problems</small><b>None</b></div>
+     </div>
+    </div>
+
+    <!-- SPACING -->
+    <div class="screen" id="kerning">
+     <div class="proof" id="proof"></div>
+     <div class="insp">
+      <div class="mtx">
+       <div class="cap"><span>Class pairs, uppercase</span><span>Left down, right across</span></div>
+       <table id="mtx"></table>
+      </div>
+      <div style="flex:1"></div>
+      <div class="tblock" style="grid-template-columns:1fr 1fr 1fr">
+       <div><small>Left</small><b>A</b></div><div><small>Right</small><b>V</b></div><div><small>Value</small><b class="blue">−148</b></div>
+       <div><small>Left class</small><b>@A</b></div><div><small>Right class</small><b>@V</b></div><div><small>Kind</small><b>Class pair</b></div>
+      </div>
+     </div>
+    </div>
+
+    <!-- INFO -->
+    <div class="screen" id="info">
+     <div class="info">
+      <div class="form">
+       <h1>Georgia Revival</h1>
+       <div class="sec"><p>Names</p>
+        <div class="grid" style="grid-template-columns:1.3fr 1fr 1fr">
+         <div><small>Family</small><b>Georgia Revival</b></div><div><small>Style</small><b>Regular</b></div><div><small>Version</small><b>2.104</b></div>
+         <div><small>PostScript name</small><b>GeorgiaRevival-Regular</b></div><div><small>Designer</small><b>Mira Okafor</b></div><div><small>Weight class</small><b>400</b></div>
+        </div>
+       </div>
+       <div class="sec"><p>Vertical metrics</p>
+        <div class="grid" style="grid-template-columns:repeat(4,1fr)">
+         <div><small>Units per em</small><b>2048</b></div><div><small>Typo ascender</small><b>1878</b></div><div><small>Typo descender</small><b>−449</b></div><div><small>Line gap</small><b>0</b></div>
+         <div><small>hhea ascender</small><b>1878</b></div><div><small>hhea descender</small><b>−449</b></div><div class="hit"><small>Win ascent</small><b style="color:var(--red)">1812</b></div><div><small>Win descent</small><b>449</b></div>
+         <div><small>Cap height</small><b>1419</b></div><div><small>x-height</small><b>986</b></div><div><small>Use typo metrics</small><b>On</b></div><div><small>Italic angle</small><b>0</b></div>
+        </div>
+       </div>
+       <div class="sec"><p>Legal</p>
+        <div class="grid" style="grid-template-columns:1fr 1fr">
+         <div><small>Copyright</small><b>© 2026 Okafor Type</b></div><div><small>License</small><b>SIL Open Font License 1.1</b></div>
+        </div>
+       </div>
+      </div>
+      <div class="elev" id="vdiag"></div>
+     </div>
+    </div>
+
+   </div>
+   <div class="scrim screen" id="scrim"></div>
+   <div class="slip screen" id="slip">
+    <div class="q">rem<span class="caret"></span><span class="scope">3 glyphs selected</span></div>
+    <div class="grp">Outline</div>
+    <div class="it on"><span><mark>Rem</mark>ove overlap</span><span class="w">merges the contours of a, à, á</span><span class="k">⇧⌘O</span></div>
+    <div class="it"><span><mark>Rem</mark>ove unused points</span><span class="k">⌥⌘U</span></div>
+    <div class="it"><span><mark>Rem</mark>ove hints</span></div>
+    <div class="grp">Kerning</div>
+    <div class="it"><span><mark>Rem</mark>ove pairs smaller than…</span></div>
+    <div class="grp">Font info</div>
+    <div class="it"><span>Unicode ranges, <mark>rem</mark>ap encoding</span></div>
+    <div class="foot"><span>↵ run</span><span>⌥↵ run on every glyph</span><span>⌘↵ options</span></div>
+   </div>
+  </div>
+ </div>
+ <div class="status"><span>Regular</span><span>2,148 glyphs</span><span>23 edited</span><span class="bad">7 problems</span><span class="sp"></span><span>UFO 3, saved</span></div>
+</div>
+<script src="more.js"></script>
+<script>
+const P=new URLSearchParams(location.search), S=P.get('s')||'overview';
+const scr = ['palette','export','prefs'].includes(S) ? 'overview' : S;
+document.getElementById(scr).style.display='block';
+if(S==='palette'){document.getElementById('scrim').style.display='block';document.getElementById('slip').style.display='block';}
+document.querySelectorAll('.tab').forEach(t=>{ if(t.dataset.t===scr) t.classList.add('on'); });
+document.querySelectorAll('.side a').forEach(a=>{ const m={overview:'overview',editor:'editor',kerning:'kerning',info:'info'}; if(a.dataset.s===scr) a.classList.add('on'); });
+
+const NS='http://www.w3.org/2000/svg';
+const ring=`<svg class="ring" viewBox="0 0 100 66" preserveAspectRatio="none"><path d="M8 34C6 16 30 5 52 6c24 1 42 10 41 28-1 17-22 27-46 26C25 59 9 50 7 36c0-4 3-9 9-12" fill="none" stroke="#CF2A2F" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>`;
+
+/* ---------- overview ---------- */
+if(scr==='overview'){
+ const rows=[
+  ['Uppercase','ABCDEFGHIJKLMNOPQRSTUVWXYZ'],
+  ['Lowercase','abcdefghijklmnopqrstuvwxyz'],
+  ['Figures','0123456789'],
+  ['Accented','ÀÁÂÃÄÅÆÇÈÉÊËàáâãäåæçèéêë'],
+  ['Punctuation','.,:;!?‘’“”()[]{}&@#%'],
+  ['Cyrillic','БГДЖЗИЙЛПФЦЧШЩЪЫЬЭЮЯ'],
+ ];
+ const changed=new Set(['R','g','k','3','Ç','&']), empty=new Set(['Ы','Ю','Щ']), ref=new Set([...'ÀÁÂÃÄÅÈÉÊËàáâãäåèéêë']), flag={'Ç':'open contour','k':'wrong direction'}, sel=new Set(['a','à','á']);
+ const nm={'a':'a','à':'agrave','á':'aacute'};
+ document.getElementById('ovrows').innerHTML=rows.map(([l,s])=>`<div class="row"><div class="lab">${l}</div><div class="cells">${[...s].map(ch=>{
+  const c=['c',changed.has(ch)&&'ch',empty.has(ch)&&'empty',ref.has(ch)&&!sel.has(ch)&&'ref',sel.has(ch)&&'sel'].filter(Boolean).join(' ');
+  return `<span class="${c}">${ch}${flag[ch]?ring:''}${sel.has(ch)?`<span class="nm">${nm[ch]}</span>`:''}</span>`;}).join('')}</div></div>`).join('');
+ // margin notes for flags
+ requestAnimationFrame(()=>{
+  const host=document.getElementById('ovrows'), hb=host.getBoundingClientRect();
+  [...host.querySelectorAll('.c')].forEach(el=>{ const ch=el.firstChild.textContent; if(flag[ch]){ const r=el.getBoundingClientRect();
+   host.insertAdjacentHTML('beforeend',`<span class="note" style="left:${r.left-hb.left+4}px;top:${r.top-hb.top+66}px">${flag[ch]}</span>`);} });
+ });
+}
+
+/* ---------- glyph drawing ---------- */
+function arrow(x,y,dir){ // dir: 'l','r','u','d'
+ const s=6,w=2.6; const m={l:[[x,y],[x+s,y-w],[x+s,y+w]],r:[[x,y],[x-s,y-w],[x-s,y+w]],u:[[x,y],[x-w,y+s],[x+w,y+s]],d:[[x,y],[x-w,y-s],[x+w,y-s]]}[dir];
+ return `<path d="M${m.map(p=>p.join(' ')).join('L')}Z" fill="#45B0DA"/>`;
+}
+function hdim(x1,x2,y,label,c='#1C7EA8'){
+ const mid=(x1+x2)/2, tw=label.length*7+8;
+ return `<line x1="${x1}" x2="${x2}" y1="${y}" y2="${y}" stroke="#45B0DA"/>${arrow(x1,y,'l')}${arrow(x2,y,'r')}
+ <rect x="${mid-tw/2}" y="${y-8}" width="${tw}" height="16" fill="#F8F9F7"/>
+ <text x="${mid}" y="${y+4.5}" text-anchor="middle" font-family="IBM Plex Sans Condensed" font-style="italic" font-size="13" fill="${c}">${label}</text>`;
+}
+function glyph(opts){
+ const {w,h,pad=40,edit=false,top=A.asc+140,bot=A.desc-160,xoff=0}=opts;
+ const s=Math.min((h-pad*2)/(top-bot),(w-pad*2)/(A.adv*1.35)), ox=(w-A.adv*s)/2+xoff;
+ const oy=(h-(top-bot)*s)/2; const X=x=>ox+x*s, Y=y=>oy+(top-y)*s;
+ const xs=A.pts.map(p=>p.x), xMin=Math.min(...xs), xMax=Math.max(...xs);
+ let o=`<svg width="${w}" height="${h}" style="position:absolute;inset:0;overflow:visible">`;
+ const L=[[A.asc,'ascender'],[A.cap,'cap height'],[A.xh,'x-height'],[0,'baseline'],[A.desc,'descender']];
+ L.forEach(([v,n])=>{ o+=`<line x1="${edit?60:0}" x2="${w}" y1="${Y(v)}" y2="${Y(v)}" stroke="#45B0DA" stroke-opacity="${v===0?.9:.38}"/>`; });
+ if(edit){
+  // ordinate dimensions from baseline datum
+  const dx=X(xMin)-150;
+  o+=`<line x1="${dx}" x2="${dx}" y1="${Y(A.asc)}" y2="${Y(A.desc)}" stroke="#45B0DA"/>`;
+  L.forEach(([v,n])=>{ o+=`<line x1="${dx-5}" x2="${dx+5}" y1="${Y(v)}" y2="${Y(v)}" stroke="#45B0DA"/>
+   <text x="${dx-12}" y="${Y(v)+4.5}" text-anchor="end" font-family="IBM Plex Sans Condensed" font-style="italic" font-size="13" fill="#1C7EA8">${v}</text>
+   <text x="${dx+12}" y="${Y(v)-6}" font-family="IBM Plex Sans Condensed" font-size="12" fill="#7A8286">${n}</text>`; });
+  // advance box extension lines
+  [0,A.adv].forEach(x=>o+=`<line x1="${X(x)}" x2="${X(x)}" y1="${Y(A.asc)}" y2="${Y(A.desc)+92}" stroke="#45B0DA" stroke-opacity=".7"/>`);
+  [xMin,xMax].forEach(x=>o+=`<line x1="${X(x)}" x2="${X(x)}" y1="${Y(0)+10}" y2="${Y(A.desc)+56}" stroke="#45B0DA" stroke-opacity=".7" stroke-dasharray="3 3"/>`);
+  o+=hdim(X(0),X(xMin),Y(A.desc)+48,String(xMin));
+  o+=hdim(X(xMin),X(xMax),Y(A.desc)+48,String(xMax-xMin),'#7A8286');
+  o+=hdim(X(xMax),X(A.adv),Y(A.desc)+48,String(A.adv-xMax));
+  o+=hdim(X(0),X(A.adv),Y(A.desc)+84,String(A.adv));
+ }
+ o+=`<g transform="translate(${X(0)},${Y(0)}) scale(${s},${-s})"><path d="${A.d}" fill="#000" fill-opacity="${edit?.06:1}" stroke="${edit?'#000':'none'}" stroke-width="${edit?1.4/s:0}"/></g>`;
+ if(edit){
+  let start=0; const selIdx=new Set([46,47,48,49,50]);
+  A.ends.forEach(end=>{
+   const c=A.pts.slice(start,end+1), base=start;
+   c.forEach((p,i)=>{ if(!p.on){ [c[(i-1+c.length)%c.length],c[(i+1)%c.length]].forEach(q=>{ if(q.on) o+=`<line x1="${X(p.x)}" y1="${Y(p.y)}" x2="${X(q.x)}" y2="${Y(q.y)}" stroke="#45B0DA" stroke-width="1"/>`; }); } });
+   c.forEach((p,i)=>{ const gi=base+i, sl=selIdx.has(gi), cx=X(p.x), cy=Y(p.y);
+    if(p.on){
+     const prev=c[(i-1+c.length)%c.length], next=c[(i+1)%c.length], smooth=!prev.on&&!next.on;
+     const f=sl?'#1C7EA8':'#F8F9F7', st=sl?'#1C7EA8':'#000';
+     o+= smooth?`<circle cx="${cx}" cy="${cy}" r="4" fill="${f}" stroke="${st}" stroke-width="1.4"/>`:`<rect x="${cx-3.8}" y="${cy-3.8}" width="7.6" height="7.6" fill="${f}" stroke="${st}" stroke-width="1.4"/>`;
+     if(i===0) o+=`<path d="M${cx+8} ${cy-3}l7 3-7 3z" fill="#000"/>`;
+    } else o+=`<circle cx="${cx}" cy="${cy}" r="2.4" fill="${sl?'#1C7EA8':'#45B0DA'}"/>`;
+   });
+   start=end+1;
+  });
+  // leader callout to selected point
+  const p=A.pts[48]; const cx=X(p.x), cy=Y(p.y), lx=cx+150, ly=cy-110;
+  o+=`<rect x="${lx-40}" y="${ly-24}" width="190" height="50" fill="#F8F9F7"/><path d="M${cx+5} ${cy-5}L${lx-40} ${ly}H${lx+130}" fill="none" stroke="#1C7EA8"/>
+  <text x="${lx-34}" y="${ly-7}" font-family="IBM Plex Sans Condensed" font-style="italic" font-size="13" fill="#1C7EA8">x ${p.x}  y ${p.y}  smooth</text>
+  <text x="${lx-34}" y="${ly+17}" font-family="IBM Plex Sans Condensed" font-size="12" fill="#7A8286">5 points, bowl join</text>`;
+ }
+ return o+'</svg>';
+}
+if(scr==='overview'){ const el=document.getElementById('pvA'); el.innerHTML=glyph({w:329,h:el.clientHeight||430,pad:28}); }
+if(scr==='editor'){ const el=document.getElementById('cv'); el.innerHTML=glyph({w:el.clientWidth,h:el.clientHeight,pad:22,edit:true,top:A.asc+40,bot:A.desc-330,xoff:-60}); }
+
+/* ---------- spacing ---------- */
+if(scr==='kerning'){
+ const lines=[
+  {t:'AVATAR',k:{0:-148,1:-60,2:-148,3:-20},sel:0,big:true},
+  {t:'LYTOWN Tower',k:{0:-160,1:-140,4:-12,6:-118},flag:1,big:true},
+  {t:'nnannonnnaoo',k:{},big:false},
+  {t:'HHAHOOAOOVHH',k:{1:-30,4:-40,6:-60},big:false},
+  {t:'“Yes,” he wrote.',k:{0:-90,3:-70},big:false},
+ ];
+ const host=document.getElementById('proof');
+ host.innerHTML=lines.map((L,li)=>`<div class="pl ${L.big?'':'small'}" data-i="${li}"><div class="base"></div>${[...L.t].map((ch,i)=>`<span class="k" style="margin-right:${(L.k[i]||0)/2048*(L.big?64:36)}px">${ch===' '?'&nbsp;':ch}</span>`).join('')}</div>`).join('')+`<div class="wf">
+  <i>24</i><p style="font-size:24px;line-height:1.3">Waltz, bad nymph, for quick jigs vex. Tavern keepers in Lyon took every “AVATAR” order.</p>
+  <i>16</i><p style="font-size:16px;line-height:1.45;max-width:66ch">The kerning of a typeface is checked in running text, at the sizes it will be read. Pairs that look right at display sizes can open holes in a paragraph: Ty, Vo, LT, “A and r. at the end of a sentence.</p>
+  <i>11</i><p style="font-size:11px;line-height:1.5;max-width:80ch">Every value on this sheet is live. Drag a pair in the line above, or type into the class table, and the paragraphs reflow at once. Problems found during spacing are circled in red and listed under Problems in the sidebar.</p></div>`;
+ requestAnimationFrame(()=>{
+  [...host.querySelectorAll('.pl')].forEach(pl=>{
+   const L=lines[pl.dataset.i], ks=[...pl.querySelectorAll('.k')], pb=pl.getBoundingClientRect();
+   Object.entries(L.k).forEach(([i,v])=>{ const a=ks[+i].getBoundingClientRect(); const x=a.right-pb.left;
+    pl.insertAdjacentHTML('beforeend',`<span class="kv" style="left:${x}px;${L.big?'':'top:42px'}">${String(v).replace('-','−')}</span>`); });
+   if(L.sel!==undefined){ const a=ks[L.sel].getBoundingClientRect(), b=ks[L.sel+1].getBoundingClientRect();
+    pl.insertAdjacentHTML('afterbegin',`<div class="selpair" style="left:${a.left-pb.left-4}px;width:${b.right-a.left+8}px"></div>`); }
+   if(L.flag!==undefined){ const a=ks[L.flag].getBoundingClientRect(), b=ks[L.flag+1].getBoundingClientRect();
+    pl.insertAdjacentHTML('beforeend',`<div style="position:absolute;left:${a.left-pb.left-6}px;top:-8px;width:${b.right-a.left+12}px;height:76px">${ring}</div><span class="note" style="left:${b.right-pb.left+14}px;top:-14px">Y and T collide at the cap line</span>`); }
+  });
+ });
+ const cols=['@V','@W','@Y','@T','@O','@quote'], rws=['@A','@L','@Y','@T','@F','@P'];
+ const hv=[[-148,-120,-160,-140,-40,-180],[-110,-90,-130,-160,-30,-200],[-160,-110,0,'!',-60,0],[-140,-80,0,0,-50,20],[-60,-40,-30,0,-20,0],[-90,-60,-40,0,-20,0]];
+ document.getElementById('mtx').innerHTML='<tr><th></th>'+cols.map(c=>`<th style="text-align:right">${c}</th>`).join('')+'</tr>'+
+  rws.map((r,ri)=>`<tr><th>${r}</th>${hv[ri].map((v,ci)=>`<td class="${ri===0&&ci===0?'on':v===0?'z':v==='!'?'bad':''}">${v==='!'?'−140':v===0?'0':String(v).replace('-','−')}</td>`).join('')}</tr>`).join('');
+}
+
+/* ---------- info: elevation ---------- */
+if(scr==='info'){
+ const el=document.getElementById('vdiag'), w=el.clientWidth, h=el.clientHeight;
+ const top=2350, bot=-760, dx=w-176, s=Math.min((h-90)/(top-bot),(dx-60)/(2048*0.82)), Y=v=>50+(top-v)*s, gx=(dx+10)/2;
+ let o=`<svg width="${w}" height="${h}" style="overflow:visible">`;
+ const L=[[1878,'Typo, hhea ascender'],[1812,'Win ascent'],[1419,'Cap height'],[986,'x-height'],[0,'Baseline'],[-449,'Descender']];
+ L.forEach(([v])=>{ const win=v===1812; o+=`<line x1="24" x2="${dx}" y1="${Y(v)}" y2="${Y(v)}" stroke="${win?'#CF2A2F':'#45B0DA'}" stroke-opacity="${v===0||win?1:.55}" ${win?'stroke-dasharray="6 4"':''}/>`; });
+ o+=`<line x1="${dx}" x2="${dx}" y1="${Y(1878)}" y2="${Y(-449)}" stroke="#45B0DA"/>`;
+ L.forEach(([v,n])=>{ const win=v===1812, c=win?'#CF2A2F':'#1C7EA8', off=v===1878?-8:win?14:0;
+  o+=`<line x1="${dx-5}" x2="${dx+5}" y1="${Y(v)}" y2="${Y(v)}" stroke="${win?'#CF2A2F':'#45B0DA'}"/>
+  <text x="${dx+12}" y="${Y(v)+4+off}" font-family="IBM Plex Sans Condensed" font-style="italic" font-size="13" fill="${c}">${String(v).replace('-','−')}</text>
+  <text x="${dx+12}" y="${Y(v)+19+off}" font-family="IBM Plex Sans Condensed" font-size="11" fill="${win?'#CF2A2F':'#7A8286'}">${n}</text>`; });
+ o+=`<text id="spec" x="${gx}" y="${Y(0)}" text-anchor="middle" font-family="Georgia" font-size="${2048*s}" fill="#000">Ấ</text></svg>`;
+ el.innerHTML=o;
+ const bb=el.querySelector('#spec').getBBox(), winY=Y(1812);
+ const rx=bb.x+bb.width*0.30, rw=bb.width*0.62;
+ el.insertAdjacentHTML('beforeend',`<svg width="${w}" height="${h}" style="position:absolute;inset:0;overflow:visible">
+  <rect x="${rx}" y="${bb.y-8}" width="${rw}" height="${winY-bb.y+14}" fill="none" stroke="#CF2A2F" stroke-width="1.4" rx="16"/>
+  <path d="M${rx+rw*0.5} ${bb.y-8}L${rx+rw*0.5-30} ${bb.y-44}H${24}" fill="none" stroke="#CF2A2F"/></svg>
+  <span class="note" style="left:26px;top:${bb.y-66}px">Win ascent cuts off the acute on Windows</span>`);
+}
+</script>
+</body></html>

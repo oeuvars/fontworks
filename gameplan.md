@@ -8,7 +8,7 @@ Fontworks moves FontForge to Rust, with a GPUI interface drawn from the v2 draft
 
 **Where it stands (27 Nov 2026)**
 
-- The v2 design is finished: 14 mockup screens in `../fontworks-ui-drafts/v2/`.
+- The v2 design is finished: 14 mockup screens in `design/v2/`.
 - The Rust app opens one letter from a TTF file and draws it like the drafts. You can click and drag its points.
 - Nothing saves yet. Only the Drawing screen exists.
 - None of FontForge's C/C++ (about 488,000 lines) has moved yet.
@@ -40,7 +40,7 @@ Fontworks moves FontForge to Rust, with a GPUI interface drawn from the v2 draft
 
 ### Objective
 
-Replace FontForge (C/C++ in `fontforge/`, `fontforgeexe/`, `gdraw/`, `gutils/`) with a Rust workspace in `rust/`, using GPUI for the interface on macOS, Windows and Linux. The visual spec is the v2 drafting-sheet design at `/Users/oeuvars/Documents/fontworks-ui-drafts/v2/drafts.html` (open with `?s=<screen>`; PNG renders sit beside it). The drafts folder is outside this repo and not under git.
+Replace FontForge (C/C++ in `fontforge/`, `fontforgeexe/`, `gdraw/`, `gutils/`) with a Rust workspace in `rust/`, using GPUI for the interface on macOS, Windows and Linux. The visual spec is the v2 drafting-sheet design at `design/v2/drafts.html` (open with `?s=<screen>`; PNG renders sit beside it). `gpui-app-first-run.png` there is a capture of the app, not a draft.
 
 ### Current state
 
