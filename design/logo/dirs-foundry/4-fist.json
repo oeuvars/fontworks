@@ -1,0 +1,81 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Printer's fist",
+ "traced_from": "arena 49777938",
+ "idea": "The manicule, the pointing hand printers set in the margin to mark what matters. Its finger ends in a pen nib: the hand that draws the letter.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../trace/hand.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 26.8,
+   "y": 42,
+   "w": 5.6,
+   "h": 6
+  },
+  {
+   "shape": "polygon",
+   "points": [
+    [
+     27.6,
+     42
+    ],
+    [
+     31.4,
+     42
+    ],
+    [
+     31.4,
+     43.8
+    ],
+    [
+     29.5,
+     48
+    ],
+    [
+     27.6,
+     43.8
+    ]
+   ]
+  },
+  {
+   "op": "cut",
+   "shape": "rect",
+   "x": 29.32,
+   "y": 44.6,
+   "w": 0.36,
+   "h": 3.6
+  },
+  {
+   "op": "cut",
+   "shape": "circle",
+   "cx": 29.5,
+   "cy": 44.4,
+   "r": 0.6
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "EB Garamond",
+  "weight": 600,
+  "tracking": 140
+ },
+ "palette": {
+  "ink": "#14213d",
+  "paper": "#f3efe4",
+  "accent": "#c9a227",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ },
+ "lockup": {
+  "mark_scale": 2.0,
+  "gap": 0.7
+ }
+}

@@ -1,0 +1,43 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  1.999,
+  8.713,
+  45.999,
+  39.284
+ ],
+ "guides": {
+  "x": [
+   10.0,
+   23.4,
+   36.8
+  ],
+  "y": [
+   10.8,
+   24.2,
+   37.6
+  ]
+ },
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Bodoni Moda",
+  "weight": 600,
+  "cap": 1500,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/bodonimoda/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Bodoni Moda": "/Users/oeuvars/.cache/make-logo/fonts/bodonimoda/OFL.txt"
+ },
+ "title": "Tortoise",
+ "idea": "A sixteenth-century printer's tortoise, the slow and sure of 'make haste slowly'. Its shell is cast solid and carries the F, as a matrix carries its letter.",
+ "palette": {
+  "ink": "#1f3a2e",
+  "paper": "#f3efe4",
+  "accent": "#b08d3c",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ },
+ "traced_from": "arena 32033565"
+}

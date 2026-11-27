@@ -1,0 +1,53 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  2.0,
+  7.7,
+  45.998,
+  39.98
+ ],
+ "guides": {
+  "x": [
+   20.8,
+   21.0,
+   30.0,
+   30.9,
+   32.2,
+   32.4,
+   33.9,
+   42.0
+  ],
+  "y": [
+   5.0,
+   7.7,
+   9.2,
+   10.7,
+   11.0,
+   11.9,
+   15.4,
+   16.2
+  ]
+ },
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cinzel",
+  "weight": 600,
+  "cap": 700,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/cinzel/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Cinzel": "/Users/oeuvars/.cache/make-logo/fonts/cinzel/OFL.txt"
+ },
+ "title": "Salamander",
+ "idea": "Francis I's salamander lived unburned in the fire; his Greek types were cut by Garamond. Here it breathes no flame: it draws a curve out to its handle.",
+ "palette": {
+  "ink": "#5a1420",
+  "paper": "#f3efe4",
+  "accent": "#c9a227",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ },
+ "traced_from": "commons Meuble h\u00e9raldique salamandre.svg (CC BY-SA 3.0)"
+}

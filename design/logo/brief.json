@@ -2,10 +2,13 @@
   "name": "Fontworks",
   "does": "A native font editor for type designers: draw glyphs, space and kern, write features, manage masters and export OTF, TTF and UFO.",
   "for": "Type designers and font engineers moving off FontForge.",
-  "idea": "The Bezier point: an on-curve node with its off-curve handle, the atom every glyph is drawn from.",
-  "references": "none given; default Are.na logo channels plus a type-design world set",
+  "idea": "A font is a casting (Middle French fonte, from fondre, to melt): the punch, the matrix, the pour, and the printers' devices that were the first type logos.",
+  "references": "the person named three marks as the quality bar (classy, minimal, each drawing its company's literal origin); none are traced. Trace sources: historic printers' devices and emblems from Are.na (printers-marks-woi-caamon, printers-marks-aub9tb6syyo, imprese-renaissance-personal-devices) and one heraldic salamander from Wikimedia Commons.",
   "lives": "macOS app icon first, then site and docs",
   "colour": "one colour; ink near-black on the app's warm paper (#f7f7f5)",
   "kind": "both",
-  "defaults_taken": ["references", "idea", "where", "colour", "kind"]
+  "defaults_taken": [
+    "where",
+    "colour"
+  ]
 }

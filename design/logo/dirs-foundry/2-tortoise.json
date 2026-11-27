@@ -1,0 +1,49 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Tortoise",
+ "traced_from": "arena 32033565",
+ "idea": "A sixteenth-century printer's tortoise, the slow and sure of 'make haste slowly'. Its shell is cast solid and carries the F, as a matrix carries its letter.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../trace/tortoise.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  },
+  {
+   "shape": "circle",
+   "cx": 23.4,
+   "cy": 24.2,
+   "r": 13.4
+  },
+  {
+   "op": "cut",
+   "shape": "glyph",
+   "text": "F",
+   "font": "Bodoni Moda",
+   "weight": 900,
+   "x": 19.2,
+   "y": 30.6,
+   "cap": 13
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Bodoni Moda",
+  "weight": 600,
+  "tracking": 120
+ },
+ "palette": {
+  "ink": "#1f3a2e",
+  "paper": "#f3efe4",
+  "accent": "#b08d3c",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ },
+ "lockup": {
+  "mark_scale": 2.0,
+  "gap": 0.7
+ }
+}

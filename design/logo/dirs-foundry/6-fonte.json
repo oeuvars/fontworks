@@ -1,0 +1,61 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Fonte",
+ "idea": "Font comes from fonte, a casting, from fondre, to melt. A soft serif F still warm from the mould, one drop of metal running from its foot.",
+ "mark": [
+  {
+   "shape": "glyph",
+   "text": "F",
+   "font": "Fraunces",
+   "weight": 900,
+   "x": 9,
+   "y": 42,
+   "cap": 36
+  },
+  {
+   "shape": "polygon",
+   "points": [
+    [
+     29.0,
+     40.5
+    ],
+    [
+     30.9,
+     40.5
+    ],
+    [
+     31.0,
+     45
+    ],
+    [
+     28.9,
+     45
+    ]
+   ]
+  },
+  {
+   "shape": "circle",
+   "cx": 29.95,
+   "cy": 46.7,
+   "r": 2.5
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Fraunces",
+  "weight": 600,
+  "tracking": 100
+ },
+ "palette": {
+  "ink": "#3b1f4a",
+  "paper": "#f3efe4",
+  "accent": "#c99a2e",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ },
+ "lockup": {
+  "mark_scale": 2.0,
+  "gap": 0.7
+ }
+}

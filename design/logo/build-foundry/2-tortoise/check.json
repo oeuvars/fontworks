@@ -1,0 +1,56 @@
+{
+ "direction": "Tortoise",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "0.23 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "1 of 9",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "10.73:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "3.95:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.421",
+   "pass_at": "traced from arena 32033565",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.4212,
+   "ref": "refs/devices/printers-marks-woi-caamon/printers-marks-woi-caamon/32033565.png"
+  },
+  {
+   "score": 0.4165,
+   "ref": "refs/arena/design-logomark-wordmark-symbol/32350091.webp"
+  },
+  {
+   "score": 0.3389,
+   "ref": "refs/royal/logos-with-little-animals/logos-with-little-animals/14700529.jpg"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.4338,
+  "32": 0.4283,
+  "64": 0.4307,
+  "512": 0.4294
+ },
+ "ok": true
+}

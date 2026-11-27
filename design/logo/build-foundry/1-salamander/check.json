@@ -1,0 +1,56 @@
+{
+ "direction": "Salamander",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "0.69 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "0 of 1",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "11.75:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "5.58:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.398",
+   "pass_at": "traced from commons Meuble h\u00e9raldique salamandre.svg (CC BY-SA 3.0)",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.3978,
+   "ref": "refs/world/logo-typefaces/10587744.jpg"
+  },
+  {
+   "score": 0.3827,
+   "ref": "refs/royal/animal-logo/animal-logo/7156704.jpg"
+  },
+  {
+   "score": 0.3758,
+   "ref": "refs/royal/animal-logo/animal-logo/5615115.png"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.3618,
+  "32": 0.3617,
+  "64": 0.3639,
+  "512": 0.3643
+ },
+ "ok": true
+}

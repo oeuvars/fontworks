@@ -1,0 +1,47 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  11.289,
+  5.203,
+  42.196,
+  49.2
+ ],
+ "guides": {
+  "x": [
+   27.45,
+   28.9,
+   29.0,
+   29.95,
+   30.9,
+   31.0,
+   32.45
+  ],
+  "y": [
+   40.5,
+   44.2,
+   45.0,
+   46.7
+  ]
+ },
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Fraunces",
+  "weight": 600,
+  "cap": 1400,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/fraunces/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Fraunces": "/Users/oeuvars/.cache/make-logo/fonts/fraunces/OFL.txt"
+ },
+ "title": "Fonte",
+ "idea": "Font comes from fonte, a casting, from fondre, to melt. A soft serif F still warm from the mould, one drop of metal running from its foot.",
+ "palette": {
+  "ink": "#3b1f4a",
+  "paper": "#f3efe4",
+  "accent": "#c99a2e",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ }
+}

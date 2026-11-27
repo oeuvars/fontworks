@@ -1,0 +1,87 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "The strike",
+ "idea": "A font is a casting, and every letter began as a steel punch struck into copper. The punch above, the F it struck below.",
+ "mark": [
+  {
+   "shape": "polygon",
+   "points": [
+    [
+     21.5,
+     1
+    ],
+    [
+     26.5,
+     1
+    ],
+    [
+     27,
+     2
+    ],
+    [
+     26.4,
+     2.8
+    ],
+    [
+     26.4,
+     10.5
+    ],
+    [
+     25.4,
+     14
+    ],
+    [
+     22.6,
+     14
+    ],
+    [
+     21.6,
+     10.5
+    ],
+    [
+     21.6,
+     2.8
+    ],
+    [
+     21,
+     2
+    ]
+   ]
+  },
+  {
+   "shape": "rect",
+   "x": 8,
+   "y": 17,
+   "w": 32,
+   "h": 29
+  },
+  {
+   "shape": "glyph",
+   "op": "cut",
+   "text": "F",
+   "font": "Zilla Slab",
+   "weight": 700,
+   "x": 17.0,
+   "y": 40.2,
+   "cap": 19
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Bodoni Moda",
+  "weight": 700,
+  "tracking": 100
+ },
+ "palette": {
+  "ink": "#151515",
+  "paper": "#f3efe4",
+  "accent": "#b8892d",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ },
+ "lockup": {
+  "mark_scale": 2.0,
+  "gap": 0.7
+ }
+}

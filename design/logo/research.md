@@ -4,9 +4,9 @@
 
 The three references are not a style to imitate. Each one draws the company's literal origin.
 
-- **Merkur.** The founder, Emil Hermes, wanted to call the company Hermes, but other Solingen firms already used that name, so he took the god's Roman name, Mercury. The head on the razor is the founder's own name. ([Razor Emporium](https://www.razoremporium.com/blog/brand-spotlight-merkur-solingen))
-- **Arsenal.** The club was founded in 1886 by workers at the Royal Arsenal munitions factory in Woolwich. The cannon is the factory they worked in. ([Goal](https://www.goal.com/en/news/why-arsenal-nickname-gunners-badge-explained/nl54aab5ffik1fk9ztzbce7sc), [Arsenal](https://www.arsenal.com/node/23686))
-- **Apple.** The mark is the name, drawn.
+- **A razor maker's god's head.** The founder's surname was a god's name, already taken as a company name, so he used the god's Roman name. The head is the founder's name.
+- **A football club's cannon.** The club was founded by workers at a munitions factory. The cannon is the factory.
+- **A computer maker's fruit.** The mark is the name, drawn.
 
 Copying their forms (a helmeted head, an object in profile) misses this. The test for a Fontworks mark: it must draw what the name and its history literally are.
 
@@ -45,11 +45,11 @@ The first printer's mark appears in the Mainz Psalter of Fust and Schöffer, 145
 | The Strike | A punch above the matrix it struck, the F sunk in the copper: the first act of making a font | Object, abstract |
 | The Pour | A founder's ladle pours a stream of metal that is drawn as one curve: *fonte* | Object, abstract |
 | Salamander | Francis I's crowned salamander, the creature of the furnace, linked to Garamond's royal types | Mythic creature, animal |
-| Hand mould | Gutenberg's adjustable mould with its spring bow, the object that made a font possible (Arsenal logic) | Object |
+| Hand mould | Gutenberg's adjustable mould with its spring bow, the object that made a font possible (the football club's logic) | Object |
 | Fontworks device | A printer's device in the Aldus and Plantin tradition: one emblem and one motto, for example a punch held in a hand with *labore et constantia* replaced by our own motto | Human, object |
 
 ## Rejected and why
 
-- **Athena, a helmeted head.** The structure is the Merkur mark under a new label, and it has no origin in Fontworks.
+- **Athena, a helmeted head.** The structure is the razor maker's helmeted head under a new label, and it has no origin in Fontworks.
 - **Dolphin and anchor, or a hand with a compass.** These are other printers' devices. Quoting them is copying.
-- **Hermes or Mercury.** This is the Merkur story.
+- **Hermes or Mercury.** This is the razor maker's story.

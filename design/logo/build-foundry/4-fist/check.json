@@ -1,0 +1,56 @@
+{
+ "direction": "Printer's fist",
+ "checks": [
+  {
+   "check": "stroke at 16 px",
+   "value": "0.20 px",
+   "pass_at": ">= 1.5 px",
+   "ok": false
+  },
+  {
+   "check": "counters at 16 px",
+   "value": "0 of 9",
+   "pass_at": "same as at 512 px",
+   "ok": false
+  },
+  {
+   "check": "ink on paper",
+   "value": "13.90:1",
+   "pass_at": ">= 4.5:1",
+   "ok": true
+  },
+  {
+   "check": "accent against paper or ink",
+   "value": "6.60:1",
+   "pass_at": ">= 3:1",
+   "ok": true
+  },
+  {
+   "check": "nearest reference",
+   "value": "0.050",
+   "pass_at": "traced from arena 49777938",
+   "ok": true
+  }
+ ],
+ "nearest": [
+  {
+   "score": 0.0496,
+   "ref": "refs/devices/printers-marks-aub9tb6syyo/printers-marks-aub9tb6syyo/49777934.png"
+  },
+  {
+   "score": 0.0362,
+   "ref": "refs/devices/printers-marks-woi-caamon/printers-marks-woi-caamon/32033602.png"
+  },
+  {
+   "score": 0.0323,
+   "ref": "refs/devices/printers-marks-woi-caamon/printers-marks-woi-caamon/32033580.png"
+  }
+ ],
+ "ink_share_by_size": {
+  "16": 0.1078,
+  "32": 0.1099,
+  "64": 0.1101,
+  "512": 0.1091
+ },
+ "ok": true
+}

@@ -1,0 +1,73 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "title": "Salamander",
+ "traced_from": "commons Meuble h\u00e9raldique salamandre.svg (CC BY-SA 3.0)",
+ "idea": "Francis I's salamander lived unburned in the fire; his Greek types were cut by Garamond. Here it breathes no flame: it draws a curve out to its handle.",
+ "mark": [
+  {
+   "shape": "trace",
+   "file": "../trace/salamander.svg",
+   "x": 0,
+   "y": 0,
+   "size": 48
+  },
+  {
+   "op": "cut",
+   "shape": "polygon",
+   "points": [
+    [
+     21,
+     5
+    ],
+    [
+     42,
+     5
+    ],
+    [
+     42,
+     16.2
+    ],
+    [
+     30,
+     16.2
+    ],
+    [
+     21,
+     15.4
+    ]
+   ]
+  },
+  {
+   "shape": "rect",
+   "x": 20.8,
+   "y": 11.0,
+   "w": 11.4,
+   "h": 0.9,
+   "rotate": -24
+  },
+  {
+   "shape": "circle",
+   "cx": 32.4,
+   "cy": 9.2,
+   "r": 1.5
+  }
+ ],
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cinzel",
+  "weight": 600,
+  "tracking": 120
+ },
+ "palette": {
+  "ink": "#5a1420",
+  "paper": "#f3efe4",
+  "accent": "#c9a227",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ },
+ "lockup": {
+  "mark_scale": 2.0,
+  "gap": 0.7
+ }
+}

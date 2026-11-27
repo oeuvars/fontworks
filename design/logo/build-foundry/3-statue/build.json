@@ -1,0 +1,52 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  14.903,
+  2.0,
+  33.3,
+  46.001
+ ],
+ "guides": {
+  "x": [
+   29.8,
+   30.5,
+   30.9,
+   31.5,
+   32.3,
+   32.9,
+   33.3,
+   35.0
+  ],
+  "y": [
+   16.8,
+   17.5,
+   18.2,
+   21.5,
+   39.5,
+   43.5,
+   47.5
+  ]
+ },
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "Cormorant Garamond",
+  "weight": 600,
+  "cap": 625,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/cormorantgaramond/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "Cormorant Garamond": "/Users/oeuvars/.cache/make-logo/fonts/cormorantgaramond/OFL.txt"
+ },
+ "title": "The founder",
+ "idea": "A robed classical figure from a sixteenth-century printer's device. The garland she held is gone; she holds the steel punch every letter began as.",
+ "palette": {
+  "ink": "#2a2116",
+  "paper": "#f3efe4",
+  "accent": "#c99a2e",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ },
+ "traced_from": "arena 32033449"
+}

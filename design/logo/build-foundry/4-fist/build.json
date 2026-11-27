@@ -1,0 +1,52 @@
+{
+ "name": "Fontworks",
+ "grid": 48,
+ "mark_box": [
+  2.22,
+  2.0,
+  45.78,
+  47.602
+ ],
+ "guides": {
+  "x": [
+   26.8,
+   27.6,
+   28.9,
+   29.32,
+   29.5,
+   29.68,
+   30.1,
+   31.4,
+   32.4
+  ],
+  "y": [
+   42.0,
+   43.8,
+   44.4,
+   44.6,
+   45.0,
+   48.0
+  ]
+ },
+ "wordmark": {
+  "text": "FONTWORKS",
+  "font": "EB Garamond",
+  "weight": 600,
+  "cap": 650,
+  "licence": "/Users/oeuvars/.cache/make-logo/fonts/ebgaramond/OFL.txt",
+  "reserved_names": []
+ },
+ "fonts": {
+  "EB Garamond": "/Users/oeuvars/.cache/make-logo/fonts/ebgaramond/OFL.txt"
+ },
+ "title": "Printer's fist",
+ "idea": "The manicule, the pointing hand printers set in the margin to mark what matters. Its finger ends in a pen nib: the hand that draws the letter.",
+ "palette": {
+  "ink": "#14213d",
+  "paper": "#f3efe4",
+  "accent": "#c9a227",
+  "neutral": "#8f8778",
+  "tint": "#e6e0d0"
+ },
+ "traced_from": "arena 49777938"
+}
