@@ -166,6 +166,8 @@ pub fn open_bytes(data: &[u8]) -> Result<Font, LoadError> {
     binary::load(Path::new(""), data.to_vec())
 }
 
+pub use ufo::{from_glif, to_glif};
+
 /// Writes the font as a UFO at `path`.
 pub fn save_ufo(font: &Font, path: impl AsRef<Path>) -> Result<(), SaveError> {
     ufo::save(font, path.as_ref())
@@ -225,6 +227,17 @@ mod tests {
         let again = open_bytes(&encode_ttf(&bin).unwrap()).unwrap();
         assert_eq!((again.glyphs[a].height, again.glyphs[a].vertical_origin), (Some(1100.0), Some(950.0)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glyphs_travel_as_glif_text() {
+        let font = open(GEORGIA).unwrap();
+        ["a", "aacute"].iter().for_each(|n| {
+            let g = font.glyph(n).unwrap();
+            let back = from_glif(&to_glif(g).unwrap()).unwrap();
+            assert_eq!((&back.name, back.advance, &back.contours, &back.components), (&g.name, g.advance, &g.contours, &g.components));
+        });
+        assert!(from_glif("not a glyph").is_none());
     }
 
     #[test]

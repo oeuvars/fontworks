@@ -260,3 +260,41 @@ fn new_ufo(_: &Font) -> norad::Font {
     // Font info and features are written by `save` for every source.
     norad::Font::new()
 }
+
+/// A glyph as GLIF text, for the system clipboard: other UFO editors read
+/// and write the same format.
+pub fn to_glif(g: &Glyph) -> Option<String> {
+    let mut out = norad::Glyph::new(&g.name);
+    out.width = g.advance as f64;
+    out.codepoints = Codepoints::new(g.unicodes.iter().copied());
+    out.contours = contours_out(&g.contours);
+    out.components = g
+        .components
+        .iter()
+        .filter_map(|c| {
+            let [a, b, cc, d, e, f] = c.transform.map(|v| v as f64);
+            Some(norad::Component::new(Name::new(&c.base).ok()?, AffineTransform { x_scale: a, xy_scale: b, yx_scale: cc, y_scale: d, x_offset: e, y_offset: f }, None))
+        })
+        .collect();
+    out.encode_xml().ok().and_then(|b| String::from_utf8(b).ok())
+}
+
+/// Reads GLIF text back into a glyph; `None` when the text is not GLIF.
+pub fn from_glif(text: &str) -> Option<Glyph> {
+    let g = norad::Glyph::parse_raw(text.trim().as_bytes()).ok()?;
+    Some(Glyph {
+        name: g.name().to_string(),
+        unicodes: g.codepoints.iter().collect(),
+        advance: g.width as f32,
+        contours: contours_in(&g.contours),
+        components: g
+            .components
+            .iter()
+            .map(|c| {
+                let t = c.transform;
+                Component { base: c.base.to_string(), transform: [t.x_scale, t.xy_scale, t.yx_scale, t.y_scale, t.x_offset, t.y_offset].map(|v| v as f32) }
+            })
+            .collect(),
+        ..Default::default()
+    })
+}

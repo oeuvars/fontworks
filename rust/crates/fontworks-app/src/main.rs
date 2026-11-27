@@ -21,7 +21,7 @@ use gpui::{
     actions, point, px, size,
 };
 
-use crate::workbench::{CloseTab, CopyGlyph, Export, NewFont, Open, OpenSelected, Palette, PasteGlyph, Redo, RunScript, Save, SaveAsUfo, Settings, Undo, Workbench};
+use crate::workbench::{CloseTab, CopyGlyph, CutGlyph, Export, NewFont, Open, OpenSelected, Palette, PasteGlyph, Redo, RunScript, Save, SaveAsUfo, Settings, Undo, Workbench};
 
 actions!(fontworks, [Quit]);
 
@@ -69,6 +69,8 @@ fn main() {
             KeyBinding::new("cmd-v", PasteGlyph, Some("Glyphs")),
             KeyBinding::new("cmd-c", CopyGlyph, Some("Drawing")),
             KeyBinding::new("cmd-v", PasteGlyph, Some("Drawing")),
+            KeyBinding::new("cmd-x", CutGlyph, Some("Glyphs")),
+            KeyBinding::new("cmd-x", CutGlyph, Some("Drawing")),
             KeyBinding::new("cmd-q", Quit, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -78,7 +80,7 @@ fn main() {
                 name: "File".into(),
                 items: vec![MenuItem::action("New Font", NewFont), MenuItem::action("Open…", Open), MenuItem::action("Save", Save), MenuItem::action("Save as UFO", SaveAsUfo), MenuItem::action("Export…", Export), MenuItem::separator(), MenuItem::action("Close Glyph", CloseTab)],
             },
-            Menu { name: "Edit".into(), items: vec![MenuItem::action("Undo", Undo), MenuItem::action("Redo", Redo), MenuItem::separator(), MenuItem::action("Copy Glyph", CopyGlyph), MenuItem::action("Paste Glyph", PasteGlyph), MenuItem::separator(), MenuItem::action("Commands…", Palette)] },
+            Menu { name: "Edit".into(), items: vec![MenuItem::action("Undo", Undo), MenuItem::action("Redo", Redo), MenuItem::separator(), MenuItem::action("Cut Glyph", CutGlyph), MenuItem::action("Copy Glyph", CopyGlyph), MenuItem::action("Paste Glyph", PasteGlyph), MenuItem::separator(), MenuItem::action("Commands…", Palette)] },
             Menu { name: "Script".into(), items: vec![MenuItem::action("Run Script", RunScript)] },
         ]);
 

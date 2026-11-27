@@ -18,7 +18,12 @@ enum Run {
     /// font draws quadratic curves.
     Glyph(GlyphOp),
     CopyGlyph,
+    CutGlyph,
     PasteGlyph,
+    PasteInto,
+    CopyReference,
+    CopyBearings,
+    PasteBearings,
     CopyWidth,
     PasteWidth,
     Go(Screen),
@@ -105,7 +110,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 38] = [
+const COMMANDS: [Command; 43] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
     Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
@@ -144,7 +149,12 @@ const COMMANDS: [Command; 38] = [
     Command { group: "Glyphs", name: "Delete glyph", keys: "", run: Run::DeleteGlyph },
     Command { group: "Glyphs", name: "Merge glyphs from a font…", keys: "", run: Run::Merge },
     Command { group: "Edit", name: "Copy glyph", keys: "⌘C", run: Run::CopyGlyph },
+    Command { group: "Edit", name: "Cut glyph", keys: "⌘X", run: Run::CutGlyph },
     Command { group: "Edit", name: "Paste glyph", keys: "⌘V", run: Run::PasteGlyph },
+    Command { group: "Edit", name: "Paste into glyph", keys: "", run: Run::PasteInto },
+    Command { group: "Edit", name: "Copy as reference", keys: "", run: Run::CopyReference },
+    Command { group: "Edit", name: "Copy sidebearings", keys: "", run: Run::CopyBearings },
+    Command { group: "Edit", name: "Paste sidebearings", keys: "", run: Run::PasteBearings },
     Command { group: "Edit", name: "Copy width", keys: "", run: Run::CopyWidth },
     Command { group: "Edit", name: "Paste width", keys: "", run: Run::PasteWidth },
     Command { group: "Go to", name: "Problems", keys: "", run: Run::Go(Screen::Problems) },
@@ -260,7 +270,35 @@ impl Workbench {
                 self.message = Some((format!("{name}: {changed} glyph{}", if changed == 1 { "" } else { "s" }), false));
             }
             Run::CopyGlyph => self.copy_glyph(cx),
-            Run::PasteGlyph => self.paste_glyph(cx),
+            Run::PasteGlyph => self.paste_glyph(false, cx),
+            Run::CutGlyph => self.cut_glyph(cx),
+            Run::PasteInto => self.paste_glyph(true, cx),
+            Run::CopyReference => {
+                let g = &self.doc.read(cx).font.glyphs[current];
+                let reference = Glyph { name: g.name.clone(), advance: g.advance, components: vec![fontworks_core::Component { base: g.name.clone(), transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }], ..Default::default() };
+                self.message = Some((format!("Copied a reference to {}", g.name), false));
+                self.put_on_clipboard(reference, cx);
+            }
+            Run::CopyBearings => {
+                let font = &self.doc.read(cx).font;
+                if let Some((x0, _, x1, _)) = font.bounds(current) {
+                    self.clipboard_bearings = Some((x0, font.glyphs[current].advance - x1));
+                    self.message = Some((format!("Copied sidebearings {} and {}", x0.round(), (font.glyphs[current].advance - x1).round()), false));
+                }
+            }
+            Run::PasteBearings => {
+                let Some((left, right)) = self.clipboard_bearings else { return };
+                let Some((x0, _, x1, _)) = self.doc.read(cx).font.bounds(current) else { return };
+                let dx = left - x0;
+                self.doc.update(cx, |doc, cx| {
+                    doc.edit(current, |g| {
+                        ops::transform(g, [1.0, 0.0, 0.0, 1.0, dx, 0.0]);
+                        g.components.iter_mut().for_each(|c| c.transform[4] += dx);
+                        g.advance = (x1 + dx + right).round();
+                    });
+                    cx.notify();
+                });
+            }
             Run::CopyWidth => {
                 self.clipboard_width = Some(self.doc.read(cx).font.glyphs[current].advance);
             }
@@ -517,24 +555,62 @@ impl Workbench {
         .detach();
     }
 
-    pub(super) fn copy_glyph(&mut self, cx: &mut Context<Self>) {
-        let i = self.current_glyph(cx);
-        let g = self.doc.read(cx).font.glyphs[i].clone();
-        self.message = Some((format!("Copied {}", g.name), false));
+    /// Keeps a glyph for pasting, and puts it on the system clipboard as
+    /// GLIF so other UFO editors can paste it too.
+    fn put_on_clipboard(&mut self, g: Glyph, cx: &mut Context<Self>) {
+        if let Some(text) = fontworks_core::to_glif(&g) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
         self.clipboard = Some(g);
         cx.notify();
     }
 
-    /// Pastes outlines, components and width onto the current glyph,
-    /// keeping its name and Unicode values.
-    pub(super) fn paste_glyph(&mut self, cx: &mut Context<Self>) {
-        let Some(src) = self.clipboard.clone() else { return };
+    pub(super) fn copy_glyph(&mut self, cx: &mut Context<Self>) {
+        let i = self.current_glyph(cx);
+        let g = self.doc.read(cx).font.glyphs[i].clone();
+        self.message = Some((format!("Copied {}", g.name), false));
+        self.put_on_clipboard(g, cx);
+    }
+
+    /// Copies the glyph, then empties its outline and references.
+    pub(super) fn cut_glyph(&mut self, cx: &mut Context<Self>) {
+        self.copy_glyph(cx);
         let i = self.current_glyph(cx);
         self.doc.update(cx, |doc, cx| {
             doc.edit(i, |g| {
-                g.contours = src.contours.clone();
-                g.components = src.components.clone();
-                g.advance = src.advance;
+                g.contours.clear();
+                g.components.clear();
+            });
+            cx.notify();
+        });
+        self.editor.update(cx, |e, _| e.reset());
+        self.message = Some((format!("Cut {}", self.doc.read(cx).font.glyphs[i].name), false));
+    }
+
+    /// Pastes outlines, components and width onto the current glyph,
+    /// keeping its name and Unicode values. `into` adds to what is there
+    /// and keeps the width. A GLIF on the system clipboard wins over the
+    /// glyph copied here, so glyphs paste in from other editors.
+    pub(super) fn paste_glyph(&mut self, into: bool, cx: &mut Context<Self>) {
+        let system = cx.read_from_clipboard().and_then(|c| c.text()).and_then(|t| fontworks_core::from_glif(&t));
+        let Some(src) = system.or_else(|| self.clipboard.clone()) else { return };
+        let i = self.current_glyph(cx);
+        // A glyph cannot reference itself.
+        if src.components.iter().any(|c| c.base == self.doc.read(cx).font.glyphs[i].name) {
+            self.message = Some(("A glyph cannot hold a reference to itself".into(), true));
+            cx.notify();
+            return;
+        }
+        self.doc.update(cx, |doc, cx| {
+            doc.edit(i, |g| {
+                if into {
+                    g.contours.extend(src.contours.iter().cloned());
+                    g.components.extend(src.components.iter().cloned());
+                } else {
+                    g.contours = src.contours.clone();
+                    g.components = src.components.clone();
+                    g.advance = src.advance;
+                }
             });
             cx.notify();
         });

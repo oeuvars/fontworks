@@ -38,7 +38,7 @@ pub(crate) enum Editing {
     Palette(TextEdit),
 }
 
-actions!(fontworks, [Open, NewFont, Save, SaveAsUfo, Undo, Redo, OpenSelected, CloseTab, Export, RunScript, Palette, CopyGlyph, PasteGlyph, Settings]);
+actions!(fontworks, [Open, NewFont, Save, SaveAsUfo, Undo, Redo, OpenSelected, CloseTab, Export, RunScript, Palette, CopyGlyph, CutGlyph, PasteGlyph, Settings]);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -99,6 +99,8 @@ pub struct Workbench {
     palette: Option<palette::Palette>,
     clipboard: Option<fontworks_core::Glyph>,
     clipboard_width: Option<f32>,
+    /// Left and right sidebearings from Copy bearings.
+    clipboard_bearings: Option<(f32, f32)>,
     prefs_open: bool,
     /// Set by the palette; the merge file prompt needs a window.
     pending_merge: bool,
@@ -140,6 +142,7 @@ impl Workbench {
             palette: None,
             clipboard: None,
             clipboard_width: None,
+            clipboard_bearings: None,
             prefs_open: false,
             pending_merge: false,
             doc,
@@ -1127,7 +1130,8 @@ impl Render for Workbench {
                 this.replace_document(None, vec![Document::new(fontworks_core::Font::blank(path))], cx);
             }))
             .on_action(cx.listener(|this, _: &CopyGlyph, _, cx| this.copy_glyph(cx)))
-            .on_action(cx.listener(|this, _: &PasteGlyph, _, cx| this.paste_glyph(cx)))
+            .on_action(cx.listener(|this, _: &PasteGlyph, _, cx| this.paste_glyph(false, cx)))
+            .on_action(cx.listener(|this, _: &CutGlyph, _, cx| this.cut_glyph(cx)))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
                 if this.editing.is_some() {
                     if this.edit_key(e, cx) {
