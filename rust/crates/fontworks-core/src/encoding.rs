@@ -12,28 +12,81 @@ pub enum Names {
     Production,
 }
 
+/// A legacy 8-bit code page whose characters a font can be filled out to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
     /// ISO 8859-1: U+0020–U+007E and U+00A0–U+00FF.
     Latin1,
-    /// Windows code page 1252: Latin-1 plus 27 characters in 0x80–0x9F.
-    Windows1252,
+    /// Any single-byte code page encoding_rs knows: Mac Roman, the
+    /// Windows 125x pages, ISO 8859-2 and on, KOI8.
+    CodePage(&'static encoding_rs::Encoding),
 }
 
-/// Windows-1252's 0x80–0x9F, the slots it adds to Latin-1.
-const CP1252_EXTRA: [u32; 27] = [
-    0x20AC, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x017D, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013,
-    0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x017E, 0x0178,
+/// The code pages the Encoding commands offer, by their usual names.
+pub const CODE_PAGES: [(&str, &encoding_rs::Encoding); 16] = [
+    ("Windows-1252", encoding_rs::WINDOWS_1252),
+    ("Mac Roman", encoding_rs::MACINTOSH),
+    ("Mac Cyrillic", encoding_rs::X_MAC_CYRILLIC),
+    ("Windows-1250 Central European", encoding_rs::WINDOWS_1250),
+    ("Windows-1251 Cyrillic", encoding_rs::WINDOWS_1251),
+    ("Windows-1253 Greek", encoding_rs::WINDOWS_1253),
+    ("Windows-1254 Turkish", encoding_rs::WINDOWS_1254),
+    ("Windows-1257 Baltic", encoding_rs::WINDOWS_1257),
+    ("Windows-1258 Vietnamese", encoding_rs::WINDOWS_1258),
+    ("ISO 8859-2 Latin-2", encoding_rs::ISO_8859_2),
+    ("ISO 8859-4 Baltic", encoding_rs::ISO_8859_4),
+    ("ISO 8859-5 Cyrillic", encoding_rs::ISO_8859_5),
+    ("ISO 8859-7 Greek", encoding_rs::ISO_8859_7),
+    ("ISO 8859-13 Baltic", encoding_rs::ISO_8859_13),
+    ("ISO 8859-15 Latin-9", encoding_rs::ISO_8859_15),
+    ("KOI8-R", encoding_rs::KOI8_R),
 ];
 
 impl Encoding {
+    /// The printable characters in slot order, 0x20 to 0xFF.
     pub fn chars(self) -> Vec<char> {
-        let latin1 = (0x20..=0x7E).chain(0xA0..=0xFF);
         match self {
-            Encoding::Latin1 => latin1.filter_map(char::from_u32).collect(),
-            Encoding::Windows1252 => latin1.chain(CP1252_EXTRA).filter_map(char::from_u32).collect(),
+            Encoding::Latin1 => (0x20..=0x7E).chain(0xA0..=0xFF).filter_map(char::from_u32).collect(),
+            Encoding::CodePage(page) => (0x20..=0xFFu8)
+                .filter_map(|b| page.decode_without_bom_handling_and_without_replacement(&[b])?.chars().next())
+                .filter(|c| !c.is_control())
+                .collect(),
         }
     }
+}
+
+/// The code page a typed name means: `mac roman`, `1251`, `8859-5`,
+/// `latin1`. Spaces, hyphens and case do not matter.
+pub fn code_page(name: &str) -> Option<(&'static str, Encoding)> {
+    let squash = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase();
+    let want = squash(name);
+    if want.is_empty() {
+        return None;
+    }
+    let latin1 = ("Latin-1", Encoding::Latin1);
+    let pages = std::iter::once(latin1).chain(CODE_PAGES.iter().map(|(n, p)| (*n, Encoding::CodePage(p))));
+    let pages: Vec<_> = pages.collect();
+    pages.iter().find(|(n, _)| squash(n).starts_with(&want)).or_else(|| pages.iter().find(|(n, _)| squash(n).contains(&want))).copied()
+}
+
+/// FontForge's Reencode with slots added: an empty glyph for each missing
+/// character, then the encoding's glyphs moved to the front in slot order.
+/// Returns how many glyphs were added and how many the encoding placed.
+pub fn reencode(font: &mut Font, encoding: Encoding) -> (usize, usize) {
+    let added = add_missing(font, encoding);
+    (added, reorder(font, encoding))
+}
+
+/// Moves the encoding's glyphs to the front in slot order, after
+/// `.notdef`, the way FontForge's Reencode lays out the font view. The
+/// rest keep their order. Returns how many glyphs the encoding placed.
+pub fn reorder(font: &mut Font, encoding: Encoding) -> usize {
+    let chars = encoding.chars();
+    let slot = |g: &crate::font::Glyph| g.unicodes.iter().filter_map(|c| chars.iter().position(|e| e == c)).min();
+    let placed = font.glyphs.iter().filter(|g| slot(g).is_some()).count();
+    font.glyphs.sort_by_key(|g| (g.name != ".notdef", slot(g).unwrap_or(usize::MAX)));
+    font.reindex();
+    placed
 }
 
 /// The name a character takes under a namelist.
@@ -103,8 +156,27 @@ mod tests {
         assert_eq!(font.index_of_char('a').map(|i| font.glyphs[i].name.as_str()), Some("a"));
 
         let mut small = crate::Font::blank("x.ufo".into());
-        let added = add_missing(&mut small, Encoding::Windows1252);
+        let cp1252 = Encoding::CodePage(encoding_rs::WINDOWS_1252);
+        assert_eq!(cp1252.chars().len(), 95 + 96 + 27);
+        let added = add_missing(&mut small, cp1252);
         assert_eq!(small.index_of_char('€').map(|i| small.glyphs[i].name.as_str()), Some("Euro"));
-        assert!(added >= 27 && Encoding::Windows1252.chars().iter().all(|c| small.index_of_char(*c).is_some()));
+        assert!(added >= 27 && cp1252.chars().iter().all(|c| small.index_of_char(*c).is_some()));
+        // Mac Roman: the Apple logo slot is private use, 0xF0 decodes to it.
+        let mac = Encoding::CodePage(encoding_rs::MACINTOSH);
+        assert!(mac.chars().contains(&'\u{F8FF}') && mac.chars().contains(&'ﬁ'));
+        // Every slot from 0x20 but DEL is printable.
+        assert_eq!(mac.chars().len(), 223);
+        // Reencoding Georgia to Mac Roman lays out its slots in order: space
+        // first, then Ä (0x80) right after the tilde (0x7E).
+        let placed = reorder(&mut font, mac);
+        assert_eq!(font.glyphs[1].unicodes.first(), Some(&' '));
+        assert_eq!(font.index_of_char('Ä'), font.index_of_char('~').map(|i| i + 1));
+        assert!(placed > 200 && font.glyphs[1..=placed].iter().all(|g| g.unicodes.iter().any(|u| mac.chars().contains(u))));
+        assert_eq!(code_page("mac roman").map(|p| p.0), Some("Mac Roman"));
+        assert_eq!(code_page("1251").map(|p| p.0), Some("Windows-1251 Cyrillic"));
+        assert_eq!(code_page("latin1").map(|p| p.1), Some(Encoding::Latin1));
+        assert_eq!(code_page("8859-5").map(|p| p.0), Some("ISO 8859-5 Cyrillic"));
+        let koi = Encoding::CodePage(encoding_rs::KOI8_R).chars();
+        assert!(koi.contains(&'Ж') && koi.contains(&'─'));
     }
 }

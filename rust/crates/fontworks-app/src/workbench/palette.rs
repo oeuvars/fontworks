@@ -72,9 +72,10 @@ enum ArgKind {
     Rename,
     Add,
     Color,
+    Reencode,
 }
 
-const ARG_COMMANDS: [(&str, ArgKind); 15] = [
+const ARG_COMMANDS: [(&str, ArgKind); 16] = [
     ("scale", ArgKind::Scale),
     ("rotate", ArgKind::Rotate),
     ("slant", ArgKind::Slant),
@@ -90,6 +91,7 @@ const ARG_COMMANDS: [(&str, ArgKind); 15] = [
     ("rename", ArgKind::Rename),
     ("add", ArgKind::Add),
     ("color", ArgKind::Color),
+    ("reencode", ArgKind::Reencode),
 ];
 
 const COLORS: [(&str, &str); 7] =
@@ -119,6 +121,10 @@ fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
         ArgKind::Shadow => format!("Shadow, {} units down and right", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Rename => format!("Rename glyph to {}", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Add => format!("Add glyph {}", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Reencode => match encoding::code_page(&arg) {
+            Some((page, _)) => format!("Reencode to {page}"),
+            None => format!("Reencode to {}", if arg.is_empty() { "Mac Roman, 1250, 8859-5, KOI8-R…" } else { &arg }),
+        },
         ArgKind::Color => format!("Color glyph {}", if arg.is_empty() { COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ") } else { arg.clone() }),
     };
     let _ = name;
@@ -132,7 +138,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 54] = [
+const COMMANDS: [Command; 52] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
     Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
@@ -179,8 +185,6 @@ const COMMANDS: [Command; 54] = [
         encoding::sort_by_unicode(f);
         f.glyphs.len()
     }) },
-    Command { group: "Encoding", name: "Add glyphs for Latin-1", keys: "", run: Run::Encoding(|f| encoding::add_missing(f, encoding::Encoding::Latin1)) },
-    Command { group: "Encoding", name: "Add glyphs for Windows-1252", keys: "", run: Run::Encoding(|f| encoding::add_missing(f, encoding::Encoding::Windows1252)) },
     Command { group: "Glyphs", name: "Delete glyph", keys: "", run: Run::DeleteGlyph },
     Command { group: "Glyphs", name: "Merge glyphs from a font…", keys: "", run: Run::Merge },
     Command { group: "Glyphs", name: "Compare with a font…", keys: "", run: Run::Compare },
@@ -567,6 +571,16 @@ impl Workbench {
                     None => self.message = Some((format!("Colors are {}", COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")), true)),
                 }
             }
+            ArgKind::Reencode => match encoding::code_page(&arg) {
+                Some((page, enc)) => {
+                    let (added, placed) = self.doc.update(cx, |doc, cx| {
+                        cx.notify();
+                        doc.restructure(|f| Ok::<_, String>(encoding::reencode(f, enc))).unwrap_or((0, 0))
+                    });
+                    self.message = Some((format!("Reencoded to {page}: {placed} glyphs in slot order, {added} added"), false));
+                }
+                None => self.message = Some((format!("Code pages are Latin-1, {}", encoding::CODE_PAGES.iter().map(|p| p.0).collect::<Vec<_>>().join(", ")), true)),
+            },
             ArgKind::Rename => {
                 let old = self.doc.read(cx).font.glyphs[current].name.clone();
                 let new = arg.to_string();
