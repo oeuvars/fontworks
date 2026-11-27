@@ -19,6 +19,7 @@ pub mod script;
 mod font;
 mod outline;
 pub mod sfd;
+pub mod tables;
 mod type1;
 mod ufo;
 

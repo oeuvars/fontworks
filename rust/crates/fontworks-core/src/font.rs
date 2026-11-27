@@ -152,6 +152,10 @@ pub struct Font {
     pub vkerning: Kerning,
     /// `fpgm`, `prep` and `cvt` of a TrueType font.
     pub programs: Option<crate::hinting::Programs>,
+    pub math: Option<crate::tables::MathInfo>,
+    pub base: Option<crate::tables::Base>,
+    /// Scripts with JSTF data; the table itself is copied on TrueType save.
+    pub jstf: Vec<String>,
     /// Hand-edited bitmaps; the rest render from outlines.
     pub strikes: crate::bitmaps::Strikes,
     index: HashMap<String, usize>,
@@ -164,7 +168,7 @@ impl Font {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(info: Info, features: String, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
         let index = glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, vkerning: Kerning::default(), programs: None, strikes: Default::default(), index }
+        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), strikes: Default::default(), index }
     }
 
     /// A new, empty font with the basic Latin letters, figures and space,

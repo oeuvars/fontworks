@@ -153,10 +153,12 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     // Shapers use the legacy `kern` table only when GPOS has no kerning.
     let vkerning = gpos_kerning(&font, &names, true);
     let programs = crate::hinting::Programs::read(&font);
+    let (math, base, jstf) = (crate::tables::read_math(&font, &names), crate::tables::read_base(&font), crate::tables::read_jstf(&font));
     let kerning = Some(gpos_kerning(&font, &names, false)).filter(|k| !k.is_empty()).unwrap_or_else(|| legacy_kerning(&font, &names));
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning);
     font.vkerning = vkerning;
     font.programs = programs;
+    (font.math, font.base, font.jstf) = (math, base, jstf);
     Ok(font)
 }
 

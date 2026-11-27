@@ -1,5 +1,6 @@
-//! The Instructions screen: a TrueType font's glyph programs, `fpgm`,
-//! `prep` and `cvt` as editable text, assembled back on commit.
+//! The Tables screen: a TrueType font's glyph programs, `fpgm`, `prep` and
+//! `cvt`, the MATH constants and the BASE baselines as editable text,
+//! parsed back on commit, and the JSTF scripts listed.
 
 use fontworks_core::hinting::{self, Programs};
 use gpui::{AnyElement, Context, div, prelude::*, px};
@@ -15,10 +16,13 @@ pub(super) enum Program {
     Fpgm,
     Prep,
     Cvt,
+    Math,
+    Base,
+    Jstf,
 }
 
 impl Program {
-    const ALL: [Program; 4] = [Program::Glyph, Program::Fpgm, Program::Prep, Program::Cvt];
+    const TRUETYPE: [Program; 4] = [Program::Glyph, Program::Fpgm, Program::Prep, Program::Cvt];
 
     fn label(self) -> &'static str {
         match self {
@@ -26,6 +30,9 @@ impl Program {
             Program::Fpgm => "fpgm",
             Program::Prep => "prep",
             Program::Cvt => "cvt",
+            Program::Math => "MATH",
+            Program::Base => "BASE",
+            Program::Jstf => "JSTF",
         }
     }
 }
@@ -35,10 +42,24 @@ impl Workbench {
         self.doc.read(cx).font.programs.clone().unwrap_or_default()
     }
 
+    /// The program on show: TrueType programs fall back to MATH, else BASE,
+    /// in fonts without them.
+    fn shown_program(&self, cx: &Context<Self>) -> Program {
+        let font = &self.doc.read(cx).font;
+        match self.program {
+            p if Program::TRUETYPE.contains(&p) && font.programs.is_none() => if font.math.is_some() { Program::Math } else { Program::Base },
+            p => p,
+        }
+    }
+
     /// The selected program as text.
     pub(super) fn program_text(&self, cx: &Context<Self>) -> String {
         let p = self.programs(cx);
-        match self.program {
+        let font = &self.doc.read(cx).font;
+        match self.shown_program(cx) {
+            Program::Math => font.math.as_ref().map_or(String::new(), fontworks_core::tables::math_text),
+            Program::Base => font.base.as_ref().map_or(String::new(), fontworks_core::tables::base_text),
+            Program::Jstf => font.jstf.iter().map(|s| format!("{s}\n")).collect(),
             Program::Glyph => hinting::disassemble(&hinting::glyph_program(&self.doc.read(cx).font, self.editor.read(cx).index)),
             Program::Fpgm => hinting::disassemble(&p.fpgm),
             Program::Prep => hinting::disassemble(&p.prep),
@@ -55,7 +76,21 @@ impl Workbench {
         }
         let index = self.editor.read(cx).index;
         let mut programs = self.programs(cx);
-        let result = match self.program {
+        let (math, base) = {
+            let f = &self.doc.read(cx).font;
+            (f.math.clone(), f.base.clone())
+        };
+        let result = match self.shown_program(cx) {
+            Program::Jstf => Err("Line 1: JSTF is listed, not edited".to_string()),
+            Program::Math => fontworks_core::tables::parse_math(&t.text, &math.clone().unwrap_or_default()).map(|m| {
+                self.doc.update(cx, |doc, _| doc.set_tables(Some(m), base));
+            }),
+            Program::Base => {
+                let parsed = if t.text.trim().is_empty() { Ok(None) } else { fontworks_core::tables::parse_base(&t.text).map(Some) };
+                parsed.map(|b| {
+                    self.doc.update(cx, |doc, _| doc.set_tables(math, b));
+                })
+            }
             Program::Glyph => hinting::assemble(&t.text).map(|code| {
                 self.doc.update(cx, |doc, _| doc.edit(index, |g| g.instructions = Some(code)));
             }),
@@ -63,7 +98,7 @@ impl Workbench {
                 programs.cvt = cvt;
                 self.doc.update(cx, |doc, _| doc.set_programs(programs));
             }),
-            p => hinting::assemble(&t.text).map(|code| {
+            p @ (Program::Fpgm | Program::Prep) => hinting::assemble(&t.text).map(|code| {
                 *(if p == Program::Fpgm { &mut programs.fpgm } else { &mut programs.prep }) = code;
                 self.doc.update(cx, |doc, _| doc.set_programs(programs));
             }),
@@ -93,32 +128,42 @@ impl Workbench {
             Program::Glyph => format!("{} bytes", hinting::glyph_program(font, index).len()),
             Program::Fpgm => format!("{} bytes", p.fpgm.len()),
             Program::Prep => format!("{} bytes", p.prep.len()),
-            Program::Cvt => format!("{} values", p.cvt.len()),
+            _ => format!("{} values", p.cvt.len()),
         };
+        let shown = self.shown_program(cx);
+        let row = |program: Program, label: String, detail: String| {
+            let on = shown == program;
+            div()
+                .id(program.label())
+                .flex()
+                .justify_between()
+                .px(px(16.0))
+                .py(px(5.0))
+                .when(on, |d| d.bg(theme::sheet()).border_l_2().border_color(theme::ink()))
+                .child(div().font_family(CODE_FONT).text_size(px(12.0)).text_color(if on { theme::ink() } else { theme::graphite() }).child(label))
+                .child(div().text_color(theme::lead()).child(detail))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.commit_editing(cx) {
+                        this.program = program;
+                        this.program_error = None;
+                    }
+                    cx.notify();
+                }))
+        };
+        let truetype = font.programs.is_some().then(|| {
+            Program::TRUETYPE.map(|program| row(program, if program == Program::Glyph { font.glyphs[index].name.clone() } else { program.label().to_string() }, size(program)))
+        });
+        let layout = [
+            font.math.as_ref().map(|m| row(Program::Math, "MATH".into(), format!("{} constants", m.constants.len()))),
+            Some(row(Program::Base, "BASE".into(), font.base.as_ref().map_or("None".into(), |b| format!("{} axes", b.horizontal.is_some() as usize + b.vertical.is_some() as usize)))),
+            (!font.jstf.is_empty()).then(|| row(Program::Jstf, "JSTF".into(), format!("{} scripts", font.jstf.len()))),
+        ];
         div()
             .flex()
             .flex_col()
-            .child(group("Programs"))
-            .children(Program::ALL.into_iter().map(|program| {
-                let on = self.program == program;
-                let label = if program == Program::Glyph { font.glyphs[index].name.clone() } else { program.label().to_string() };
-                div()
-                    .id(program.label())
-                    .flex()
-                    .justify_between()
-                    .px(px(16.0))
-                    .py(px(5.0))
-                    .when(on, |d| d.bg(theme::sheet()).border_l_2().border_color(theme::ink()))
-                    .child(div().font_family(CODE_FONT).text_size(px(12.0)).text_color(if on { theme::ink() } else { theme::graphite() }).child(label))
-                    .child(div().text_color(theme::lead()).child(size(program)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.commit_editing(cx) {
-                            this.program = program;
-                            this.program_error = None;
-                        }
-                        cx.notify();
-                    }))
-            }))
+            .when_some(truetype, |d, rows| d.child(group("TrueType")).children(rows))
+            .child(group("Layout"))
+            .children(layout.into_iter().flatten())
             .into_any_element()
     }
 
@@ -130,11 +175,12 @@ impl Workbench {
         let font = &self.doc.read(cx).font;
         let index = self.editor.read(cx).index;
         let glyph = &font.glyphs[index];
-        let title = match self.program {
+        let shown = self.shown_program(cx);
+        let title = match shown {
             Program::Glyph => format!("{} glyph program", glyph.name),
             p => p.label().to_string(),
         };
-        let status = match (&self.program_error, self.program, glyph.instructions.is_some()) {
+        let status = match (&self.program_error, shown, glyph.instructions.is_some()) {
             (Some((line, _)), _, _) => (format!("Error on line {line}"), true),
             (None, Program::Glyph, true) => ("Edited".to_string(), false),
             _ => (String::new(), false),
@@ -169,7 +215,7 @@ impl Workbench {
             .flex_col()
             .border_l_1()
             .border_color(theme::rule())
-            .when(self.program == Program::Glyph, |d| {
+            .when(shown == Program::Glyph, |d| {
                 d.child(div().px(px(14.0)).pt(px(12.0)).pb(px(6.0)).italic().text_color(theme::lead()).child("Points"))
                     .child(
                         div()
@@ -184,14 +230,18 @@ impl Workbench {
                             .children(points.iter().map(|(i, x, y)| div().flex().child(div().w(px(36.0)).text_color(theme::lead()).child(i.to_string())).child(format!("{} {}", x.round(), y.round())))),
                     )
             })
-            .when(self.program != Program::Glyph, |d| d.child(div().flex_1()))
+            .when(shown != Program::Glyph, |d| d.child(div().flex_1()))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .border_t_1()
                     .border_color(theme::graphite())
-                    .child(div().flex().child(cell("Lines", lines.to_string(), false)).child(cell("Points", points.len().to_string(), false))),
+                    .child(match (shown, font.math.as_ref()) {
+                        (Program::Math, Some(m)) => div().flex().child(cell("Italic corrections", m.italics.len().to_string(), false)).child(cell("Accent attachments", m.accents.len().to_string(), false)),
+                        (Program::Glyph, _) => div().flex().child(cell("Lines", lines.to_string(), false)).child(cell("Points", points.len().to_string(), false)),
+                        _ => div().flex().child(cell("Lines", lines.to_string(), false)),
+                    }),
             );
         div().size_full().flex().child(left).child(inspector).into_any_element()
     }

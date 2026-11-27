@@ -54,7 +54,9 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
             .collect(),
         ufo.groups.iter().map(|(g, m)| (g.to_string(), m.iter().map(|n| n.to_string()).collect())).collect(),
     );
-    let features = crate::kerning::vertical::strip(&ufo.features);
+    let features = crate::tables::strip(&crate::kerning::vertical::strip(&ufo.features));
+    let math = ufo.lib.get(crate::tables::MATH_KEY).and_then(crate::tables::math_from_plist);
+    let base = ufo.lib.get(crate::tables::BASE_KEY).and_then(crate::tables::base_from_plist);
     let vkerning = ufo.lib.get(crate::kerning::vertical::LIB_KEY).map(crate::kerning::vertical::from_plist).unwrap_or_default();
     let strikes = ufo.lib.get(crate::bitmaps::LIB_KEY).map(crate::bitmaps::from_plist).unwrap_or_default();
     let mut font = Font::new(
@@ -68,6 +70,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     );
     font.strikes = strikes;
     font.vkerning = vkerning;
+    (font.math, font.base) = (math, base);
     Ok(font)
 }
 
@@ -131,7 +134,16 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
     } else {
         ufo.lib.insert(crate::bitmaps::LIB_KEY.into(), crate::bitmaps::to_plist(&font.strikes));
     }
-    ufo.features = crate::kerning::vertical::with_feature(&font.features, &font.vkerning);
+    ufo.features = crate::tables::with_base(&crate::kerning::vertical::with_feature(&font.features, &font.vkerning), font.base.as_ref());
+    let lib = [(crate::tables::MATH_KEY, font.math.as_ref().map(crate::tables::math_to_plist)), (crate::tables::BASE_KEY, font.base.as_ref().map(crate::tables::base_to_plist))];
+    lib.into_iter().for_each(|(key, value)| match value {
+        Some(v) => {
+            ufo.lib.insert(key.into(), v);
+        }
+        None => {
+            ufo.lib.remove(key);
+        }
+    });
     if font.vkerning.is_empty() {
         ufo.lib.remove(crate::kerning::vertical::LIB_KEY);
     } else {

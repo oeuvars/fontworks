@@ -433,9 +433,7 @@ impl Workbench {
             .when(self.family.is_some(), |d| {
                 d.child(nav("Masters", Some(self.masters.len()), self.screen == Screen::Masters).id("nav-masters").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Masters, cx))))
             })
-            .when(font.programs.is_some(), |d| {
-                d.child(nav("Instructions", None, self.screen == Screen::Instructions).id("nav-instructions").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Instructions, cx))))
-            })
+            .child(nav("Tables", None, self.screen == Screen::Instructions).id("nav-tables").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Instructions, cx))))
             .child(nav("Font info", None, self.screen == Screen::Info).id("nav-info").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Info, cx))))
             .child(nav("Preview", None, self.screen == Screen::Preview).id("nav-preview").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Preview, cx))))
             .child(self.problems_nav(cx))
@@ -517,7 +515,7 @@ impl Workbench {
             })))
             .children(match self.screen {
                 Screen::Features => Some("Features"),
-                Screen::Instructions => Some("Instructions"),
+                Screen::Instructions => Some("Tables"),
                 Screen::Info => Some("Font info"),
                 Screen::Preview => Some("Preview"),
                 Screen::Masters => Some("Masters"),
