@@ -12,6 +12,7 @@ pub mod export;
 pub mod family;
 pub mod hinting;
 pub mod info;
+pub mod cff_write;
 pub mod italic;
 pub mod jstf;
 pub mod kerning;
@@ -202,7 +203,7 @@ mod tests {
         let ttc = "/System/Library/Fonts/ヒラギノ角ゴシック W0.ttc";
         let font = open(ttc).unwrap();
         assert_eq!(font.cid.as_ref().map(|c| c.to_string()).as_deref(), Some("Adobe-Japan1-7"));
-        assert!(font.glyphs.iter().all(|g| g.name.starts_with("cid")));
+        assert!(font.glyphs[0].name == ".notdef" && font.glyphs.iter().skip(1).all(|g| g.name.starts_with("cid")));
         // Every glyph knows its font dict, and the dicts are named.
         let fds = &font.cid.as_ref().unwrap().fds;
         assert!(fds.len() > 1 && font.glyphs.iter().all(|g| g.fd.is_some_and(|fd| (fd as usize) < fds.len())), "{fds:?}");

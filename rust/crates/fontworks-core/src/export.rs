@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {
     Ttf,
+    /// CFF outlines, CID-keyed for CID fonts (`cff_write`).
+    Otf,
     Woff2,
     VariableTtf,
     Ufo,
@@ -17,11 +19,12 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 5] = [Format::Ttf, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Bdf];
+    pub const ALL: [Format; 6] = [Format::Ttf, Format::Otf, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Bdf];
 
     pub fn label(self) -> &'static str {
         match self {
             Format::Ttf => "TrueType (.ttf)",
+            Format::Otf => "OpenType CFF (.otf)",
             Format::Woff2 => "WOFF2",
             Format::VariableTtf => "Variable TrueType",
             Format::Ufo => "UFO 3",
@@ -88,6 +91,7 @@ pub fn planned_files(job: &Job) -> Vec<PathBuf> {
         .iter()
         .flat_map(|f| match f {
             Format::Ttf => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ttf")).collect::<Vec<_>>(),
+            Format::Otf => job.masters.iter().map(|m| file_name(&job.family, &m.style, "otf")).collect(),
             Format::Woff2 => job.masters.iter().map(|m| file_name(&job.family, &m.style, "woff2")).collect(),
             Format::Ufo => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ufo")).collect(),
             Format::Bdf => job
@@ -139,6 +143,9 @@ pub fn run(job: &Job) -> Vec<Outcome> {
                     let woff = ttf.and_then(|b| ttf2woff2::encode(&b, ttf2woff2::BrotliQuality::default()).map_err(|e| e.to_string()));
                     v.push(write(job.folder.join(file_name(&job.family, &m.style, "woff2")), woff));
                 }
+            }
+            if wants(Format::Otf) {
+                v.push(write(job.folder.join(file_name(&job.family, &m.style, "otf")), crate::cff_write::otf(&m.ufo)));
             }
             if wants(Format::Bdf) {
                 match crate::open(&m.ufo) {

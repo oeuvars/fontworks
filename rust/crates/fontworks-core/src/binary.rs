@@ -79,7 +79,8 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     let glyph_names = font.glyph_names();
     let cid = cid_keyed(&font, count);
     let mut names: Vec<String> = match &cid {
-        Some((_, cids, _)) => cids.iter().map(|c| format!("cid{c:05}")).collect(),
+        // CID 0 is the .notdef glyph, which compilers expect by that name.
+        Some((_, cids, _)) => cids.iter().map(|c| if *c == 0 { ".notdef".to_string() } else { format!("cid{c:05}") }).collect(),
         None => (0..count).map(|gid| glyph_names.get(GlyphId::new(gid)).map_or_else(|| format!("glyph{gid:05}"), |n| n.as_str().to_string())).collect(),
     };
     // Glyph names must be unique; broken post tables repeat them.

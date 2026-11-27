@@ -104,7 +104,7 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
 /// A FontForge CID-keyed SFD: the master header names the character
 /// collection, and each subfont (a font dict) holds the glyphs at their
 /// CIDs, its `Encoding:` lines giving each glyph's CID. Glyphs merge in CID
-/// order, named `cidNNNNN` as in a CID-keyed CFF, each remembering its
+/// order, named `cidNNNNN` as in a CID-keyed CFF (CID 0 is `.notdef`), each remembering its
 /// font dict.
 fn parse_cid(header: &[&str], parts: &[String], path: &Path) -> Result<Font, LoadError> {
     let field = |k: &str| header.iter().find_map(|l| l.strip_prefix(k)).map(str::trim).unwrap_or("");
@@ -128,7 +128,8 @@ fn parse_cid(header: &[&str], parts: &[String], path: &Path) -> Result<Font, Loa
         fds.push(if sub.info.postscript_name.is_empty() { format!("FD {fd}") } else { sub.info.postscript_name.clone() });
         sub.glyphs.into_iter().for_each(|g| {
             if let Some(&cid) = cids.get(&g.name) {
-                glyphs.push((cid, Glyph { name: format!("cid{cid:05}"), fd: Some(fd as u16), ..g }));
+                let name = if cid == 0 { ".notdef".to_string() } else { format!("cid{cid:05}") };
+                glyphs.push((cid, Glyph { name, fd: Some(fd as u16), ..g }));
             }
         });
         Ok::<_, LoadError>(())
@@ -493,7 +494,7 @@ mod tests {
         assert_eq!((cid.to_string().as_str(), cid.fds.len()), ("Adobe-Identity-0", 2));
         assert_eq!(cid.fds[1], "FontworksCIDSample-Regular-Ideographs");
         let names: Vec<&str> = font.glyphs.iter().map(|g| g.name.as_str()).collect();
-        assert_eq!(names, ["cid00000", "cid00001", "cid00002", "cid00003", "cid00007"]);
+        assert_eq!(names, [".notdef", "cid00001", "cid00002", "cid00003", "cid00007"]);
         let fd: Vec<Option<u16>> = font.glyphs.iter().map(|g| g.fd).collect();
         assert_eq!(fd, [Some(0), Some(0), Some(1), Some(0), Some(1)]);
         assert_eq!(font.glyph("cid00002").unwrap().unicode(), Some('\u{4E00}'));
