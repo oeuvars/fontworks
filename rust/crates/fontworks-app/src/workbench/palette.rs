@@ -25,6 +25,8 @@ enum Run {
     Export,
     DeleteGlyph,
     Merge,
+    /// Kerns A–Z (`true`) or a–z against HH or nn.
+    AutoKern(bool),
 }
 
 /// Commands that take a value typed after their keyword: `scale 120`,
@@ -85,7 +87,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 30] = [
+const COMMANDS: [Command; 32] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Correct direction", keys: "", run: Run::Glyph(|_, g, q| ops::correct_direction(g, q)) },
     Command { group: "Outline", name: "Add extrema", keys: "", run: Run::Glyph(|_, g, _| { ops::add_extrema(g); }) },
@@ -110,6 +112,8 @@ const COMMANDS: [Command; 30] = [
     }) },
     Command { group: "Build", name: "Unlink references", keys: "", run: Run::Glyph(|f, g, _| ops::decompose(f, g)) },
     Command { group: "Spacing", name: "Center in width", keys: "", run: Run::Glyph(|f, g, _| center(f, g)) },
+    Command { group: "Spacing", name: "Auto kern capitals", keys: "", run: Run::AutoKern(true) },
+    Command { group: "Spacing", name: "Auto kern lowercase", keys: "", run: Run::AutoKern(false) },
     Command { group: "Layers", name: "Copy foreground to background", keys: "", run: Run::Glyph(|_, g, _| g.background = g.contours.clone()) },
     Command { group: "Layers", name: "Swap foreground and background", keys: "", run: Run::Glyph(|_, g, _| std::mem::swap(&mut g.contours, &mut g.background)) },
     Command { group: "Layers", name: "Clear background", keys: "", run: Run::Glyph(|_, g, _| g.background.clear()) },
@@ -247,6 +251,24 @@ impl Workbench {
             Run::Go(screen) => self.go(screen, cx),
             Run::Export => self.open_export(cx),
             Run::DeleteGlyph => self.delete_glyph(cx),
+            Run::AutoKern(caps) => {
+                let n = self.doc.update(cx, |doc, cx| {
+                    let f = &doc.font;
+                    let letters: Vec<usize> = if caps { ('A'..='Z').filter_map(|c| f.index_of_char(c)).collect() } else { ('a'..='z').filter_map(|c| f.index_of_char(c)).collect() };
+                    let r = if caps { 'H' } else { 'n' };
+                    let Some(reference) = f.index_of_char(r) else { return 0 };
+                    let pairs = fontworks_core::kerning::auto::kern(f, &letters, (reference, reference));
+                    let n = pairs.len();
+                    doc.edit_many(|font| pairs.iter().for_each(|(l, r, v)| {
+                        if font.kerning.lookup(l, r).is_none() {
+                            font.kerning.set(l, r, Some(*v));
+                        }
+                    }));
+                    cx.notify();
+                    n
+                });
+                self.message = Some((format!("Auto kern: {n} pairs; pairs already kerned were kept"), false));
+            }
             Run::Merge => self.pending_merge = true,
         }
         cx.notify();

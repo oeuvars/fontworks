@@ -149,12 +149,12 @@ The list was built from the font view's menus in `fontforgeexe/fontview.c` (File
 - [x] Cleanup: simplify (collinear and stacked points), add extrema, round to integers, correct direction (by nesting depth), canonical start points
 - [x] Transforms: flips, and typed values in the palette (`scale 120`, `rotate 15`, `slant 10`, `stroke 30`), on the current glyph or every glyph
 - [~] Build composites: build accented glyph from its name (base + mark, centred by bounds, `.case` marks for capitals), unlink references. Not yet: anchors, correct references, non-Latin composites
-- [~] Auto spacing: center in width. Not yet: auto width, auto kern, kern by classes
+- [~] Auto spacing: center in width; auto kern capitals or lowercase from glyph profiles against HH or nn, tightening only, existing pairs kept (Georgia: AV −160, LT −165, TO −50 at 2048 units; some pairs such as HA come out heavier than a designer would set, so treat it as a first pass). Not yet: auto width, kern by classes
 - [~] Layers: a background layer per glyph (UFO `public.background`), drawn grey in Drawing; copy foreground to background, swap, clear. Not yet: editing background points directly, more named layers
 - [~] Encoding: rename glyph (components and kerning follow), add glyph (`add uni00C5` takes its Unicode value from the name), delete glyph (composites keep its outline), glyph colours (`public.markColor`, tinted on Glyphs). Not yet: reencode, namelists
 - [~] Style effects: oblique, condense, add weight (`weight 40`: stroke merged with the outline). Not yet: reducing weight, italic, small caps, sub/superscripts, outline, inline, shadow
 - [~] Merge glyphs from another font (scaled to this em, kerning between known glyphs). Not yet: interpolate fonts, compare fonts
-- [ ] Legacy imports: Type 1 (`.pfa`/`.pfb`), BDF, Glyphs
+- [~] Legacy imports: BDF (pixels become merged outlines plus a strike that renders back to the same pixels), Glyphs (`.glyphs`/`.glyphspackage` compiled with fontc's reader and opened; Glyphs-only structure such as smart components is lost). Not yet: Type 1 (`.pfa`/`.pfb`)
 - [ ] Vertical metrics and vertical kerning
 - [ ] TrueType hinting: autoinstr through ttfautohint, instruction editing, `cvt`/`fpgm`/`prep`
 - [ ] PostScript hints: stems, BlueValues, histograms

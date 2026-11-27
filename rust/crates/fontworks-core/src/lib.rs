@@ -9,6 +9,7 @@ pub mod family;
 pub mod info;
 pub mod kerning;
 pub mod layout;
+pub mod legacy;
 pub mod ops;
 pub mod problems;
 pub mod script;
@@ -121,7 +122,12 @@ impl From<write_fonts::error::Error> for SaveError {
 /// Opens a UFO directory or a TrueType/OpenType file.
 pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
     let path = path.as_ref();
-    if path.is_dir() {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if ext == "glyphs" || ext == "glyphspackage" {
+        legacy::load_glyphs(path)
+    } else if ext == "bdf" {
+        legacy::load_bdf(path)
+    } else if path.is_dir() {
         ufo::load(path)
     } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfd")) {
         sfd::load(path)

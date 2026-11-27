@@ -207,3 +207,118 @@ mod tests {
         assert_eq!(short_name(&format!("{RIGHT_PREFIX}V")), "@V");
     }
 }
+
+/// Auto kerning from glyph profiles, after FontForge's Auto Kern: the gap
+/// between two glyphs is measured band by band across their shared height,
+/// each band's open space capped so a long open side does not dominate, and
+/// the pair is kerned toward the gap of a reference pair (HH for capitals,
+/// nn for lowercase).
+pub mod auto {
+    use crate::font::Font;
+    use crate::outline::PathEl;
+
+    const BANDS: usize = 48;
+
+    /// Leftmost and rightmost ink per horizontal band, in font units.
+    fn profile(font: &Font, index: usize, bottom: f32, top: f32) -> Vec<Option<(f32, f32)>> {
+        let mut polys: Vec<Vec<(f32, f32)>> = Vec::new();
+        let mut cur = (0.0, 0.0);
+        font.outline(index).into_iter().for_each(|el| match el {
+            PathEl::MoveTo(x, y) => {
+                polys.push(vec![(x, y)]);
+                cur = (x, y);
+            }
+            PathEl::LineTo(x, y) => {
+                polys.last_mut().into_iter().for_each(|p| p.push((x, y)));
+                cur = (x, y);
+            }
+            PathEl::QuadTo(a, b, x, y) => {
+                (1..=6).for_each(|k| {
+                    let t = k as f32 / 6.0;
+                    let u = 1.0 - t;
+                    polys.last_mut().into_iter().for_each(|p| p.push((u * u * cur.0 + 2.0 * u * t * a + t * t * x, u * u * cur.1 + 2.0 * u * t * b + t * t * y)));
+                });
+                cur = (x, y);
+            }
+            PathEl::CubicTo(a, b, c, d, x, y) => {
+                (1..=6).for_each(|k| {
+                    let t = k as f32 / 6.0;
+                    let u = 1.0 - t;
+                    let f = |p0: f32, p1: f32, p2: f32, p3: f32| u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3;
+                    polys.last_mut().into_iter().for_each(|p| p.push((f(cur.0, a, c, x), f(cur.1, b, d, y))));
+                });
+                cur = (x, y);
+            }
+            PathEl::Close => {}
+        });
+        (0..BANDS)
+            .map(|k| {
+                let y = bottom + (top - bottom) * (k as f32 + 0.5) / BANDS as f32;
+                let xs: Vec<f32> = polys
+                    .iter()
+                    .flat_map(|p| (0..p.len()).filter_map(move |i| {
+                        let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                        ((a.1 <= y) != (b.1 <= y)).then(|| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0))
+                    }))
+                    .collect();
+                let lo = xs.iter().copied().reduce(f32::min)?;
+                let hi = xs.iter().copied().reduce(f32::max)?;
+                Some((lo, hi))
+            })
+            .collect()
+    }
+
+    /// The optical gap between two glyphs set side by side without kerning.
+    fn gap(font: &Font, left: usize, right: usize) -> Option<f32> {
+        let m = font.metrics;
+        let (bottom, top) = (m.descender.min(0.0), m.ascender.max(m.cap_height));
+        let (pl, pr) = (profile(font, left, bottom, top), profile(font, right, bottom, top));
+        // Measured on Georgia: 0.4 em gives AV −160, LT −165, TO −50 at 2048
+        // units, close to hand-kerned values; 0.25 barely kerned at all.
+        let cap = m.units_per_em * 0.4;
+        let gaps: Vec<f32> = pl
+            .iter()
+            .zip(&pr)
+            .filter_map(|(l, r)| {
+                let (l, r) = ((*l)?, (*r)?);
+                Some(((font.glyphs[left].advance - l.1) + r.0).min(cap))
+            })
+            .collect();
+        (!gaps.is_empty()).then(|| gaps.iter().sum::<f32>() / gaps.len() as f32)
+    }
+
+    /// Kerning for every ordered pair of `glyphs`, toward the reference pair's
+    /// gap. Only tightening is kept: round sides measure wide by profile but
+    /// are already spaced for that by the designer. Values under 1% of the
+    /// em are dropped; the rest round to 5 units.
+    pub fn kern(font: &Font, glyphs: &[usize], reference: (usize, usize)) -> Vec<(String, String, f32)> {
+        let Some(target) = gap(font, reference.0, reference.1) else { return Vec::new() };
+        let min = font.metrics.units_per_em * 0.01;
+        glyphs
+            .iter()
+            .flat_map(|&l| glyphs.iter().map(move |&r| (l, r)))
+            .filter_map(|(l, r)| {
+                let v = ((target - gap(font, l, r)?) / 5.0).round() * 5.0;
+                (v <= -min).then(|| (font.glyphs[l].name.clone(), font.glyphs[r].name.clone(), v))
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn tightens_open_pairs_and_leaves_straight_ones() {
+            let font = crate::open("/System/Library/Fonts/Supplemental/Georgia.ttf").unwrap();
+            let caps: Vec<usize> = "AHLOTVY".chars().filter_map(|c| font.index_of_char(c)).collect();
+            let h = font.index_of_char('H').unwrap();
+            let pairs = kern(&font, &caps, (h, h));
+            let v = |l: &str, r: &str| pairs.iter().find(|p| p.0 == l && p.1 == r).map_or(0.0, |p| p.2);
+            assert!(v("A", "V") <= -120.0, "AV {}", v("A", "V"));
+            assert!(v("L", "T") <= -120.0, "LT {}", v("L", "T"));
+            assert!(v("T", "O") < 0.0 && v("T", "O") > v("A", "V"), "TO lighter than AV");
+            assert_eq!((v("H", "H"), v("H", "O"), v("O", "O")), (0.0, 0.0, 0.0));
+        }
+    }
+}
