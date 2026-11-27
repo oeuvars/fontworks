@@ -12,7 +12,8 @@ use crate::{SaveError, encode_ttf, save_ufo};
 enum Change {
     Glyph { index: usize, before: Glyph, after: Glyph },
     /// A kerning pair under its stored keys; `None` means no pair.
-    Kern { left: String, right: String, before: Option<f32>, after: Option<f32> },
+    /// `vertical` picks the vertical kerning.
+    Kern { vertical: bool, left: String, right: String, before: Option<f32>, after: Option<f32> },
     Info { before: Box<Info>, after: Box<Info> },
     Features { before: String, after: String },
     /// MATH constants and BASE baselines.
@@ -105,13 +106,19 @@ impl Document {
     /// Sets the pair stored under `left`/`right` (glyph or group names) as
     /// one undo step; `None` removes it.
     pub fn set_kerning(&mut self, left: &str, right: &str, value: Option<f32>) {
+        self.set_kerning_on(false, left, right, value);
+    }
+
+    /// `set_kerning` for the horizontal (`false`) or vertical kerning.
+    pub fn set_kerning_on(&mut self, vertical: bool, left: &str, right: &str, value: Option<f32>) {
         self.end();
-        let before = self.font.kerning.get(left, right);
+        let kerning = if vertical { &mut self.font.vkerning } else { &mut self.font.kerning };
+        let before = kerning.get(left, right);
         if before == value {
             return;
         }
-        self.font.kerning.set(left, right, value);
-        self.push(Change::Kern { left: left.to_string(), right: right.to_string(), before, after: value });
+        kerning.set(left, right, value);
+        self.push(Change::Kern { vertical, left: left.to_string(), right: right.to_string(), before, after: value });
     }
 
     /// Moves a glyph's outline and components sideways and changes its
@@ -275,8 +282,9 @@ impl Document {
                 self.font.glyphs[*index] = if forward { after } else { before }.clone();
                 Some(*index)
             }
-            Change::Kern { left, right, before, after } => {
-                self.font.kerning.set(left, right, if forward { *after } else { *before });
+            Change::Kern { vertical, left, right, before, after } => {
+                let kerning = if *vertical { &mut self.font.vkerning } else { &mut self.font.kerning };
+                kerning.set(left, right, if forward { *after } else { *before });
                 None
             }
             Change::Info { before, after } => {
@@ -479,9 +487,16 @@ mod tests {
         doc.font.kerning.set_group(&group, vec!["A".into(), "Aacute".into()]);
         doc.set_kerning(&group, "V", Some(-120.0));
         doc.set_kerning("T", "o", Some(-60.0));
+        doc.set_kerning_on(true, "A", "V", Some(-80.0));
+        assert_eq!((doc.font.vkerning.value("A", "V"), doc.font.kerning.value("A", "V")), (-80.0, -120.0));
+        doc.undo();
+        assert!(doc.font.vkerning.is_empty());
+        doc.redo();
         assert_eq!(doc.font.kerning.value("Aacute", "V"), -120.0);
+        doc.undo();
         assert_eq!(doc.undo(), None);
         assert_eq!(doc.font.kerning.value("T", "o"), 0.0);
+        doc.redo();
         doc.redo();
 
         let a = doc.font.index_of("A").unwrap();
@@ -493,6 +508,7 @@ mod tests {
         let back = crate::open(&ufo).unwrap();
         assert_eq!(back.kerning.value("Aacute", "V"), -120.0);
         assert_eq!(back.kerning.value("T", "o"), -60.0);
+        assert_eq!(back.vkerning.value("A", "V"), -80.0);
         assert_eq!(back.kerning.left_group("Aacute"), Some(group.as_str()));
         assert_eq!(back.glyph("A").unwrap().advance, adv + 6.0);
 

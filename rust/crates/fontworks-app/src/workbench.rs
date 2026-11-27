@@ -68,6 +68,8 @@ pub struct Workbench {
     /// The kerning pair selected on the Spacing screen, as glyph names.
     pair: Option<(String, String)>,
     pair_hits: spacing::Hits,
+    /// The Spacing screen edits vertical kerning.
+    vertical: bool,
     editing: Option<Editing>,
     /// Compiled feature code, keyed by document revision and the text.
     compiled: Option<(u64, String, Rc<fontworks_core::layout::Compiled>)>,
@@ -158,6 +160,7 @@ impl Workbench {
             lines: Rc::new(Vec::new()),
             pair: None,
             pair_hits: Default::default(),
+            vertical: false,
             editing: None,
             compiled: None,
             shaper: None,
@@ -900,13 +903,14 @@ impl Workbench {
         let Some((l, r)) = self.pair.clone() else { return false };
         let k = &e.keystroke;
         let step = if k.modifiers.shift { 1.0 } else { 10.0 };
+        let vertical = self.vertical;
         let delta = match k.key.as_str() {
-            "left" => -step,
-            "right" => step,
+            "left" | "up" => -step,
+            "right" | "down" => step,
             "backspace" | "delete" => {
                 self.doc.update(cx, |doc, cx| {
-                    let (kl, kr) = doc.font.kerning.edit_keys(&l, &r);
-                    doc.set_kerning(&kl, &kr, None);
+                    let (kl, kr) = spacing::kerning(&doc.font, vertical).edit_keys(&l, &r);
+                    doc.set_kerning_on(vertical, &kl, &kr, None);
                     cx.notify();
                 });
                 return true;
@@ -914,14 +918,15 @@ impl Workbench {
             _ => return false,
         };
         self.doc.update(cx, |doc, cx| {
-            if k.modifiers.alt {
+            if k.modifiers.alt && !vertical {
                 if let Some(i) = doc.font.index_of(&l) {
                     doc.adjust_sidebearings(i, 0.0, delta);
                 }
             } else {
-                let (kl, kr) = doc.font.kerning.edit_keys(&l, &r);
-                let value = doc.font.kerning.get(&kl, &kr).unwrap_or(0.0) + delta;
-                doc.set_kerning(&kl, &kr, (value != 0.0).then_some(value));
+                let kerning = spacing::kerning(&doc.font, vertical);
+                let (kl, kr) = kerning.edit_keys(&l, &r);
+                let value = kerning.get(&kl, &kr).unwrap_or(0.0) + delta;
+                doc.set_kerning_on(vertical, &kl, &kr, (value != 0.0).then_some(value));
             }
             cx.notify();
         });
@@ -930,8 +935,10 @@ impl Workbench {
 
     fn spacing_screen(&self, cx: &Context<Self>) -> AnyElement {
         let font = &self.doc.read(cx).font;
-        let (rows, cols, classes) = spacing::table_keys(font);
-        let selected_keys = self.pair.as_ref().map(|(l, r)| font.kerning.edit_keys(l, r));
+        let vertical = self.vertical;
+        let kerning = spacing::kerning(font, vertical);
+        let (rows, cols, classes) = spacing::table_keys(font, vertical);
+        let selected_keys = self.pair.as_ref().map(|(l, r)| kerning.edit_keys(l, r));
         // Fixed widths keep the table's columns aligned whatever the labels.
         let header = |text: String| div().w(px(52.0)).flex_none().overflow_hidden().whitespace_nowrap().px(px(6.0)).py(px(4.0)).border_1().border_color(theme::rule()).italic().text_color(theme::lead()).text_size(px(12.0)).child(text);
         let table = div()
@@ -940,9 +947,9 @@ impl Workbench {
             .child(div().flex().child(header(String::new())).children(cols.iter().map(|c| header(spacing::heading(c)).w(px(41.0)).flex().justify_end())))
             .children(rows.iter().map(|r| {
                 div().flex().child(header(spacing::heading(r))).children(cols.iter().map(|c| {
-                    let (text, nonzero) = spacing::cell_text(font, r, c);
+                    let (text, nonzero) = spacing::cell_text(font, r, c, vertical);
                     let on = selected_keys.as_ref().is_some_and(|(kl, kr)| kl == r && kr == c);
-                    let (rl, rr) = (spacing::representative(font, r), spacing::representative(font, c));
+                    let (rl, rr) = (spacing::representative(font, r, vertical), spacing::representative(font, c, vertical));
                     div()
                         .id(SharedString::from(format!("kern-{r}-{c}")))
                         .w(px(41.0))
@@ -963,15 +970,19 @@ impl Workbench {
                         }))
                 }))
             }));
-        let caption = if classes { "Class pairs, uppercase" } else { "Pairs, uppercase" };
-        let pair = self.pair.as_ref().map(|(l, r)| (l.clone(), r.clone(), font.kerning.lookup(l, r)));
+        let caption = match (vertical, classes) {
+            (true, _) => "Vertical pairs",
+            (false, true) => "Class pairs, uppercase",
+            (false, false) => "Pairs, uppercase",
+        };
+        let pair = self.pair.as_ref().map(|(l, r)| (l.clone(), r.clone(), kerning.lookup(l, r)));
         let (left, right, value, lclass, rclass, kind) = match &pair {
             Some((l, r, found)) => (
                 l.clone(),
                 r.clone(),
                 found.as_ref().map_or("0".to_string(), |p| format!("{}", p.value.round() as i32).replace('-', "−")),
-                font.kerning.left_group(l).map_or("None".to_string(), spacing::heading),
-                font.kerning.right_group(r).map_or("None".to_string(), spacing::heading),
+                kerning.left_group(l).map_or("None".to_string(), spacing::heading),
+                kerning.right_group(r).map_or("None".to_string(), spacing::heading),
                 match found.as_ref().map(|p| p.kind) {
                     Some(fontworks_core::kerning::PairKind::Class) => "Class pair",
                     Some(fontworks_core::kerning::PairKind::Mixed) => "Exception",
@@ -982,13 +993,35 @@ impl Workbench {
             ),
             None => ("None".into(), "None".into(), "None".into(), "None".into(), "None".into(), "None".into()),
         };
+        // Only fonts with vertical metrics get the switch to vertical kerning.
+        let has_vertical = font.info.vhea.is_some() || !font.vkerning.is_empty();
+        let direction = |name: &'static str, on: bool| {
+            div()
+                .id(name)
+                .flex_1()
+                .flex()
+                .justify_center()
+                .py(px(4.0))
+                .border_1()
+                .border_color(if on { theme::blue_ink() } else { theme::rule() })
+                .when(on, |d| d.bg(theme::faded(theme::blue(), 0.12)))
+                .text_size(px(12.0))
+                .text_color(if on { theme::blue_ink() } else { theme::lead() })
+                .child(name)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.vertical = name == "Vertical";
+                    this.pair = None;
+                    cx.notify();
+                }))
+        };
+        let switch = has_vertical.then(|| div().flex().px(px(14.0)).pt(px(12.0)).child(direction("Horizontal", !vertical)).child(direction("Vertical", vertical)));
         let hits = self.pair_hits.clone();
         let proof = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .relative()
-            .child(spacing::proof(self.doc.clone(), self.pair.clone(), self.pair_hits.clone()))
+            .child(spacing::proof(self.doc.clone(), self.pair.clone(), self.pair_hits.clone(), vertical))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
                 let hit = hits.borrow().iter().find(|(b, _, _)| b.contains(&e.position)).map(|(_, l, r)| (l.clone(), r.clone()));
                 if hit.is_some() {
@@ -1009,6 +1042,7 @@ impl Workbench {
                     .flex_col()
                     .border_l_1()
                     .border_color(theme::rule())
+                    .children(switch)
                     .child(
                         div()
                             .px(px(14.0))

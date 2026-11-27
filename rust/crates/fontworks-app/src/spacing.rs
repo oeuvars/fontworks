@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use fontworks_core::Font;
-use fontworks_core::kerning::short_name;
+use fontworks_core::kerning::{Kerning, short_name};
 use gpui::{Bounds, BorderStyle, Entity, Hsla, Pixels, Window, canvas, point, prelude::*, px, quad};
 
 use crate::canvas::{fill, label, stroke};
@@ -55,10 +55,16 @@ fn draw_run(font: &Font, glyphs: &[usize], xs: &[f32], origin: gpui::Point<Pixel
     });
 }
 
+/// The kerning the screen edits: horizontal, or vertical (`vkrn`).
+pub fn kerning(font: &Font, vertical: bool) -> &Kerning {
+    if vertical { &font.vkerning } else { &font.kerning }
+}
+
 /// Paints the proof column and records where each pair sits for clicks.
-pub fn proof(doc: Entity<Document>, selected: Option<(String, String)>, hits: Hits) -> impl IntoElement {
+pub fn proof(doc: Entity<Document>, selected: Option<(String, String)>, hits: Hits, vertical: bool) -> impl IntoElement {
     canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-        let labels = paint_proof(bounds, &doc.read(cx).font, selected.as_ref(), &hits, window);
+        let font = &doc.read(cx).font;
+        let labels = if vertical { paint_vertical(bounds, font, selected.as_ref(), &hits, window) } else { paint_proof(bounds, font, selected.as_ref(), &hits, window) };
         labels.into_iter().for_each(|(text, at, size, color, italic)| {
             label(&text, at, size, color, italic, window, cx);
         });
@@ -135,6 +141,81 @@ fn paint_proof(bounds: Bounds<Pixels>, font: &Font, selected: Option<&(String, S
     labels
 }
 
+/// Columns set top to bottom with vertical advances and vertical kerning:
+/// the proof words first, then each kerned pair of the font.
+fn paint_vertical(bounds: Bounds<Pixels>, font: &Font, selected: Option<&(String, String)>, hits: &Hits, window: &mut Window) -> Labels {
+    const EM: f32 = 48.0;
+    let mut labels: Labels = Vec::new();
+    let mut found = Vec::new();
+    let upm = font.metrics.units_per_em;
+    let scale = EM / upm;
+    let words = ["AVATAR", "LYTOWN", "Tower"].map(|w| glyphs_for(font, w));
+    let pairs = font.vkerning.pairs().keys().filter_map(|(l, r)| Some(vec![font.index_of(&representative_in(&font.vkerning, l))?, font.index_of(&representative_in(&font.vkerning, r))?]));
+    let columns: Vec<Vec<usize>> = words.into_iter().filter(|w| !w.is_empty()).chain(pairs).collect();
+    let height = |g: usize| font.glyphs[g].height.unwrap_or(upm);
+    let origin = |g: usize| font.glyphs[g].vertical_origin.unwrap_or(font.info.typo_ascender);
+    let pitch = EM * 2.2;
+    let per_row = (f32::from(bounds.size.width - px(80.0)) / pitch).floor().max(1.0) as usize;
+    let mut row_top = bounds.origin.y + px(26.0);
+    let mut selection_drawn = false;
+    columns.chunks(per_row).for_each(|row| {
+        let mut deepest = 0.0f32;
+        row.iter().enumerate().for_each(|(c, glyphs)| {
+            let mid = bounds.origin.x + px(40.0 + pitch * (c as f32 + 0.5));
+            stroke(&[(point(mid, row_top), point(mid, row_top + px(6.0)))], 1.0, theme::faded(theme::blue(), 0.5), window);
+            // Pen positions down the column, in font units.
+            let mut y = 0.0;
+            let ys: Vec<f32> = glyphs
+                .iter()
+                .enumerate()
+                .map(|(i, &g)| {
+                    let at = y;
+                    y += height(g);
+                    if let Some(&next) = glyphs.get(i + 1) {
+                        y += font.vkerning.value(&font.glyphs[g].name, &font.glyphs[next].name);
+                    }
+                    at
+                })
+                .collect();
+            deepest = deepest.max(y);
+            let to_screen = |units: f32| row_top + px(units * scale);
+            glyphs.windows(2).enumerate().for_each(|(i, w)| {
+                let (l, r) = (&font.glyphs[w[0]].name, &font.glyphs[w[1]].name);
+                let half = px(pitch / 2.0 - 4.0);
+                let pair_box = Bounds::from_corners(point(mid - half, to_screen(ys[i])), point(mid + half, to_screen(ys[i + 1] + height(w[1]))));
+                if !selection_drawn && selected.is_some_and(|(sl, sr)| sl == l && sr == r) {
+                    selection_drawn = true;
+                    window.paint_quad(quad(pair_box, px(0.0), theme::faded(theme::blue(), 0.12), px(1.5), theme::blue_ink(), BorderStyle::default()));
+                }
+                let join = Bounds::from_corners(point(mid - half, to_screen(ys[i] + height(w[0]) / 2.0)), point(mid + half, to_screen(ys[i + 1] + height(w[1]) / 2.0)));
+                found.push((join, l.clone(), r.clone()));
+                let v = font.vkerning.value(l, r);
+                if v != 0.0 {
+                    let at = to_screen(ys[i + 1]);
+                    // Beside the column, at the join.
+                    let x = mid + px(EM * 0.6);
+                    stroke(&[(point(x, at), point(x + px(6.0), at))], 1.0, theme::blue(), window);
+                    let text = format!("{}", v.round() as i32).replace('-', "−");
+                    labels.push((text, point(x + px(2.0), at + px(2.0)), 11.0, theme::blue_ink().into(), true));
+                }
+            });
+            glyphs.iter().zip(&ys).for_each(|(&g, &y)| {
+                let left = mid - px(font.glyphs[g].advance * scale / 2.0);
+                let top = to_screen(y);
+                let o = origin(g);
+                fill(&font.outline(g), |gx, gy| point(left + px(gx * scale), top + px((o - gy) * scale)), theme::ink(), window);
+            });
+        });
+        row_top += px(deepest * scale + 40.0);
+    });
+    *hits.borrow_mut() = found;
+    labels
+}
+
+fn representative_in(kerning: &Kerning, key: &str) -> String {
+    kerning.groups().get(key).and_then(|m| m.first().cloned()).unwrap_or_else(|| key.to_string())
+}
+
 /// Breaks text into lines no wider than `width` font units, at spaces.
 fn wrap(font: &Font, text: &str, width: f32) -> Vec<String> {
     let measure = |s: &str| {
@@ -157,14 +238,16 @@ fn wrap(font: &Font, text: &str, width: f32) -> Vec<String> {
 /// Row and column keys for the pair table: the busiest kerning groups that
 /// hold an uppercase letter, or, in fonts without groups, the uppercase
 /// letters with the most pairs.
-pub fn table_keys(font: &Font) -> (Vec<String>, Vec<String>, bool) {
-    let is_cap = |name: &str| font.glyph(name).is_some_and(|g| g.category() == fontworks_core::Category::Uppercase);
+pub fn table_keys(font: &Font, vertical: bool) -> (Vec<String>, Vec<String>, bool) {
+    let kerning = kerning(font, vertical);
+    // Vertical pairs are mostly unencoded `.vert` forms, so take any glyph.
+    let is_cap = |name: &str| vertical || font.glyph(name).is_some_and(|g| g.category() == fontworks_core::Category::Uppercase);
     let upper = |members: &[String]| members.iter().any(|m| is_cap(m));
     let side = |left: bool| -> Vec<String> {
-        font.kerning
+        kerning
             .busiest_groups(left)
             .into_iter()
-            .filter(|(g, _)| font.kerning.groups().get(g).is_some_and(|m| upper(m)))
+            .filter(|(g, _)| kerning.groups().get(g).is_some_and(|m| upper(m)))
             .take(6)
             .map(|(g, _)| g)
             .collect()
@@ -175,7 +258,7 @@ pub fn table_keys(font: &Font) -> (Vec<String>, Vec<String>, bool) {
     }
     let rank = |left: bool| -> Vec<String> {
         let mut counts: std::collections::BTreeMap<&str, usize> = Default::default();
-        font.kerning.pairs().keys().for_each(|(l, r)| *counts.entry(if left { l } else { r }).or_default() += 1);
+        kerning.pairs().keys().for_each(|(l, r)| *counts.entry(if left { l } else { r }).or_default() += 1);
         let mut v: Vec<(&str, usize)> = counts
             .into_iter()
             .filter(|(n, _)| is_cap(n))
@@ -187,12 +270,12 @@ pub fn table_keys(font: &Font) -> (Vec<String>, Vec<String>, bool) {
 }
 
 /// First member of a group, or the glyph itself.
-pub fn representative(font: &Font, key: &str) -> String {
-    font.kerning.groups().get(key).and_then(|m| m.first().cloned()).unwrap_or_else(|| key.to_string())
+pub fn representative(font: &Font, key: &str, vertical: bool) -> String {
+    representative_in(kerning(font, vertical), key)
 }
 
-pub fn cell_text(font: &Font, row: &str, col: &str) -> (String, bool) {
-    let v = font.kerning.get(row, col).unwrap_or(0.0);
+pub fn cell_text(font: &Font, row: &str, col: &str, vertical: bool) -> (String, bool) {
+    let v = kerning(font, vertical).get(row, col).unwrap_or(0.0);
     (format!("{}", v.round() as i32).replace('-', "−"), v != 0.0)
 }
 
