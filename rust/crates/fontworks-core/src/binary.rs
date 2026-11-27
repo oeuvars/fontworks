@@ -70,7 +70,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         x_height: o(&|o| o.sx_height().unwrap_or(0) as f32, 0.0),
         italic_angle: font.post().map_or(0.0, |p| p.italic_angle().to_f64() as f32),
         use_typo_metrics: o(&|o| f32::from(u8::from(o.fs_selection().bits() & (1 << 7) != 0)), 0.0) > 0.0,
-        ps: Default::default(),
+        ps: cff_private(&font).unwrap_or_default(),
         vhea: font.vhea().ok().map(|v| [v.ascender().to_i16() as f32, v.descender().to_i16() as f32, v.line_gap().to_i16() as f32]),
     };
     let count = font.maxp()?.num_glyphs() as u32;
@@ -217,6 +217,43 @@ fn gpos_anchors(font: &FontRef, count: usize, x_height: f32) -> Vec<Vec<crate::f
         });
     });
     out
+}
+
+/// Blue zones and stem snaps from a CFF font's Private DICT; for a
+/// CID-keyed font, the first font dict's. StdHW and StdVW stand in where a
+/// font has no snap lists.
+fn cff_private(font: &FontRef) -> Option<crate::pshints::PsHints> {
+    use read_fonts::FontRead;
+    use read_fonts::ps::cff::dict::{Entry, entries};
+    let data = font.table_data(read_fonts::types::Tag::new(b"CFF "))?;
+    let bytes = data.as_bytes();
+    let cff = read_fonts::ps::cff::v1::Cff::read(data).ok()?;
+    let top = cff.top_dicts().get(0)?;
+    let range = |dict: &[u8]| entries(dict, None).flatten().find_map(|e| if let Entry::PrivateDictRange(r) = e { Some(r) } else { None });
+    let range = range(top).or_else(|| {
+        let at = entries(top, None).flatten().find_map(|e| if let Entry::FdArrayOffset(o) = e { Some(o) } else { None })?;
+        let fds = read_fonts::ps::cff::index::Index1::read(read_fonts::FontData::new(bytes.get(at..)?)).ok()?;
+        range(fds.get(0)?)
+    })?;
+    let mut ps = crate::pshints::PsHints::default();
+    let (mut std_h, mut std_v) = (None, None);
+    let pairs = |b: &read_fonts::ps::Blues| b.values().iter().flat_map(|(lo, hi)| [lo.to_f32(), hi.to_f32()]).collect::<Vec<_>>();
+    entries(bytes.get(range)?, None).flatten().for_each(|e| match e {
+        Entry::BlueValues(b) => ps.blue_values = pairs(&b),
+        Entry::OtherBlues(b) => ps.other_blues = pairs(&b),
+        Entry::StemSnapH(s) => ps.stem_snap_h = s.values().iter().map(|v| v.to_f32()).collect(),
+        Entry::StemSnapV(s) => ps.stem_snap_v = s.values().iter().map(|v| v.to_f32()).collect(),
+        Entry::StdHw(v) => std_h = Some(v.to_f32()),
+        Entry::StdVw(v) => std_v = Some(v.to_f32()),
+        _ => {}
+    });
+    if ps.stem_snap_h.is_empty() {
+        ps.stem_snap_h = std_h.into_iter().collect();
+    }
+    if ps.stem_snap_v.is_empty() {
+        ps.stem_snap_v = std_v.into_iter().collect();
+    }
+    Some(ps)
 }
 
 /// For a CID-keyed CFF font: its registry, ordering and supplement, and

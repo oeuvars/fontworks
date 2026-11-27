@@ -193,6 +193,8 @@ mod tests {
         let font = open(ttc).unwrap();
         assert_eq!(font.cid.as_ref().map(|c| c.to_string()).as_deref(), Some("Adobe-Japan1-7"));
         assert!(font.glyphs.iter().all(|g| g.name.starts_with("cid")));
+        // A CID-keyed font's hint values come from its first font dict.
+        assert!(!font.info.ps.blue_values.is_empty(), "{:?}", font.info.ps);
         // Names come from the charset: some CIDs differ from glyph ids.
         assert!(font.glyphs.iter().enumerate().any(|(i, g)| g.name != format!("cid{i:05}")));
         // The face saves beside the collection, never over it.
@@ -270,5 +272,10 @@ mod tests {
         let o = stix.glyph("o").or_else(|| stix.index_of_char('o').map(|i| &stix.glyphs[i])).unwrap();
         assert!(o.contours.len() == 2 && o.contours.iter().flat_map(|c| &c.points).any(|p| p.typ == PointType::Curve));
         assert!(o.contours.iter().all(|c| c.is_closed()));
+        // Hint values come from the CFF Private DICT: a baseline zone
+        // first, its top edge at 0, and stems.
+        let ps = &stix.info.ps;
+        assert!(ps.blue_values.len() >= 4 && ps.blue_values[1] == 0.0 && ps.blue_values[0] < 0.0, "{ps:?}");
+        assert!(!ps.stem_snap_h.is_empty() && !ps.stem_snap_v.is_empty(), "{ps:?}");
     }
 }
