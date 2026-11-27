@@ -14,6 +14,9 @@ use crate::kerning::Kerning;
 use crate::outline::{Contour, Point, PointType};
 use crate::{LoadError, SaveError};
 
+/// The character collection of a CID-keyed font (no UFO standard key).
+const CID_KEY: &str = "com.fontworks.cid";
+
 pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     let ufo = norad::Font::load(path)?;
     let info = Info::from_ufo(&ufo.font_info);
@@ -57,6 +60,10 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     let features = crate::tables::strip(&crate::kerning::vertical::strip(&ufo.features));
     let math = ufo.lib.get(crate::tables::MATH_KEY).and_then(crate::tables::math_from_plist);
     let base = ufo.lib.get(crate::tables::BASE_KEY).and_then(crate::tables::base_from_plist);
+    let cid = ufo.lib.get(CID_KEY).and_then(plist::Value::as_dictionary).map(|d| {
+        let text = |k: &str| d.get(k).and_then(plist::Value::as_string).unwrap_or_default().to_string();
+        crate::font::Cid { registry: text("registry"), ordering: text("ordering"), supplement: d.get("supplement").and_then(plist::Value::as_signed_integer).unwrap_or(0) as i32 }
+    });
     let vkerning = ufo.lib.get(crate::kerning::vertical::LIB_KEY).map(crate::kerning::vertical::from_plist).unwrap_or_default();
     let strikes = ufo.lib.get(crate::bitmaps::LIB_KEY).map(crate::bitmaps::from_plist).unwrap_or_default();
     let mut font = Font::new(
@@ -70,7 +77,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     );
     font.strikes = strikes;
     font.vkerning = vkerning;
-    (font.math, font.base) = (math, base);
+    (font.math, font.base, font.cid) = (math, base, cid);
     Ok(font)
 }
 
@@ -136,7 +143,14 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
     }
     ufo.features = crate::tables::with_base(&crate::kerning::vertical::with_feature(&font.features, &font.vkerning), font.base.as_ref());
     let lib = [(crate::tables::MATH_KEY, font.math.as_ref().map(crate::tables::math_to_plist)), (crate::tables::BASE_KEY, font.base.as_ref().map(crate::tables::base_to_plist))];
-    lib.into_iter().for_each(|(key, value)| match value {
+    let cid = font.cid.as_ref().map(|c| {
+        plist::Value::Dictionary(plist::Dictionary::from_iter([
+            ("registry", plist::Value::String(c.registry.clone())),
+            ("ordering", plist::Value::String(c.ordering.clone())),
+            ("supplement", plist::Value::Integer((c.supplement as i64).into())),
+        ]))
+    });
+    lib.into_iter().chain([(CID_KEY, cid)]).for_each(|(key, value)| match value {
         Some(v) => {
             ufo.lib.insert(key.into(), v);
         }

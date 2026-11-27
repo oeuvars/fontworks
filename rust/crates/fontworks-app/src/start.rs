@@ -31,6 +31,11 @@ pub struct Start {
 
 /// Opens a font, UFO, SFD or designspace into documents.
 pub fn open_documents(path: &Path) -> Result<(Option<fontworks_core::family::Family>, Vec<Document>), String> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfd"))
+        && let Some((family, fonts)) = fontworks_core::sfd::load_mm(path).map_err(|e| e.to_string())?
+    {
+        return Ok((Some(family), fonts.into_iter().map(Document::new).collect()));
+    }
     if path.extension().is_some_and(|e| e == "designspace") {
         let (family, fonts) = fontworks_core::family::open_family(path).map_err(|e| e.to_string())?;
         Ok((Some(family), fonts.into_iter().map(Document::new).collect()))

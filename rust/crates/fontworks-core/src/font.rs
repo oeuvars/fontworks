@@ -8,6 +8,20 @@ use crate::info::Info;
 use crate::kerning::Kerning;
 use crate::outline::{Contour, PathEl};
 
+/// The character collection of a CID-keyed font, as `Adobe-Japan1-6`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cid {
+    pub registry: String,
+    pub ordering: String,
+    pub supplement: i32,
+}
+
+impl std::fmt::Display for Cid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}-{}-{}", self.registry, self.ordering, self.supplement)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Metrics {
     pub units_per_em: f32,
@@ -156,6 +170,8 @@ pub struct Font {
     pub base: Option<crate::tables::Base>,
     /// Scripts with JSTF data; the table itself is copied on TrueType save.
     pub jstf: Vec<String>,
+    /// Set for CID-keyed fonts; glyph names are then `cidNNNNN`.
+    pub cid: Option<Cid>,
     /// Hand-edited bitmaps; the rest render from outlines.
     pub strikes: crate::bitmaps::Strikes,
     index: HashMap<String, usize>,
@@ -168,7 +184,7 @@ impl Font {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(info: Info, features: String, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
         let index = glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), strikes: Default::default(), index }
+        Font { metrics: info.metrics(), info, features, glyphs, path, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), cid: None, strikes: Default::default(), index }
     }
 
     /// A new, empty font with the basic Latin letters, figures and space,

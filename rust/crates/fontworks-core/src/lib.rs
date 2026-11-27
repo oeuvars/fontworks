@@ -27,7 +27,7 @@ use std::fmt;
 use std::path::Path;
 
 pub use document::Document;
-pub use font::{Category, Component, Font, Format, Glyph, Metrics, Source};
+pub use font::{Category, Cid, Component, Font, Format, Glyph, Metrics, Source};
 pub use outline::{Contour, PathEl, Point, PointType};
 
 #[derive(Debug)]
@@ -139,8 +139,26 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
     } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfd")) {
         sfd::load(path)
     } else {
-        binary::load(path, std::fs::read(path)?)
+        let data = std::fs::read(path)?;
+        if data.starts_with(b"ttcf") {
+            return open_collection_face(path, &data, 0);
+        }
+        binary::load(path, data)
     }
+}
+
+/// One face of a `.ttc`/`.otc` collection as a standalone font. Its path
+/// moves to a sibling `.ttf`/`.otf` named after the face, so saving never
+/// overwrites the collection.
+fn open_collection_face(path: &Path, data: &[u8], index: u32) -> Result<Font, LoadError> {
+    use read_fonts::TableProvider;
+    let face = read_fonts::FontRef::from_index(data, index)?;
+    let cff = face.cff().is_ok();
+    let bytes = write_fonts::FontBuilder::new().copy_missing_tables(face).build();
+    let mut font = binary::load(path, bytes)?;
+    let stem = path.file_stem().map_or("Font".into(), |s| s.to_string_lossy().into_owned());
+    font.path = path.with_file_name(format!("{stem}-{index}.{}", if cff { "otf" } else { "ttf" }));
+    Ok(font)
 }
 
 /// Reads a TrueType or OpenType font from memory, as exported or downloaded.
@@ -163,6 +181,25 @@ mod tests {
     use super::*;
 
     const GEORGIA: &str = "/System/Library/Fonts/Supplemental/Georgia.ttf";
+
+    #[test]
+    fn cid_keyed_collection_faces_open_named_by_cid() {
+        let ttc = "/System/Library/Fonts/ヒラギノ角ゴシック W0.ttc";
+        let font = open(ttc).unwrap();
+        assert_eq!(font.cid.as_ref().map(|c| c.to_string()).as_deref(), Some("Adobe-Japan1-7"));
+        assert!(font.glyphs.iter().all(|g| g.name.starts_with("cid")));
+        // Names come from the charset: some CIDs differ from glyph ids.
+        assert!(font.glyphs.iter().enumerate().any(|(i, g)| g.name != format!("cid{i:05}")));
+        // The face saves beside the collection, never over it.
+        assert_ne!(font.path, Path::new(ttc));
+        assert_eq!(font.path.extension().unwrap(), "otf");
+        let dir = std::env::temp_dir().join(format!("fontworks-test-{}-cid", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ufo = dir.join("H.ufo");
+        save_ufo(&font, &ufo).unwrap();
+        assert_eq!(open(&ufo).unwrap().cid, font.cid);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn vertical_metrics_survive_ufo_export_and_truetype_save() {

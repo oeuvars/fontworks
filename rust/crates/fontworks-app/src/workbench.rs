@@ -243,13 +243,25 @@ impl Workbench {
             return;
         }
         // In a family, every master with changes is saved.
-        let others: Vec<Entity<Document>> = self.masters.iter().filter(|m| **m != self.doc && m.read(cx).is_dirty()).cloned().collect();
+        // A family without its designspace on disk (a FontForge Multiple
+        // Master) saves every master the first time, so the file it gets
+        // points at sources that exist.
+        let first = self.family.as_ref().is_some_and(|f| !f.path.exists());
+        let others: Vec<Entity<Document>> = self.masters.iter().filter(|m| **m != self.doc && (first || m.read(cx).is_dirty())).cloned().collect();
         if let Some(err) = others.iter().find_map(|m| m.update(cx, |doc, _| doc.save().err())) {
             self.message = Some((format!("Not saved: {err}"), true));
             cx.notify();
             return;
         }
         self.write(Document::save, cx);
+        // A family opened from a FontForge Multiple Master has no
+        // designspace yet; write one beside the saved masters.
+        if let Some(family) = &self.family
+            && !family.path.exists()
+            && let Err(e) = fontworks_core::family::save_designspace(family)
+        {
+            self.message = Some((format!("Masters saved; designspace not written: {e}"), true));
+        }
     }
 
     fn save_as_ufo(&mut self, _: &SaveAsUfo, _: &mut Window, cx: &mut Context<Self>) {
@@ -1040,6 +1052,7 @@ impl Render for Workbench {
         let kind = match font.format {
             Format::Ufo => "UFO 3",
             Format::TrueType => "TrueType",
+            Format::Cff if font.cid.is_some() => "OpenType CFF, CID-keyed",
             Format::Cff => "OpenType CFF",
             // Every imported source is Format::Sfd; the extension names it.
             Format::Sfd => match font.path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {

@@ -99,6 +99,44 @@ fn location(axes: &[Axis], dims: &[Dimension]) -> Location {
         .collect()
 }
 
+/// Writes the family as a designspace: axes in user values with their map,
+/// masters by file name beside it, and instances.
+pub fn save_designspace(family: &Family) -> Result<(), crate::SaveError> {
+    use norad::designspace::{Axis as DsAxis, AxisMapping, DesignSpaceDocument, Dimension, Instance as DsInstance, Source};
+    let dims = |loc: &Location| loc.iter().map(|(n, v)| Dimension { name: n.clone(), xvalue: Some(*v as f64), ..Default::default() }).collect::<Vec<_>>();
+    let dir = family.path.parent().unwrap_or(Path::new("."));
+    let doc = DesignSpaceDocument {
+        format: 5.0,
+        axes: family
+            .axes
+            .iter()
+            .map(|a| DsAxis {
+                name: a.name.clone(),
+                tag: a.tag.clone(),
+                minimum: Some(a.design_to_user(a.minimum) as f64),
+                default: a.design_to_user(a.default) as f64,
+                maximum: Some(a.design_to_user(a.maximum) as f64),
+                map: (!a.map.is_empty()).then(|| a.map.iter().map(|(i, o)| AxisMapping { input: *i as f64, output: *o as f64 }).collect()),
+                ..Default::default()
+            })
+            .collect(),
+        sources: family
+            .masters
+            .iter()
+            .map(|m| Source {
+                name: Some(m.name.clone()),
+                stylename: Some(m.name.clone()),
+                filename: m.path.strip_prefix(dir).unwrap_or(&m.path).to_string_lossy().into_owned(),
+                location: dims(&m.location),
+                ..Default::default()
+            })
+            .collect(),
+        instances: family.instances.iter().map(|i| DsInstance { name: Some(i.name.clone()), stylename: Some(i.name.clone()), location: dims(&i.location), ..Default::default() }).collect(),
+        ..Default::default()
+    };
+    doc.save(&family.path).map_err(|e| crate::SaveError::Write(e.to_string()))
+}
+
 /// Opens a designspace and every master UFO it lists.
 pub fn open_family(path: impl AsRef<Path>) -> Result<(Family, Vec<Font>), LoadError> {
     let path = path.as_ref();

@@ -77,8 +77,11 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     // skrifa reads names from `post` or, for CFF fonts, the CFF charset,
     // and synthesizes `gidN` where neither has one.
     let glyph_names = font.glyph_names();
-    let mut names: Vec<String> =
-        (0..count).map(|gid| glyph_names.get(GlyphId::new(gid)).map_or_else(|| format!("glyph{gid:05}"), |n| n.as_str().to_string())).collect();
+    let cid = cid_keyed(&font, count);
+    let mut names: Vec<String> = match &cid {
+        Some((_, cids)) => cids.iter().map(|c| format!("cid{c:05}")).collect(),
+        None => (0..count).map(|gid| glyph_names.get(GlyphId::new(gid)).map_or_else(|| format!("glyph{gid:05}"), |n| n.as_str().to_string())).collect(),
+    };
     // Glyph names must be unique; broken post tables repeat them.
     let mut seen = std::collections::HashSet::new();
     names.iter_mut().enumerate().for_each(|(gid, n)| {
@@ -158,8 +161,36 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning);
     font.vkerning = vkerning;
     font.programs = programs;
+    font.cid = cid.map(|c| c.0);
     (font.math, font.base, font.jstf) = (math, base, jstf);
     Ok(font)
+}
+
+/// For a CID-keyed CFF font: its registry, ordering and supplement, and
+/// each glyph's CID from the charset (glyphs are named `cidNNNNN` after it,
+/// the way AFDKO names them).
+fn cid_keyed(font: &FontRef, count: u32) -> Option<(crate::font::Cid, Vec<u16>)> {
+    use read_fonts::FontRead;
+    use read_fonts::ps::cff::dict::{Entry, entries};
+    let data = font.table_data(read_fonts::types::Tag::new(b"CFF "))?;
+    let cff = read_fonts::ps::cff::v1::Cff::read(data).ok()?;
+    let top = cff.top_dicts().get(0)?;
+    let (registry, ordering, supplement) = entries(top, None).flatten().find_map(|e| match e {
+        Entry::Ros { registry, ordering, supplement } => Some((registry, ordering, supplement)),
+        _ => None,
+    })?;
+    let fref = read_fonts::ps::cff::CffFontRef::new(data.as_bytes(), 0, None).ok()?;
+    let strings = cff.strings();
+    let text = |sid: read_fonts::ps::Sid| {
+        let bytes = match sid.resolve_standard() {
+            Ok(b) => Some(b),
+            Err(i) => strings.get(i),
+        };
+        bytes.map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default()
+    };
+    let charset = fref.charset()?;
+    let cids = (0..count).map(|g| charset.string_id(GlyphId::new(g)).map_or(g as u16, |s| s.to_u16())).collect();
+    Some((crate::font::Cid { registry: text(registry), ordering: text(ordering), supplement: supplement.to_f32() as i32 }, cids))
 }
 
 /// Glyph pairs from format 0 subtables of the old `kern` table.

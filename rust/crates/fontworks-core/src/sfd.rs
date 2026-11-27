@@ -90,6 +90,105 @@ fn splines(lines: &[&str], quadratic: bool) -> Vec<Contour> {
 /// Reads an `.sfd` file.
 pub fn load(path: &Path) -> Result<Font, LoadError> {
     let text = std::fs::read_to_string(path)?;
+    // A Multiple Master file opened as one font is its blended instance,
+    // the last subfont.
+    match mm_parts(&text) {
+        Some((_, parts)) => parse(parts.last().map_or("", String::as_str), path),
+        None => parse(&text, path),
+    }
+}
+
+/// The header lines before `BeginMMFonts` and each subfont as its own SFD.
+fn mm_parts(text: &str) -> Option<(Vec<&str>, Vec<String>)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.iter().position(|l| l.starts_with("BeginMMFonts:"))?;
+    let mut parts = Vec::new();
+    let mut current = vec!["SplineFontDB: 3.0"];
+    lines[start + 1..].iter().for_each(|l| {
+        if *l == "EndSplineFont" {
+            parts.push(current.join("\n"));
+            current = vec!["SplineFontDB: 3.0"];
+        } else {
+            current.push(l);
+        }
+    });
+    Some((lines[..start].to_vec(), parts))
+}
+
+/// Opens a FontForge Multiple Master `.sfd` as a family: one font per
+/// master, axes from `MMAxis` and `MMAxisMap`, and the blended default as
+/// an instance. Returns `None` for an ordinary SFD. Masters save as UFOs
+/// named after their FontName, beside a designspace named after the file.
+pub fn load_mm(path: &Path) -> Result<Option<(crate::family::Family, Vec<Font>)>, LoadError> {
+    use crate::family::{Axis, Family, Instance, Master};
+    let text = std::fs::read_to_string(path)?;
+    let Some((header, parts)) = mm_parts(&text) else { return Ok(None) };
+    let field = |k: &str| header.iter().find_map(|l| l.strip_prefix(k)).map(str::trim).unwrap_or("");
+    let numbers = |s: &str| s.split_whitespace().filter_map(|t| t.parse::<f32>().ok()).collect::<Vec<_>>();
+    let counts = numbers(field("MMCounts:"));
+    let (n_masters, n_axes) = (counts.first().copied().unwrap_or(0.0) as usize, counts.get(1).copied().unwrap_or(1.0) as usize);
+    if n_masters == 0 || parts.len() < n_masters {
+        return Err(LoadError::Io(std::io::Error::other("the Multiple Master file lists fewer fonts than masters")));
+    }
+    let names: Vec<String> = field("MMAxis:").split_whitespace().map(str::to_string).collect();
+    let positions = numbers(field("MMPositions:"));
+    let weights = numbers(field("MMWeights:"));
+    // `MMAxisMap: axis count blend=>design …`, one line per axis.
+    let maps: Vec<Vec<(f32, f32)>> = (0..n_axes)
+        .map(|a| {
+            header
+                .iter()
+                .filter_map(|l| l.strip_prefix("MMAxisMap:"))
+                .find(|l| l.split_whitespace().next() == Some(&a.to_string()))
+                .map_or(Vec::new(), |l| {
+                    l.split_whitespace().filter_map(|t| t.split_once("=>")).filter_map(|(b, d)| Some((d.parse::<f32>().ok()?, b.parse::<f32>().ok()?))).collect()
+                })
+        })
+        .collect();
+    let tag = |name: &str| match name {
+        "Weight" => "wght".to_string(),
+        "Width" => "wdth".to_string(),
+        "OpticalSize" => "opsz".to_string(),
+        "Slant" => "slnt".to_string(),
+        n => n.to_lowercase().chars().chain(std::iter::repeat(' ')).take(4).collect(),
+    };
+    let axes: Vec<Axis> = (0..n_axes)
+        .map(|a| {
+            let name = names.get(a).cloned().unwrap_or_else(|| format!("Axis{a}"));
+            let at = |m: usize| positions.get(m * n_axes + a).copied().unwrap_or(0.0);
+            let (lo, hi) = (0..n_masters).map(at).fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v), h.max(v)));
+            Axis { tag: tag(&name), name, minimum: lo, default: lo, maximum: hi, map: maps[a].clone() }
+        })
+        .collect();
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut fonts = Vec::new();
+    let mut masters = Vec::new();
+    parts.iter().take(n_masters).enumerate().try_for_each(|(m, part)| {
+        let mut font = parse(part, path)?;
+        let name = part.lines().find_map(|l| l.strip_prefix("FontName: ")).unwrap_or("Master").trim().to_string();
+        font.path = dir.join(format!("{name}.sfd"));
+        masters.push(Master { name: font.info.style.clone(), path: dir.join(format!("{name}.ufo")), location: axes.iter().enumerate().map(|(a, ax)| (ax.name.clone(), positions.get(m * n_axes + a).copied().unwrap_or(0.0))).collect() });
+        fonts.push(font);
+        Ok::<_, LoadError>(())
+    })?;
+    // The blended default: the masters' positions weighted by MMWeights.
+    let instances = parts
+        .get(n_masters)
+        .map(|part| Instance {
+            name: part.lines().find_map(|l| l.strip_prefix("FullName: ")).unwrap_or("Default").trim().to_string(),
+            location: axes
+                .iter()
+                .enumerate()
+                .map(|(a, ax)| (ax.name.clone(), (0..n_masters).map(|m| weights.get(m).copied().unwrap_or(0.0) * positions.get(m * n_axes + a).copied().unwrap_or(0.0)).sum()))
+                .collect(),
+        })
+        .into_iter()
+        .collect();
+    let stem = path.file_stem().map_or("Family".into(), |s| s.to_string_lossy().into_owned());
+    Ok(Some((Family { path: dir.join(format!("{stem}.designspace")), axes, masters, instances }, fonts)))
+}
+
+fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     let lines: Vec<&str> = text.lines().collect();
     let header: HashMap<&str, &str> = lines
         .iter()
@@ -335,6 +434,41 @@ mod tests {
         let back = crate::open(dir.join("Caliban.ufo")).unwrap();
         assert_eq!(back.glyph("A").unwrap().contours, cal.glyph("A").unwrap().contours);
         assert_eq!(back.kerning.pairs().len(), cal.kerning.pairs().len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multiple_master_files_open_as_a_family() {
+        let path = Path::new(DIR).join("CaslonMM.sfd");
+        let (family, fonts) = load_mm(&path).unwrap().expect("CaslonMM is a Multiple Master");
+        assert_eq!(fonts.len(), 2);
+        assert_eq!(family.axes[0].tag, "wght");
+        assert_eq!((family.axes[0].minimum, family.axes[0].maximum), (0.0, 1.0));
+        assert_eq!(family.axes[0].design_to_user(1.0), 1000.0);
+        assert_eq!(family.default_master(), Some(0));
+        assert_eq!(family.instances[0].location["Weight"], 0.375);
+        assert!(crate::family::check_compatibility(&family, &fonts.iter().collect::<Vec<_>>()).len() < fonts[0].glyphs.len() / 10);
+        // The blended instance interpolates to the file's own CaslonMM glyphs.
+        let blended = load(&path).unwrap();
+        let model = family.model();
+        let refs: Vec<&Font> = fonts.iter().collect();
+        let a = family.interpolate_glyph(&model, &refs, "a", &family.instances[0].location).unwrap();
+        let want = blended.glyph("a").unwrap();
+        assert!((a.advance - want.advance).abs() <= 1.0, "{} vs {}", a.advance, want.advance);
+        let (p, q) = (a.contours[0].points[0], want.contours[0].points[0]);
+        assert!((p.x - q.x).abs() <= 1.0 && (p.y - q.y).abs() <= 1.0, "{p:?} vs {q:?}");
+        // Saved masters and the written designspace open as the same family.
+        let dir = std::env::temp_dir().join(format!("fontworks-test-{}-mm", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut family = family;
+        family.path = dir.join("CaslonMM.designspace");
+        family.masters.iter_mut().for_each(|m| m.path = dir.join(m.path.file_name().unwrap()));
+        fonts.iter().zip(&family.masters).for_each(|(f, m)| crate::save_ufo(f, &m.path).unwrap());
+        crate::family::save_designspace(&family).unwrap();
+        let (again, masters) = crate::family::open_family(&family.path).unwrap();
+        assert_eq!((again.masters.len(), masters.len(), again.instances.len()), (2, 2, 1));
+        assert_eq!(again.axes[0].map, family.axes[0].map);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
