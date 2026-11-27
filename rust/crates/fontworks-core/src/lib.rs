@@ -4,6 +4,7 @@ mod binary;
 mod agl;
 pub mod bitmaps;
 mod document;
+pub mod compare;
 pub mod edit;
 pub mod export;
 pub mod family;

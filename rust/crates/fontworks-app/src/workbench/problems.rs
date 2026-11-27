@@ -48,6 +48,9 @@ impl Workbench {
                 at: None,
             }));
         }
+        if let Some((_, other)) = &self.compared {
+            list.extend(fontworks_core::compare::compare(&self.doc.read(cx).font, other));
+        }
         if let Some(family) = &self.family {
             let fonts: Vec<&fontworks_core::Font> = self.masters.iter().map(|m| &m.read(cx).font).collect();
             list.extend(fontworks_core::family::check_compatibility(family, &fonts).into_iter().map(|b| Problem {

@@ -46,6 +46,12 @@ impl Document {
         Document { font, undo: Vec::new(), redo: Vec::new(), pending: None, saved_at: Some(0), revision: 0 }
     }
 
+    /// A document for a font made in memory (interpolated, built), which
+    /// counts as unsaved until it is written.
+    pub fn new_unsaved(font: Font) -> Self {
+        Document { saved_at: None, ..Document::new(font) }
+    }
+
     /// Changes whenever the font's committed state does.
     pub fn revision(&self) -> u64 {
         self.revision

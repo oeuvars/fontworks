@@ -32,10 +32,12 @@ pub enum Check {
     Masters,
     Features,
     Encoding,
+    /// Differences from another font being compared.
+    Comparison,
 }
 
 impl Check {
-    pub const ALL: [Check; 5] = [Check::Outlines, Check::Metrics, Check::Masters, Check::Features, Check::Encoding];
+    pub const ALL: [Check; 6] = [Check::Outlines, Check::Metrics, Check::Masters, Check::Features, Check::Encoding, Check::Comparison];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -44,6 +46,7 @@ impl Check {
             Check::Masters => "Masters",
             Check::Features => "Features",
             Check::Encoding => "Encoding",
+            Check::Comparison => "Comparison",
         }
     }
 }

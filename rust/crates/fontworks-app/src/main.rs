@@ -25,6 +25,20 @@ use crate::workbench::{CloseTab, CopyGlyph, CutGlyph, Export, NewFont, Open, Ope
 
 actions!(fontworks, [Quit]);
 
+/// Every Fontworks window: 1440 by 900, centred, with the title bar drawn
+/// by the app.
+pub fn window_options(cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.0), px(900.0)), cx))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Fontworks".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(14.0), px(12.0))),
+        }),
+        ..Default::default()
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let path = args.next();
@@ -84,15 +98,7 @@ fn main() {
             Menu { name: "Script".into(), items: vec![MenuItem::action("Run Script", RunScript)] },
         ]);
 
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.0), px(900.0)), cx))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Fontworks".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(14.0), px(12.0))),
-            }),
-            ..Default::default()
-        };
+        let options = window_options(cx);
         match opened {
             Some((family, docs, glyph)) => {
                 cx.open_window(options, |window, cx| cx.new(|cx| Workbench::new_family(family, docs, glyph, window, cx))).expect("window opens");

@@ -30,6 +30,7 @@ enum Run {
     Export,
     DeleteGlyph,
     Merge,
+    Compare,
     /// Kerns A–Z (`true`) or a–z against HH or nn.
     AutoKern(bool),
     /// Respaces A–Z (`true`) or a–z against H or n.
@@ -37,6 +38,15 @@ enum Run {
     MeasureHints,
     /// Adds small capitals, superiors or inferiors as new glyphs.
     Scaled(ops::ScaledSet),
+}
+
+/// What a command that needs a font file does with it.
+#[derive(Clone, Copy)]
+pub(super) enum FileAction {
+    Merge,
+    Compare,
+    /// Toward the other font by this fraction.
+    Interpolate(f32),
 }
 
 /// Commands that take a value typed after their keyword: `scale 120`,
@@ -49,6 +59,7 @@ enum ArgKind {
     Stroke,
     Weight,
     Height,
+    Interpolate,
     Thin,
     Outline,
     Inline,
@@ -58,13 +69,14 @@ enum ArgKind {
     Color,
 }
 
-const ARG_COMMANDS: [(&str, ArgKind); 13] = [
+const ARG_COMMANDS: [(&str, ArgKind); 14] = [
     ("scale", ArgKind::Scale),
     ("rotate", ArgKind::Rotate),
     ("slant", ArgKind::Slant),
     ("stroke", ArgKind::Stroke),
     ("weight", ArgKind::Weight),
     ("height", ArgKind::Height),
+    ("interpolate", ArgKind::Interpolate),
     ("thin", ArgKind::Thin),
     ("outline", ArgKind::Outline),
     ("inline", ArgKind::Inline),
@@ -93,6 +105,7 @@ fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
         ArgKind::Stroke => format!("Expand stroke, {} units", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Weight => format!("Add weight, {} units", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Height => format!("Set vertical advance to {}", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Interpolate => format!("Interpolate {}% toward a font…", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Thin => format!("Remove weight, {} units", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Outline => format!("Outline, {} units thick", if arg.is_empty() { "…" } else { &arg }),
         ArgKind::Inline => format!("Inline, {} units inside the edge", if arg.is_empty() { "…" } else { &arg }),
@@ -112,7 +125,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 45] = [
+const COMMANDS: [Command; 46] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
     Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
@@ -152,6 +165,7 @@ const COMMANDS: [Command; 45] = [
     Command { group: "Layers", name: "Clear background", keys: "", run: Run::Glyph(|_, g, _| g.background.clear()) },
     Command { group: "Glyphs", name: "Delete glyph", keys: "", run: Run::DeleteGlyph },
     Command { group: "Glyphs", name: "Merge glyphs from a font…", keys: "", run: Run::Merge },
+    Command { group: "Glyphs", name: "Compare with a font…", keys: "", run: Run::Compare },
     Command { group: "Edit", name: "Copy glyph", keys: "⌘C", run: Run::CopyGlyph },
     Command { group: "Edit", name: "Cut glyph", keys: "⌘X", run: Run::CutGlyph },
     Command { group: "Edit", name: "Paste glyph", keys: "⌘V", run: Run::PasteGlyph },
@@ -335,7 +349,8 @@ impl Workbench {
                 });
                 self.message = Some((format!("Auto kern: {n} pairs; pairs already kerned were kept"), false));
             }
-            Run::Merge => self.pending_merge = true,
+            Run::Merge => self.pending_file = Some(FileAction::Merge),
+            Run::Compare => self.pending_file = Some(FileAction::Compare),
             Run::AutoWidth(caps) => {
                 let n = self.doc.update(cx, |doc, cx| {
                     let f = &doc.font;
@@ -452,6 +467,10 @@ impl Workbench {
                 Ok(n) => glyph_op(self, cx, &|g, q| ops::embolden(g, n, q)),
                 Err(_) => need_number(self),
             },
+            ArgKind::Interpolate => match number {
+                Ok(n) => self.pending_file = Some(FileAction::Interpolate(n / 100.0)),
+                Err(_) => need_number(self),
+            },
             ArgKind::Thin => match number {
                 Ok(n) => glyph_op(self, cx, &|g, q| ops::thin(g, n, q)),
                 Err(_) => need_number(self),
@@ -560,23 +579,50 @@ impl Workbench {
         self.clamp_indices(cx);
     }
 
-    pub(super) fn merge_from_file(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: true, multiple: false, prompt: Some("Merge".into()) });
+    /// Asks for a font file, then merges from it, compares against it, or
+    /// opens a font interpolated toward it in a new window.
+    pub(super) fn with_file(&mut self, action: FileAction, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let prompt = match action {
+            FileAction::Merge => "Merge",
+            FileAction::Compare => "Compare",
+            FileAction::Interpolate(_) => "Interpolate",
+        };
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: true, multiple: false, prompt: Some(prompt.into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let _ = this.update(cx, |this, cx| {
-                let msg = match fontworks_core::open(&path) {
-                    Ok(other) => {
+                let file = path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
+                let other = match fontworks_core::open(&path) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        this.message = Some((e.to_string(), true));
+                        return cx.notify();
+                    }
+                };
+                this.message = Some(match action {
+                    FileAction::Merge => {
                         let n = this.doc.update(cx, |doc, cx| {
                             cx.notify();
                             doc.restructure(|f| Ok::<_, String>(f.merge_from(&other))).unwrap_or(0)
                         });
-                        (format!("Merged {n} glyphs from {}", path.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned())), false)
+                        (format!("Merged {n} glyphs from {file}"), false)
                     }
-                    Err(e) => (e.to_string(), true),
-                };
-                this.message = Some(msg);
+                    FileAction::Compare => {
+                        let n = fontworks_core::compare::compare(&this.doc.read(cx).font, &other).len();
+                        this.compared = Some((file.clone(), std::rc::Rc::new(other)));
+                        this.problems = None;
+                        this.go(Screen::Problems, cx);
+                        (format!("{n} differences from {file}, listed under Comparison"), false)
+                    }
+                    FileAction::Interpolate(t) => {
+                        let (font, skipped) = fontworks_core::compare::interpolate(&this.doc.read(cx).font, &other, t);
+                        let doc = fontworks_core::Document::new_unsaved(font);
+                        let options = crate::window_options(cx);
+                        cx.open_window(options, |window, cx| cx.new(|cx| Workbench::new_family(None, vec![doc], None, window, cx))).ok();
+                        (format!("Opened a font {}% toward {file}; {} glyphs kept this font's design", (t * 100.0).round(), skipped.len()), false)
+                    }
+                });
                 cx.notify();
             });
         })

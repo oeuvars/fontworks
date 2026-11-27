@@ -103,7 +103,10 @@ pub struct Workbench {
     clipboard_bearings: Option<(f32, f32)>,
     prefs_open: bool,
     /// Set by the palette; the merge file prompt needs a window.
-    pending_merge: bool,
+    /// A palette command waiting for the file it works with.
+    pending_file: Option<palette::FileAction>,
+    /// The font being compared, by file name; its differences join Problems.
+    compared: Option<(String, Rc<fontworks_core::Font>)>,
     focus: FocusHandle,
 }
 
@@ -144,7 +147,8 @@ impl Workbench {
             clipboard_width: None,
             clipboard_bearings: None,
             prefs_open: false,
-            pending_merge: false,
+            pending_file: None,
+            compared: None,
             doc,
             editor,
             screen: if glyph.is_some() { Screen::Drawing } else { Screen::Glyphs },
@@ -1029,8 +1033,8 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.pending_merge) {
-            self.merge_from_file(window, cx);
+        if let Some(action) = self.pending_file.take() {
+            self.with_file(action, window, cx);
         }
         // Counts in the nav and sidebar read the problem list, so build it first.
         self.all_problems(cx);
