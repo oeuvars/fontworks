@@ -14,7 +14,18 @@ use gpui::{
 use crate::canvas::GlyphEditor;
 use crate::overview::{self, Filter, Line, Script};
 use crate::spacing;
+use crate::textedit::{Outcome, TextEdit};
 use crate::theme;
+
+mod features;
+mod info;
+mod preview;
+
+/// A form field or the feature code being typed into.
+pub(crate) enum Editing {
+    Field(fontworks_core::info::Field, TextEdit),
+    Features(TextEdit),
+}
 
 actions!(fontworks, [Open, Save, SaveAsUfo, Undo, Redo, OpenSelected, CloseTab]);
 
@@ -23,6 +34,9 @@ enum Screen {
     Glyphs,
     Drawing,
     Spacing,
+    Features,
+    Info,
+    Preview,
 }
 
 pub struct Workbench {
@@ -38,6 +52,14 @@ pub struct Workbench {
     /// The kerning pair selected on the Spacing screen, as glyph names.
     pair: Option<(String, String)>,
     pair_hits: spacing::Hits,
+    editing: Option<Editing>,
+    /// Compiled feature code, keyed by document revision and the text.
+    compiled: Option<(u64, String, Rc<fontworks_core::layout::Compiled>)>,
+    /// Preview font for shaping, keyed by document revision.
+    shaper: Option<(u64, Rc<fontworks_core::layout::Shaper>)>,
+    proof: usize,
+    /// OpenType features switched on or off for proofs.
+    ot: Vec<(String, bool)>,
     focus: FocusHandle,
 }
 
@@ -60,6 +82,11 @@ impl Workbench {
             lines: Rc::new(Vec::new()),
             pair: None,
             pair_hits: Default::default(),
+            editing: None,
+            compiled: None,
+            shaper: None,
+            proof: 4,
+            ot: preview::DEFAULT_FEATURES.iter().map(|(t, on)| (t.to_string(), *on)).collect(),
             message: None,
             focus,
         }
@@ -71,6 +98,7 @@ impl Workbench {
         cx.observe(&self.doc, |_, _, cx| cx.notify()).detach();
         cx.observe(&self.editor, |_, _, cx| cx.notify()).detach();
         (self.screen, self.tabs, self.selected, self.filter, self.message, self.pair) = (Screen::Glyphs, Vec::new(), 0, Filter::All, None, None);
+        (self.editing, self.compiled, self.shaper) = (None, None, None);
         cx.notify();
     }
 
@@ -129,10 +157,16 @@ impl Workbench {
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.commit_editing(cx) {
+            return;
+        }
         self.write(Document::save, cx);
     }
 
     fn save_as_ufo(&mut self, _: &SaveAsUfo, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.commit_editing(cx) {
+            return;
+        }
         self.write(Document::save_as_ufo, cx);
     }
 
@@ -149,6 +183,7 @@ impl Workbench {
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
         let touched = self.doc.update(cx, |doc, cx| {
             cx.notify();
             doc.undo()
@@ -157,6 +192,7 @@ impl Workbench {
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
         let touched = self.doc.update(cx, |doc, cx| {
             cx.notify();
             doc.redo()
@@ -303,25 +339,38 @@ impl Workbench {
                     .id("nav-drawing")
                     .on_click(cx.listener(move |this, _, _, cx| this.open_glyph(drawing_target, cx))),
             )
-            .child(nav("Spacing", Some(font.kerning.pairs().len()), self.screen == Screen::Spacing).id("nav-spacing").on_click(cx.listener(|this, _, _, cx| {
-                this.screen = Screen::Spacing;
-                cx.notify();
-            })))
+            .child(nav("Spacing", Some(font.kerning.pairs().len()), self.screen == Screen::Spacing).id("nav-spacing").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Spacing, cx))))
+            .child(nav("Features", None, self.screen == Screen::Features).id("nav-features").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Features, cx))))
+            .child(nav("Font info", None, self.screen == Screen::Info).id("nav-info").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Info, cx))))
+            .child(nav("Preview", None, self.screen == Screen::Preview).id("nav-preview").on_click(cx.listener(|this, _, _, cx| this.go(Screen::Preview, cx))))
             .child(hr())
-            .child(group("Show"))
-            .child(filter_nav(self, "Edited", Filter::Edited, cx))
-            .child(filter_nav(self, "Empty", Filter::Empty, cx))
-            .child(filter_nav(self, "Built from components", Filter::Composite, cx))
-            .child(hr())
-            .child(group("Writing systems"))
-            .children(
-                Script::ALL
-                    .iter()
-                    .filter(|s| Filter::Script(**s).count(font) > 0)
-                    .map(|s| filter_nav(self, s.label(), Filter::Script(*s), cx))
-                    .collect::<Vec<_>>(),
-            )
+            .children(self.context_sidebar(cx))
+            .when(!matches!(self.screen, Screen::Features | Screen::Preview), |d| {
+                d.child(group("Show"))
+                    .child(filter_nav(self, "Edited", Filter::Edited, cx))
+                    .child(filter_nav(self, "Empty", Filter::Empty, cx))
+                    .child(filter_nav(self, "Built from components", Filter::Composite, cx))
+                    .child(hr())
+                    .child(group("Writing systems"))
+                    .children(
+                        Script::ALL
+                            .iter()
+                            .filter(|s| Filter::Script(**s).count(font) > 0)
+                            .map(|s| filter_nav(self, s.label(), Filter::Script(*s), cx))
+                            .collect::<Vec<_>>(),
+                    )
+            })
             .into_any_element()
+    }
+
+    /// Screen-specific sidebar lists: feature tags on Features, proof texts
+    /// on Preview.
+    fn context_sidebar(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        match self.screen {
+            Screen::Features => Some(self.features_sidebar(cx)),
+            Screen::Preview => Some(self.preview_sidebar(cx)),
+            _ => None,
+        }
     }
 
     fn title_bar(&self, cx: &Context<Self>) -> AnyElement {
@@ -362,6 +411,12 @@ impl Workbench {
                 this.screen = Screen::Spacing;
                 cx.notify();
             })))
+            .children(match self.screen {
+                Screen::Features => Some("Features"),
+                Screen::Info => Some("Font info"),
+                Screen::Preview => Some("Preview"),
+                _ => None,
+            }.map(|t| tab(t.into_any_element(), true)))
             .child(div().flex_1())
             .child(
                 div().flex().items_center().px(px(10.0)).border_l_1().border_color(theme::rule()).child(
@@ -551,6 +606,118 @@ impl Workbench {
 }
 
 impl Workbench {
+    fn go(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        if self.commit_editing(cx) {
+            self.screen = screen;
+        }
+        cx.notify();
+    }
+
+    /// Writes the open edit into the document. A field that does not parse
+    /// stays open with the reason in the status bar; returns false then.
+    fn commit_editing(&mut self, cx: &mut Context<Self>) -> bool {
+        match self.editing.take() {
+            None => true,
+            Some(Editing::Features(t)) => {
+                self.doc.update(cx, |doc, cx| {
+                    doc.set_features(t.text);
+                    cx.notify();
+                });
+                true
+            }
+            Some(Editing::Field(field, t)) => {
+                let mut info = self.doc.read(cx).font.info.clone();
+                match info.set(field, &t.text) {
+                    Ok(()) => {
+                        self.doc.update(cx, |doc, cx| {
+                            doc.set_info(info);
+                            cx.notify();
+                        });
+                        self.message = None;
+                        true
+                    }
+                    Err(reason) => {
+                        self.message = Some((reason, true));
+                        self.editing = Some(Editing::Field(field, t));
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    fn edit_key(&mut self, e: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let k = &e.keystroke;
+        if k.modifiers.platform && k.key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                match &mut self.editing {
+                    Some(Editing::Field(_, t)) | Some(Editing::Features(t)) => t.insert(&text),
+                    None => {}
+                }
+                cx.notify();
+            }
+            return true;
+        }
+        let outcome = match &mut self.editing {
+            Some(Editing::Field(_, t)) | Some(Editing::Features(t)) => t.key(k),
+            None => return false,
+        };
+        match outcome {
+            Outcome::Commit => {
+                self.commit_editing(cx);
+            }
+            Outcome::Cancel => {
+                // Escape in the code view keeps the typing; in a field it drops it.
+                if matches!(self.editing, Some(Editing::Features(_))) {
+                    self.commit_editing(cx);
+                } else {
+                    self.editing = None;
+                    self.message = None;
+                }
+            }
+            Outcome::Changed | Outcome::Moved => {}
+            Outcome::Ignored => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// Feature code for display: the text being typed, else the font's.
+    fn feature_text(&self, cx: &Context<Self>) -> String {
+        match &self.editing {
+            Some(Editing::Features(t)) => t.text.clone(),
+            _ => self.doc.read(cx).font.features.clone(),
+        }
+    }
+
+    fn compiled(&mut self, cx: &Context<Self>) -> Rc<fontworks_core::layout::Compiled> {
+        let text = self.feature_text(cx);
+        let doc = self.doc.read(cx);
+        let rev = doc.revision();
+        if let Some((r, t, c)) = &self.compiled
+            && *r == rev
+            && *t == text
+        {
+            return c.clone();
+        }
+        let c = Rc::new(fontworks_core::layout::compile_text(&doc.font, &text));
+        self.compiled = Some((rev, text, c.clone()));
+        c
+    }
+
+    fn shaper(&mut self, cx: &Context<Self>) -> Option<Rc<fontworks_core::layout::Shaper>> {
+        let doc = self.doc.read(cx);
+        let rev = doc.revision();
+        if let Some((r, s)) = &self.shaper
+            && *r == rev
+        {
+            return Some(s.clone());
+        }
+        let s = Rc::new(fontworks_core::layout::Shaper::new(fontworks_core::layout::preview_font(&doc.font).ok()?)?);
+        self.shaper = Some((rev, s.clone()));
+        Some(s)
+    }
+
     /// Arrows change the selected pair's kerning by 10 (Shift: 1); with
     /// Option they change the left glyph's right sidebearing. Delete removes
     /// the pair.
@@ -697,6 +864,9 @@ impl Render for Workbench {
             Screen::Glyphs => self.glyphs_screen(window, cx).into_any_element(),
             Screen::Drawing => self.drawing_screen(cx).into_any_element(),
             Screen::Spacing => self.spacing_screen(cx),
+            Screen::Features => self.features_screen(cx),
+            Screen::Info => self.info_screen(cx),
+            Screen::Preview => self.preview_screen(window, cx),
         };
         let doc = self.doc.read(cx);
         let font = &doc.font;
@@ -739,7 +909,8 @@ impl Render for Workbench {
             .child(format!("{kind}, {state}"));
 
         div()
-            .key_context("Workbench")
+            // Enter opens a glyph only on Glyphs; elsewhere it reaches the editors.
+            .key_context(if self.screen == Screen::Glyphs && self.editing.is_none() { "Glyphs" } else { "Workbench" })
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open))
             .on_action(cx.listener(Self::save))
@@ -753,10 +924,16 @@ impl Render for Workbench {
             }))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_tab(cx)))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                if this.editing.is_some() {
+                    if this.edit_key(e, cx) {
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 let handled = match this.screen {
                     Screen::Drawing => this.editor.update(cx, |ed, cx| ed.key_down(e, cx)),
                     Screen::Spacing => this.spacing_key(e, cx),
-                    Screen::Glyphs => false,
+                    Screen::Glyphs | Screen::Features | Screen::Info | Screen::Preview => false,
                 };
                 if handled {
                     cx.stop_propagation();

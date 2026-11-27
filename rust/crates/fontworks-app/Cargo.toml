@@ -9,3 +9,4 @@ license.workspace = true
 # Xcode's separately downloaded Metal Toolchain.
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 fontworks-core = { path = "../fontworks-core" }
+read-fonts = "0.47"

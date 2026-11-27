@@ -105,8 +105,13 @@ pub fn kern_feature(font: &Font) -> String {
 /// Compiles the font's feature code plus its kerning against its glyph
 /// order. A `kern` feature written by hand replaces the generated one.
 pub fn compile(font: &Font) -> Compiled {
+    compile_text(font, &font.features)
+}
+
+/// Like `compile`, for feature code still being edited.
+pub fn compile_text(font: &Font, features: &str) -> Compiled {
     use fea_rs::compile::{NopFeatureProvider, NopVariationInfo};
-    let user = font.features.clone();
+    let user = features.to_string();
     let generated = if user.contains("feature kern") { String::new() } else { kern_feature(font) };
     let text = format!("{user}\n{generated}");
     let user_end = user.len();

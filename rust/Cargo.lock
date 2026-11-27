@@ -1836,6 +1836,7 @@ version = "0.1.0"
 dependencies = [
  "fontworks-core",
  "gpui",
+ "read-fonts 0.47.0",
 ]
 
 [[package]]

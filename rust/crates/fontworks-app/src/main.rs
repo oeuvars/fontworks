@@ -7,6 +7,7 @@
 mod canvas;
 mod overview;
 mod spacing;
+mod textedit;
 mod theme;
 mod workbench;
 
@@ -51,7 +52,7 @@ fn main() {
             KeyBinding::new("cmd-shift-s", SaveAsUfo, None),
             KeyBinding::new("cmd-z", Undo, None),
             KeyBinding::new("cmd-shift-z", Redo, None),
-            KeyBinding::new("enter", OpenSelected, None),
+            KeyBinding::new("enter", OpenSelected, Some("Glyphs")),
             KeyBinding::new("cmd-w", CloseTab, None),
             KeyBinding::new("cmd-q", Quit, None),
         ]);

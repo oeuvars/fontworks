@@ -25,11 +25,18 @@ pub struct Document {
     pending: Option<(usize, Glyph)>,
     /// Undo depth at the last save; `None` once that state is unreachable.
     saved_at: Option<usize>,
+    /// Bumped on every committed change, undo and redo, for caches.
+    revision: u64,
 }
 
 impl Document {
     pub fn new(font: Font) -> Self {
-        Document { font, undo: Vec::new(), redo: Vec::new(), pending: None, saved_at: Some(0) }
+        Document { font, undo: Vec::new(), redo: Vec::new(), pending: None, saved_at: Some(0), revision: 0 }
+    }
+
+    /// Changes whenever the font's committed state does.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -74,6 +81,7 @@ impl Document {
         }
         self.undo.push(change);
         self.redo.clear();
+        self.revision += 1;
     }
 
     /// Sets the pair stored under `left`/`right` (glyph or group names) as
@@ -129,6 +137,7 @@ impl Document {
     }
 
     fn apply(&mut self, change: &Change, forward: bool) -> Option<usize> {
+        self.revision += 1;
         match change {
             Change::Glyph { index, before, after } => {
                 self.font.glyphs[*index] = if forward { after } else { before }.clone();
@@ -210,6 +219,7 @@ impl Document {
         let path = self.font.path.with_extension("ufo");
         save_ufo(&self.font, &path)?;
         self.font = crate::open(&path).map_err(|e| SaveError::Write(e.to_string()))?;
+        self.revision += 1;
         self.undo.clear();
         self.redo.clear();
         self.saved_at = Some(0);
