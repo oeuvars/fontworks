@@ -16,6 +16,7 @@ pub mod family;
 pub mod hinting;
 pub mod info;
 pub mod cff_write;
+pub mod ikarus;
 pub mod italic;
 pub mod jstf;
 pub mod kerning;
@@ -33,6 +34,7 @@ mod font;
 mod outline;
 pub mod palm;
 pub mod pcf;
+pub mod pdf;
 pub mod print;
 pub mod sfd;
 pub mod sfnt;
@@ -170,6 +172,10 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
         ufo::load(path)
     } else if ext == "sfd" || ext == "sfd~" {
         sfd::load(path)
+    } else if ext == "ik" {
+        ikarus::load(path)
+    } else if ext == "pdf" {
+        pdf::load(path, 0)
     } else if ext == "cff" {
         ps_read::cff(path, &std::fs::read(path)?)
     } else if ext == "pmf" || ext == "gz" && path.to_string_lossy().ends_with(".pmf.gz") {
@@ -208,6 +214,8 @@ fn sniff(path: &Path) -> Option<&'static str> {
 fn open_sniffed(path: &Path, kind: &str) -> Result<Font, LoadError> {
     match kind {
         "ps" => ps_read::load(path),
+        "pdf" => pdf::load(path, 0),
+        "ik" => ikarus::load(path),
         "cff" => ps_read::cff(path, &std::fs::read(path)?),
         "svg" => svgfont::load(path),
         "sfd" => sfd::load(path),
