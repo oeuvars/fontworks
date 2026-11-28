@@ -22,7 +22,10 @@ fn err(msg: impl Into<String>) -> LoadError {
 
 /// Reads a BDF font at its pixel size into outlines and a strike.
 pub fn load_bdf(path: &Path) -> Result<Font, LoadError> {
-    parse_bdf(&std::fs::read_to_string(path)?, path)
+    // BDF properties may hold Latin-1 text.
+    let bytes = std::fs::read(path)?;
+    let text = String::from_utf8(bytes).unwrap_or_else(|e| e.into_bytes().iter().map(|b| *b as char).collect());
+    parse_bdf(&text.replace("\r\n", "\n"), path)
 }
 
 /// [`load_bdf`] from BDF text; the other bitmap formats are read through it.
@@ -103,11 +106,12 @@ pub fn parse_bdf(text: &str, path: &Path) -> Result<Font, LoadError> {
     }
     let a = ascent as f32 * unit;
     let d = -(descent as f32) * unit;
-    let font_version = text.lines().find_map(|l| l.strip_prefix("FONT_VERSION")).map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty());
+    // FONT_VERSION, quoted or a bare atom; FontForge's default otherwise.
+    let font_version = text.lines().find_map(|l| l.strip_prefix("FONT_VERSION")).map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty() && !v.contains(['\r', '\n']));
     let info = Info {
         family,
         style: "Regular".into(),
-        version: font_version.unwrap_or_else(|| "1.000".into()),
+        version: font_version.unwrap_or_else(|| "001.000".into()),
         weight_class: 400.0,
         units_per_em: upm,
         typo_ascender: a,
@@ -122,6 +126,10 @@ pub fn parse_bdf(text: &str, path: &Path) -> Result<Font, LoadError> {
     };
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::default());
     font.strikes.insert(ppem as u16, strike);
+    // A version whose number does not fit 16.16 pins the revision to 1.0.
+    if crate::fontinfo::version_number(&font.info.version).is_none() {
+        font.extra.lib.insert(format!("{}sfntRevision", crate::ufo::ATTR_PREFIX), plist::Value::Real(1.0));
+    }
     Ok(font)
 }
 

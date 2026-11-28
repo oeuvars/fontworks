@@ -118,7 +118,8 @@ fn charstring(outline: &[PathEl], advance: f32, stems: &crate::pshints::Stems) -
 
 /// PostScript string literal contents.
 fn ps_str(s: &str) -> String {
-    s.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).map(|c| if matches!(c, '(' | ')' | '\\') { format!("\\{c}") } else { c.to_string() }).collect()
+    // Parentheses and backslashes as octal escapes, as FontForge writes them.
+    s.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).map(|c| if matches!(c, '(' | ')' | '\\') { format!("\\{:03o}", c as u32) } else { c.to_string() }).collect()
 }
 
 fn fmt(v: f32) -> String {

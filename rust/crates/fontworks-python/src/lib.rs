@@ -13,6 +13,12 @@ use pyo3::exceptions::{PyIndexError, PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString, PyTuple};
 
+/// A stored coordinate as the decimal it was written as: the model keeps
+/// f32, FontForge doubles, so 174.4 must not come back as 174.39999….
+fn dec(v: f32) -> f64 {
+    v.to_string().parse().unwrap_or(v as f64)
+}
+
 fn err(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
@@ -220,7 +226,7 @@ impl PyContour {
             points: (0..c.points.len())
                 .map(|i| {
                     let p = c.points[i];
-                    Py::new(py, PyPoint::new(p.x as f64, p.y as f64, p.typ != PointType::OffCurve, point_kind(&c, i), false)).unwrap()
+                    Py::new(py, PyPoint::new(dec(p.x), dec(p.y), p.typ != PointType::OffCurve, point_kind(&c, i), false)).unwrap()
                 })
                 .collect(),
             closed: c.is_closed(),
@@ -677,7 +683,7 @@ impl PyGlyph {
     }
     #[getter]
     fn width(&self) -> PyResult<f64> {
-        self.with(|f, i| f.glyphs[i].advance as f64)
+        self.with(|f, i| dec(f.glyphs[i].advance))
     }
     #[setter]
     fn set_width(&self, w: f64) -> PyResult<()> {
@@ -760,7 +766,7 @@ impl PyGlyph {
     }
     #[getter]
     fn anchorPoints(&self) -> PyResult<Vec<(String, String, f64, f64)>> {
-        self.with(|f, i| f.glyphs[i].anchors.iter().map(|a| (a.name.trim_start_matches('_').to_string(), if a.name.starts_with('_') { "mark" } else { "base" }.to_string(), a.x as f64, a.y as f64)).collect())
+        self.with(|f, i| f.glyphs[i].anchors.iter().map(|a| (a.name.trim_start_matches('_').to_string(), if a.name.starts_with('_') { "mark" } else { "base" }.to_string(), dec(a.x), dec(a.y))).collect())
     }
     fn addAnchorPoint(&self, class: String, kind: String, x: f64, y: f64) -> PyResult<()> {
         // FontForge puts a new anchor point first.
@@ -783,8 +789,10 @@ impl PyGlyph {
         self.edit(|_, g, _| g.stems.v = v.iter().map(|(a, w)| (*a as f32, *w as f32)).collect())
     }
     #[getter]
-    fn ttinstrs(&self) -> PyResult<Vec<u8>> {
-        self.with(|f, i| fontworks_core::hinting::glyph_program(f, i))
+    fn ttinstrs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        // Only instructions the glyph has; none for an unhinted glyph.
+        let code = self.with(|f, i| if f.glyphs[i].instructions.is_some() || f.programs.is_some() { fontworks_core::hinting::glyph_program(f, i) } else { Vec::new() })?;
+        Ok(PyBytes::new(py, &code))
     }
     #[setter]
     fn set_ttinstrs(&self, code: Vec<u8>) -> PyResult<()> {
@@ -823,8 +831,27 @@ impl PyGlyph {
     fn font(&self) -> PyFont {
         PyFont { f: self.f.clone() }
     }
-    fn boundingBox(&self) -> PyResult<(f64, f64, f64, f64)> {
-        self.with(|f, i| f.bounds(i).map_or((0.0, 0.0, 0.0, 0.0), |b| (b.0 as f64, b.1 as f64, b.2 as f64, b.3 as f64)))
+    #[pyo3(signature = (layer = None))]
+    fn boundingBox(&self, layer: Option<Bound<'_, PyAny>>) -> PyResult<(f64, f64, f64, f64)> {
+        // The foreground with its references, and, with no layer named,
+        // every other layer but the background too.
+        let fore = |f: &Font, i: usize| f.bounds(i).map(|b| (dec(b.0), dec(b.1), dec(b.2), dec(b.3)));
+        let union = |a: Option<(f64, f64, f64, f64)>, b: Option<(f64, f64, f64, f64)>| match (a, b) {
+            (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
+            (a, b) => a.or(b),
+        };
+        let of_layer = |f: &Font, i: usize, li: i64| -> Option<(f64, f64, f64, f64)> {
+            if li == 1 {
+                return fore(f, i);
+            }
+            let l = api_glyph::load_layer(f, &f.glyphs[i], li)?;
+            (!l.to_core().is_empty()).then(|| l.boundingBox())
+        };
+        let b = match layer {
+            Some(layer) => self.with(|f, i| api_glyph::layer_arg_pub(f, &layer).map(|li| of_layer(f, i, li)))??,
+            None => self.with(|f, i| (2..2 + f.layer_names().len() as i64).fold(fore(f, i), |acc, li| union(acc, of_layer(f, i, li))))?,
+        };
+        Ok(b.unwrap_or((0.0, 0.0, 0.0, 0.0)))
     }
     #[pyo3(signature = (matrix, flags = None))]
     fn transform(&self, matrix: (f64, f64, f64, f64, f64, f64), flags: Option<Bound<'_, PyAny>>) -> PyResult<()> {
@@ -1285,11 +1312,40 @@ impl PyFont {
     #[getter]
     fn fullname(&self) -> String {
         let s = self.f.lock().unwrap();
-        format!("{} {}", s.font.info.family, s.font.info.style)
+        s.font.extra.lib.get(&format!("{}fullname", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_string).map(str::to_string).unwrap_or_else(|| format!("{} {}", s.font.info.family, s.font.info.style))
+    }
+    #[setter]
+    fn set_fullname(&self, v: String) {
+        let mut s = self.f.lock().unwrap();
+        s.font.extra.lib.insert(format!("{}fullname", fontworks_core::ATTR_PREFIX), plist::Value::String(v.clone()));
+        fontworks_core::fontinfo::set(&mut s.font, "openTypeNamePreferredFamilyName", None);
+        let _ = v;
     }
     #[getter]
     fn em(&self) -> f64 {
         self.f.lock().unwrap().font.info.units_per_em as f64
+    }
+    /// Scales the font to a new em, as FontForge's em setter does.
+    #[setter]
+    fn set_em(&self, em: f64) {
+        let mut s = self.f.lock().unwrap();
+        let k = em as f32 / s.font.info.units_per_em;
+        if (k - 1.0).abs() < 1e-6 {
+            return;
+        }
+        s.font.glyphs.iter_mut().for_each(|g| {
+            fontworks_core::ops::transform(g, [k, 0.0, 0.0, k, 0.0, 0.0]);
+            g.advance *= k;
+            g.height = g.height.map(|h| h * k);
+            g.anchors.iter_mut().for_each(|a| (a.x, a.y) = (a.x * k, a.y * k));
+            g.edited = true;
+        });
+        let mut info = s.font.info.clone();
+        info.units_per_em = em as f32;
+        for v in [&mut info.typo_ascender, &mut info.typo_descender, &mut info.typo_line_gap, &mut info.hhea_ascender, &mut info.hhea_descender, &mut info.hhea_line_gap, &mut info.win_ascent, &mut info.win_descent, &mut info.cap_height, &mut info.x_height] {
+            *v *= k;
+        }
+        s.font.set_info(info);
     }
     #[getter]
     fn ascent(&self) -> f64 {
@@ -1330,7 +1386,7 @@ impl PyFont {
                 let id = d.get("nameID")?.as_signed_integer()?;
                 let lang = d.get("languageID")?.as_signed_integer()?;
                 let name = ["Copyright", "Family", "SubFamily", "UniqueID", "Fullname", "Version", "PostScriptName", "Trademark", "Manufacturer", "Designer", "Descriptor", "Vendor URL", "Designer URL", "License", "License URL", "", "Preferred Family", "Preferred Styles", "Compatible Full", "Sample Text", "CID findfont Name", "WWS Family", "WWS Subfamily"].get(id as usize).map_or(id.to_string(), |n| n.to_string());
-                Some((if lang == 0x409 { "English (US)".to_string() } else { format!("{lang:#x}") }, name, d.get("string")?.as_string()?.to_string()))
+                Some((langs::LANGUAGES.iter().find(|(_, id)| *id as i64 == lang).map_or(format!("{lang:#x}"), |(n, _)| n.to_string()), name, d.get("string")?.as_string()?.to_string()))
             }))
             .collect()
     }
@@ -1438,7 +1494,9 @@ impl PyFont {
         let (made, _) = fontworks_core::compare::interpolate(&self.f.lock().unwrap().font, &other, fraction as f32);
         Ok(PyFont { f: shared(made) })
     }
-    fn mergeFeature(&self, file: PathBuf) -> PyResult<()> {
+    #[pyo3(signature = (file, ignore_invalid = false))]
+    fn mergeFeature(&self, file: PathBuf, ignore_invalid: bool) -> PyResult<()> {
+        let _ = ignore_invalid;
         let fea = std::fs::read_to_string(&file).map_err(err)?;
         let mut s = self.f.lock().unwrap();
         s.font.features.push('\n');
@@ -1494,8 +1552,11 @@ impl PyFont {
         s.font.programs = Some(p);
         Ok(())
     }
-    #[pyo3(signature = (angle = 13.0))]
-    fn italicize(&self, angle: f64) {
+    /// Slants the font; FontForge's keyword options (condensing, serif
+    /// and stem changes) are taken, and `italic_angle` sets the slant.
+    #[pyo3(signature = (angle = None, **kw))]
+    fn italicize(&self, angle: Option<f64>, kw: Option<&Bound<'_, PyDict>>) {
+        let angle = angle.or_else(|| kw.and_then(|k| k.get_item("italic_angle").ok().flatten()).and_then(|v| v.extract().ok())).unwrap_or(-13.0).abs();
         let mut s = self.f.lock().unwrap();
         let (glyphs, info) = fontworks_core::italic::italicize(&s.font, angle as f32);
         s.font.glyphs = glyphs;
@@ -1646,6 +1707,7 @@ fn noop(args: &Bound<'_, PyTuple>) {
 // ---------------------------------------------------------------- psMat
 
 mod api_font;
+mod langs;
 mod api_more;
 mod api_glyph;
 mod api_module;

@@ -261,10 +261,8 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     let info = Info {
         family: header.get("FamilyName").map_or("", |s| s.trim()).to_string(),
         style: if style == "Medium" || style == "Book" || style == "Normal" { "Regular" } else { style }.to_string(),
-        version: header.get("Version").map_or("1.000".to_string(), |v| {
-            let (a, b) = v.trim().split_once('.').unwrap_or((v.trim(), "0"));
-            format!("{}.{:0>3}", a.trim_start_matches('0').parse::<u32>().unwrap_or(1), b.chars().filter(char::is_ascii_digit).take(3).collect::<String>())
-        }),
+        // The version string as FontForge keeps it.
+        version: header.get("Version").map_or("1.000".to_string(), |v| v.trim().to_string()),
         postscript_name: header.get("FontName").map_or("", |s| s.trim()).to_string(),
         designer: String::new(),
         copyright: header.get("Copyright").map_or("", |s| s.trim()).to_string(),
@@ -299,6 +297,17 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         },
     };
 
+    // Layers past the foreground: `Layer: index quadratic "name" background`.
+    let layer_names: BTreeMap<i64, String> = lines
+        .iter()
+        .take_while(|l| !l.starts_with("BeginChars:"))
+        .filter_map(|l| l.strip_prefix("Layer: "))
+        .filter_map(|l| {
+            let idx: i64 = l.split_whitespace().next()?.parse().ok()?;
+            let name = l.split('"').nth(1)?.to_string();
+            (idx >= 2).then_some((idx, name))
+        })
+        .collect();
     // Glyph blocks: StartChar … EndChar.
     let mut raws: Vec<Raw> = Vec::new();
     let mut i = 0;
@@ -316,6 +325,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         // The foreground: old files put splines right after `Fore`; newer
         // ones wrap them in SplineSet … EndSplineSet, possibly under `Layer: 1`.
         let mut fore: Vec<&str> = Vec::new();
+        let mut others: BTreeMap<i64, Vec<&str>> = BTreeMap::new();
         let mut in_fore = false;
         let mut layer = 1;
         block.iter().for_each(|l| {
@@ -415,6 +425,9 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                 }
                 _ => {}
             }
+            // Spline lines start with a coordinate; keyword lines such as
+            // `Ligature2: … f l` can also contain a lone m, l or c.
+            let spline = l.split_whitespace().next().is_some_and(|t| t.parse::<f32>().is_ok()) && l.split_whitespace().any(|t| t == "m" || t == "l" || t == "c");
             if l.starts_with("Layer: ") {
                 layer = l[7..].trim().parse().unwrap_or(1);
                 in_fore = layer == 1;
@@ -423,17 +436,22 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                 layer = 1;
             } else if *l == "Back" {
                 in_fore = false;
-            } else if in_fore
-                && layer == 1
-                // Spline lines start with a coordinate; keyword lines such as
-                // `Ligature2: … f l` can also contain a lone m, l or c.
-                && l.split_whitespace().next().is_some_and(|t| t.parse::<f32>().is_ok())
-                && l.split_whitespace().any(|t| t == "m" || t == "l" || t == "c")
-            {
+                layer = 0;
+            } else if in_fore && layer == 1 && spline {
                 fore.push(l);
+            } else if layer != 1 && spline {
+                others.entry(layer).or_default().push(l);
             }
         });
         raw.glyph.contours = splines(&fore, quadratic);
+        others.iter().for_each(|(li, ls)| {
+            let c = splines(ls, quadratic);
+            if *li == 0 {
+                raw.glyph.background = c;
+            } else if let Some(name) = layer_names.get(li) {
+                raw.glyph.layers.insert(name.clone(), c);
+            }
+        });
         raws.push(raw);
         i = end + 1;
     }
@@ -470,8 +488,22 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     let glyphs: Vec<Glyph> = raws.into_iter().map(|r| r.glyph).collect();
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::new(pairs, BTreeMap::new()));
     font.vkerning = Kerning::new(vpairs, BTreeMap::new());
+    font.layers = layer_names.values().cloned().collect();
+    lines.iter().take_while(|l| !l.starts_with("BeginChars:")).filter_map(|l| l.strip_prefix("Layer: ")).for_each(|l| {
+        let t: Vec<&str> = l.split_whitespace().collect();
+        if let (Some(idx), Some(name)) = (t.first().and_then(|v| v.parse::<i64>().ok()), l.split('"').nth(1)) {
+            let q = t.get(1) == Some(&"1");
+            let bg = l.rsplit('"').next().and_then(|r| r.split_whitespace().next()) == Some("1");
+            if idx >= 2 {
+                font.extra.lib.insert(format!("{}layer.{name}", crate::ufo::ATTR_PREFIX), plist::Value::Array(vec![plist::Value::Boolean(q), plist::Value::Boolean(bg)]));
+            }
+        }
+    });
     // The encoding, the font comment and the font's pickled data.
     let attr = |k: &str| format!("{}{k}", crate::ufo::ATTR_PREFIX);
+    if let Some(r) = header.get("sfntRevision").and_then(|v| u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok()) {
+        font.extra.lib.insert(attr("sfntRevision"), plist::Value::Real(r as f64 / 65536.0));
+    }
     if let Some(e) = header.get("Encoding") {
         font.extra.lib.insert(attr("encoding"), plist::Value::String(e.trim().to_string()));
     }
@@ -695,6 +727,9 @@ pub fn write(font: &Font) -> String {
     }
     if let Some(d) = attr("persistent").and_then(plist::Value::as_data) {
         o += &pickled(d);
+    }
+    if let Some(r) = attr("sfntRevision").and_then(|v| v.as_real()) {
+        o += &format!("sfntRevision: 0x{:08x}\n", (r * 65536.0).floor() as u32);
     }
     let encoding = attr("encoding").and_then(plist::Value::as_string).unwrap_or("Original");
     o += &format!("Encoding: {encoding}\nUnicodeInterp: none\nNameList: AGL For New Fonts\nDisplaySize: -48\nAntiAlias: 1\nFitToEm: 0\n");

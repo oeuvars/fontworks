@@ -35,7 +35,13 @@ pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), St
         "ttf" | "gai" => ttf()?,
         "otf" => ufo().and_then(|(u, _g)| crate::cff_write::otf(&u))?,
         "ttc" => crate::sfnt::collection(&[ttf()?])?,
-        "woff" => crate::sfnt::woff(&ttf()?)?,
+        "woff" => {
+            let mut w = crate::sfnt::woff(&ttf()?)?;
+            let (major, minor) = crate::fontinfo::woff_version(font);
+            w[20..22].copy_from_slice(&major.to_be_bytes());
+            w[22..24].copy_from_slice(&minor.to_be_bytes());
+            w
+        }
         "woff2" => ttf2woff2::encode(&ttf()?, ttf2woff2::BrotliQuality::default()).map_err(|e| e.to_string())?,
         "cff" => ufo().and_then(|(u, _g)| crate::cff_write::bare(&u))?,
         "svg" => crate::svgfont::save(font).into_bytes(),
@@ -67,6 +73,8 @@ pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), St
         "pdf" => crate::print::pdf(font, &crate::print::Sheet::FontDisplay { size: 18.0 }),
         other => return Err(format!("no output format for .{other}")),
     };
+    // head.fontRevision follows FontForge's reading of the version.
+    let bytes = if ["ttf", "otf", "gai", "otb"].contains(&ext.as_str()) && !name.ends_with(".strikes.ttf") { crate::sfnt::with_revision(&bytes, crate::fontinfo::head_revision(font))? } else { bytes };
     // Preserved tables go into every sfnt FontForge would put them in.
     let bytes = if font.extra.tables.is_empty() || !["ttf", "otf", "gai", "otb"].contains(&ext.as_str()) { bytes } else { crate::sfnt::with_tables(&bytes, &font.extra.tables)? };
     std::fs::write(path, bytes).map_err(|e| e.to_string())

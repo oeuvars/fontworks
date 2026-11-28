@@ -262,6 +262,10 @@ impl PyFont {
             "cvt" => Py::new(py, crate::api_glyph::PyCvt { f: self.f.clone() })?.into_any(),
             "private" => Py::new(py, crate::api_glyph::PyPrivate { f: self.f.clone() })?.into_any(),
             "layers" => Py::new(py, crate::api_glyph::PyLayerInfoArray { f: self.f.clone() })?.into_any(),
+            "markSets" => match self.lib("markSets") {
+                Some(v) => to_py(py, &v)?,
+                None => py.None(),
+            },
             "markClasses" => {
                 let marks = lookups::mark_classes(&self.f.lock().unwrap().font);
                 if marks.is_empty() {
@@ -304,6 +308,7 @@ impl PyFont {
             }
             "loadState" | "privateState" => 0i64.into_pyobject(py)?.into_any().unbind(),
             "isnew" => PyBool::new(py, self.f.lock().unwrap().new).to_owned().into_any().unbind(),
+            "onlybitmaps" if self.lib("onlybitmaps").is_some() => to_py(py, &self.lib("onlybitmaps").unwrap())?,
             "onlybitmaps" => {
                 let s = self.f.lock().unwrap();
                 PyBool::new(py, !s.font.strikes.is_empty() && s.font.glyphs.iter().all(|g| g.contours.is_empty() && g.components.is_empty())).to_owned().into_any().unbind()
@@ -343,7 +348,7 @@ impl PyFont {
                         "macstyle" => (-1i64).into_pyobject(py)?.into_any().unbind(),
                         "design_size" | "strokewidth" => 0.0f64.into_pyobject(py)?.into_any().unbind(),
                         "strokedfont" | "multilayer" | "hhea_ascent_add" | "hhea_descent_add" | "os2_typoascent_add" | "os2_typodescent_add" | "os2_winascent_add" | "os2_windescent_add" => PyBool::new(py, false).to_owned().into_any().unbind(),
-                        "style_set_names" | "markSets" => PyTuple::empty(py).into_any().unbind(),
+                        "style_set_names" => PyTuple::empty(py).into_any().unbind(),
                         _ => py.None(),
                     }
                 }
@@ -366,6 +371,14 @@ impl PyFont {
         };
         let text = |v: &Bound<'_, PyAny>| -> PyResult<Option<Value>> { Ok(if v.is_none() { None } else { Some(Value::String(v.extract::<String>()?)) }) };
         match name {
+            "sfnt_names" => {
+                // Replaces every name record not kept in the font info.
+                fontinfo::set(&mut self.f.lock().unwrap().font, "openTypeNameRecords", None);
+                for e in v.try_iter()? {
+                    let e = e?;
+                    self.appendSFNTName(&e.get_item(0)?, &e.get_item(1)?, e.get_item(2)?.extract()?)?;
+                }
+            }
             "os2_vendor" => {
                 let mut vendor: String = v.extract()?;
                 vendor.truncate(4);
@@ -501,7 +514,7 @@ impl PyFont {
                 self.f.lock().unwrap().font.programs.get_or_insert_with(Default::default).cvt = cvt;
             }
             "markClasses" | "markSets" => {
-                let list = if v.is_none() {
+                let list = if v.is_none() || v.len().unwrap_or(0) == 0 {
                     Vec::new()
                 } else {
                     v.try_iter()?
@@ -549,7 +562,8 @@ impl PyFont {
                     lookups::sync(&mut self.f.lock().unwrap().font);
                 }
             }
-            "isnew" | "onlybitmaps" | "iscid" | "is_cid" | "cidsubfontcnt" | "cidsubfontnames" | "sfd_path" | "loadState" | "privateState" | "gsub_lookups" | "gpos_lookups" | "math" | "layers" | "private" => {
+            "onlybitmaps" => self.set_lib("onlybitmaps", Some(Value::Boolean(v.is_truthy()?))),
+            "isnew" | "iscid" | "is_cid" | "cidsubfontcnt" | "cidsubfontnames" | "sfd_path" | "loadState" | "privateState" | "gsub_lookups" | "gpos_lookups" | "math" | "layers" | "private" => {
                 return Err(PyAttributeError::new_err(format!("{name} is read only")));
             }
             _ => return Ok(false),
@@ -628,6 +642,19 @@ impl PyFont {
         }
         generic_setattr(slf.as_any(), name, &value)
     }
+    fn __delattr__(&self, name: &str) -> PyResult<()> {
+        match name {
+            "markClasses" | "markSets" | "temporary" | "userdata" | "persistent" | "persistant" | "comment" | "fontlog" => {
+                let py_none = Python::attach(|py| py.None().into_bound(py).unbind());
+                Python::attach(|py| self.set_attr(name, py_none.bind(py)))?;
+                if name.starts_with("persist") || name == "temporary" || name == "userdata" {
+                    self.f.lock().unwrap().objects.remove(if name == "persistant" { "persistent" } else { name });
+                }
+                Ok(())
+            }
+            other => Err(PyAttributeError::new_err(format!("cannot delete {other}"))),
+        }
+    }
     fn __enter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
@@ -643,7 +670,10 @@ impl PyFont {
     fn appendSFNTName(&self, lang: &Bound<'_, PyAny>, strid: &Bound<'_, PyAny>, string: String) -> PyResult<()> {
         let lang_id: i64 = match lang.extract::<i64>() {
             Ok(l) => l,
-            Err(_) => if lang.extract::<String>()?.starts_with("English (US)") { 0x409 } else { return Err(PyValueError::new_err("unknown language")) },
+            Err(_) => {
+                let l: String = lang.extract()?;
+                crate::langs::LANGUAGES.iter().find(|(n, _)| *n == l).map(|(_, id)| *id as i64).ok_or_else(|| PyValueError::new_err(format!("Unknown language {l}")))?
+            }
         };
         let id: usize = match strid.extract::<usize>() {
             Ok(i) => i,

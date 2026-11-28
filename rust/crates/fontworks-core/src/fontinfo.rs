@@ -132,3 +132,44 @@ pub fn seed(font: &Font, info: &mut norad::FontInfo) {
         *info = i;
     }
 }
+
+/// The number a version string gives, as FontForge reads it for
+/// head.fontRevision: the first number in it, if it fits 16.16.
+pub fn version_number(version: &str) -> Option<f64> {
+    let start = version.find(|c: char| c.is_ascii_digit())?;
+    let rest = &version[start..];
+    // C's strtod also takes hex floats and exponents; anything it would
+    // read past 16.16 does not fit.
+    if rest.starts_with("0x") || rest.starts_with("0X") {
+        return None;
+    }
+    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-')).unwrap_or(rest.len());
+    let v: f64 = rest[..end].trim_end_matches(['e', 'E', '+', '-']).parse().ok()?;
+    (v.is_finite() && v < 32768.0).then_some(v)
+}
+
+/// head.fontRevision as FontForge writes it: the font's sfntRevision when
+/// set, else the version's number, else 1.0; truncated to 16.16.
+pub fn head_revision(font: &Font) -> u32 {
+    let set = font.extra.lib.get(&format!("{}sfntRevision", crate::ufo::ATTR_PREFIX)).and_then(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)));
+    let v = set.or_else(|| version_number(&font.info.version)).unwrap_or(1.0);
+    ((v * 65536.0).floor().clamp(0.0, 0x7fff_ffff as f64)) as u32
+}
+
+/// The WOFF header's version: woffMajorVersion/woffMinorVersion when set,
+/// else the version string's number read as major.minor, else 1.0.
+pub fn woff_version(font: &Font) -> (u16, u16) {
+    let int = |k: &str| get(font, k).and_then(|v| v.as_signed_integer());
+    if let (Some(a), Some(b)) = (int("woffMajorVersion"), int("woffMinorVersion")) {
+        return (a as u16, b as u16);
+    }
+    let v = &font.info.version;
+    if version_number(v).is_some() {
+        let start = v.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
+        let num: String = v[start..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        let (a, b) = num.split_once('.').unwrap_or((&num, "0"));
+        let digits = |t: &str| t.chars().take_while(char::is_ascii_digit).collect::<String>().parse::<u32>().unwrap_or(0).min(65535) as u16;
+        return (digits(a), digits(b));
+    }
+    (1, 0)
+}

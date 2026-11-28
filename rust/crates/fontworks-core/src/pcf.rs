@@ -193,7 +193,7 @@ pub fn read(b: &[u8]) -> Option<Strike> {
                 ("FONT_DESCENT", 0) => descent = value,
                 ("PIXEL_SIZE", 0) => ppem = value,
                 ("FAMILY_NAME", 1) => family = text(value),
-                ("FONT_VERSION", 1) => version = text(value),
+                ("FONT_VERSION", 1) => version = text(value).chars().take_while(|_| true).collect::<String>(),
                 _ => {}
             }
         });
@@ -264,6 +264,10 @@ pub fn read(b: &[u8]) -> Option<Strike> {
             Some((name, ch, Bitmap { left: lsb, top: asc, advance: width.max(0) as u32, rows }))
         })
         .collect();
+    // A version spanning lines is not one FontForge keeps.
+    if version.contains(['\r', '\n']) {
+        version.clear();
+    }
     Some(Strike { ppem: if ppem > 0 { ppem as u16 } else { (ascent + descent).max(1) as u16 }, ascent, descent, family, glyphs, version })
 }
 

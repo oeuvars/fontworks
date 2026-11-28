@@ -74,6 +74,10 @@ fn tables_of(font: &FontRef) -> Vec<(Tag, Vec<u8>)> {
 
 /// WOFF 1: each table zlib-compressed when that makes it smaller.
 pub fn woff(sfnt: &[u8]) -> Result<Vec<u8>, String> {
+    // The checksum adjustment must be the one of the sfnt WOFF readers
+    // rebuild: tables sorted by tag, each padded, right after the directory.
+    let canonical = assemble(be32(sfnt, 0)?, tables_of(&FontRef::new(sfnt).map_err(|e| e.to_string())?));
+    let sfnt = &canonical[..];
     let font = FontRef::new(sfnt).map_err(|e| e.to_string())?;
     let mut tables = tables_of(&font);
     tables.sort_by_key(|t| t.0);
@@ -91,7 +95,15 @@ pub fn woff(sfnt: &[u8]) -> Result<Vec<u8>, String> {
         dir.extend(((start + data.len()) as u32).to_be_bytes());
         dir.extend((stored.len() as u32).to_be_bytes());
         dir.extend((raw.len() as u32).to_be_bytes());
-        dir.extend(checksum(raw).to_be_bytes());
+        // head's checksum is taken with checkSumAdjustment zeroed.
+        let sum = if *tag == Tag::new(b"head") && raw.len() >= 12 {
+            let mut h = raw.clone();
+            h[8..12].copy_from_slice(&[0; 4]);
+            checksum(&h)
+        } else {
+            checksum(raw)
+        };
+        dir.extend(sum.to_be_bytes());
         data.extend(stored);
         pad4(&mut data);
         Ok::<_, String>(())
@@ -546,5 +558,13 @@ pub fn with_tables(sfnt: &[u8], extra: &std::collections::BTreeMap<String, Vec<u
         tables.push((t, data.clone()));
     });
     tables.sort_by_key(|(t, _)| *t);
+    Ok(assemble(be32(sfnt, 0)?, tables))
+}
+
+/// The sfnt with head.fontRevision set to `fixed` (16.16).
+pub fn with_revision(sfnt: &[u8], fixed: u32) -> Result<Vec<u8>, String> {
+    let src = FontRef::new(sfnt).map_err(|e| e.to_string())?;
+    let mut tables = tables_of(&src);
+    tables.iter_mut().filter(|(t, d)| *t == Tag::new(b"head") && d.len() >= 8).for_each(|(_, d)| d[4..8].copy_from_slice(&fixed.to_be_bytes()));
     Ok(assemble(be32(sfnt, 0)?, tables))
 }

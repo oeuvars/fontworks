@@ -61,6 +61,10 @@ fn set_layer_of(font: &Font, g: &mut Glyph, i: i64, c: Vec<Contour>) -> PyResult
     Ok(())
 }
 
+pub fn layer_arg_pub(font: &Font, o: &Bound<'_, PyAny>) -> PyResult<i64> {
+    layer_arg(font, o)
+}
+
 fn layer_arg(font: &Font, o: &Bound<'_, PyAny>) -> PyResult<i64> {
     match o.extract::<i64>() {
         Ok(i) => Ok(i),
@@ -266,7 +270,7 @@ impl PyGlyph {
                 s.glyph_objects.get(&(self.name.clone(), k.to_string())).map_or_else(|| py.None(), |o| o.clone_ref(py))
             }
             "activeLayer" => obj(py, s.active_layer)?,
-            "anchorPointsWithSel" => obj(py, PyTuple::new(py, g.anchors.iter().map(|a| (a.name.trim_start_matches('_').to_string(), if a.name.starts_with('_') { "mark" } else { "base" }, a.x as f64, a.y as f64, false)))?)?,
+            "anchorPointsWithSel" => obj(py, PyTuple::new(py, g.anchors.iter().map(|a| (a.name.trim_start_matches('_').to_string(), if a.name.starts_with('_') { "mark" } else { "base" }, dec(a.x), dec(a.y), false)))?)?,
             "codepoint" => g.unicode().map_or_else(|| Ok(py.None()), |c| obj(py, format!("U+{:04X}", c as u32)))?,
             "altuni" => {
                 if g.unicodes.len() < 2 {
@@ -509,7 +513,7 @@ impl PyGlyph {
         slf.borrow().edit(|_, g, _| {
             out = geometry::nonlinear(&mut g.contours, &xexpr, &yexpr).and_then(|_| {
                 g.anchors.iter_mut().try_for_each(|a| {
-                    let (x, y) = (a.x as f64, a.y as f64);
+                    let (x, y) = (dec(a.x), dec(a.y));
                     let clamp = |v: f64| v.clamp(-32768.0, 32767.0) as f32;
                     a.x = clamp(geometry::eval(&xexpr, x, y)?);
                     a.y = clamp(geometry::eval(&yexpr, x, y)?);
@@ -540,12 +544,12 @@ impl PyGlyph {
     }
     #[pyo3(signature = (y1, y2 = None))]
     fn xBoundsAtY(&self, py: Python<'_>, y1: f64, y2: Option<f64>) -> PyResult<Py<PyAny>> {
-        let b = self.with(|f, i| geometry::bounds_at(&f.glyphs[i].contours, true, y1, y2))?;
+        let b = self.with(|f, i| geometry::bounds_at(&all_ink(f, i), true, y1, y2))?;
         b.map_or_else(|| Ok(py.None()), |b| obj(py, b))
     }
     #[pyo3(signature = (x1, x2 = None))]
     fn yBoundsAtX(&self, py: Python<'_>, x1: f64, x2: Option<f64>) -> PyResult<Py<PyAny>> {
-        let b = self.with(|f, i| geometry::bounds_at(&f.glyphs[i].contours, false, x1, x2))?;
+        let b = self.with(|f, i| geometry::bounds_at(&all_ink(f, i), false, x1, x2))?;
         b.map_or_else(|| Ok(py.None()), |b| obj(py, b))
     }
     #[pyo3(signature = (force = false))]
@@ -1764,4 +1768,13 @@ fn spiro_char(c: i64) -> &'static str {
         6 => "{",
         _ => "}",
     }
+}
+
+/// Every outline a glyph draws, as FontForge measures it: the foreground
+/// with references resolved and the layers past the background.
+fn all_ink(f: &Font, i: usize) -> Vec<Contour> {
+    let mut g = f.glyphs[i].clone();
+    fontworks_core::ops::decompose(f, &mut g);
+    g.contours.extend(g.layers.values().flatten().cloned());
+    g.contours
 }
