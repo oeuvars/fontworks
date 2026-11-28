@@ -313,7 +313,7 @@ pub fn strip(features: &str) -> String {
 pub fn sync(font: &mut Font) {
     let rest = strip(&font.features);
     let marks = mark_classes(font);
-    let text = to_fea(&font.lookups, &marks) + size_feature(font).as_str();
+    let text = to_fea(&font.lookups, &marks) + size_feature(font).as_str() + style_set_names(font).as_str();
     font.features = if text.is_empty() {
         rest
     } else {
@@ -350,6 +350,45 @@ fn size_feature(font: &Font) -> String {
         out += &format!("    parameters {} 0;\n", dp(design));
     }
     out + "} size;\n"
+}
+
+/// Names of stylistic sets and character variants (font.style_set_names)
+/// as featureNames and cvParameters blocks.
+fn style_set_names(font: &Font) -> String {
+    let Some(entries) = font.extra.lib.get(&format!("{}style_set_names", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_array) else { return String::new() };
+    let esc = |t: &str| t.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut tags: Vec<String> = Vec::new();
+    entries.iter().filter_map(|e| e.as_array()?.get(1)?.as_string().map(str::to_string)).for_each(|t| {
+        if !tags.contains(&t) {
+            tags.push(t);
+        }
+    });
+    tags.iter()
+        .map(|tag| {
+            let mine: Vec<(i64, &plist::Value)> = entries.iter().filter_map(|e| {
+                let e = e.as_array()?;
+                (e.get(1)?.as_string()? == tag).then(|| Some((e.first()?.as_signed_integer()?, e.get(2)?))).flatten()
+            }).collect();
+            let names = |pick: &dyn Fn(&plist::Value) -> Option<String>| -> String {
+                mine.iter().filter_map(|(lang, v)| pick(v).filter(|t| !t.is_empty()).map(|t| format!("        name 3 1 {lang:#x} \"{}\";\n", esc(&t)))).collect()
+            };
+            if tag.starts_with("ss") {
+                format!("feature {tag} {{\n    featureNames {{\n{}    }};\n}} {tag};\n", names(&|v| v.as_string().map(str::to_string)))
+            } else {
+                let part = |k: usize| move |v: &plist::Value| v.as_array().and_then(|a| a.get(k)).and_then(|x| x.as_string()).map(str::to_string);
+                let label = names(&part(0));
+                let tip = names(&part(1));
+                let sample = names(&part(2));
+                let mut body = String::new();
+                for (kw, text) in [("FeatUILabelNameID", label), ("FeatUITooltipTextNameID", tip), ("SampleTextNameID", sample)] {
+                    if !text.is_empty() {
+                        body += &format!("    {kw} {{\n{text}    }};\n");
+                    }
+                }
+                if body.is_empty() { String::new() } else { format!("feature {tag} {{\n    cvParameters {{\n{body}    }};\n}} {tag};\n") }
+            }
+        })
+        .collect()
 }
 
 /// Mark classes as `font.markClasses` sets them (font lib).

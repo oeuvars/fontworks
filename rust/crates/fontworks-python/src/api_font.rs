@@ -266,6 +266,28 @@ impl PyFont {
             "cvt" => Py::new(py, crate::api_glyph::PyCvt { f: self.f.clone() })?.into_any(),
             "private" => Py::new(py, crate::api_glyph::PyPrivate { f: self.f.clone() })?.into_any(),
             "layers" => Py::new(py, crate::api_glyph::PyLayerInfoArray { f: self.f.clone() })?.into_any(),
+            "style_set_names" => {
+                let stored = self.lib("style_set_names").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                let items = stored.iter().filter_map(|e| {
+                    let e = e.as_array()?;
+                    let lang = e.first()?.as_signed_integer()?;
+                    let lang_obj: Py<PyAny> = match crate::langs::LANGUAGES.iter().find(|(_, id)| *id as i64 == lang) {
+                        Some((n, _)) => n.into_pyobject(py).ok()?.into_any().unbind(),
+                        None => lang.into_pyobject(py).ok()?.into_any().unbind(),
+                    };
+                    // A cv's empty strings stand for None.
+                    let none_if_empty = |v: &Value| -> Py<PyAny> { match v.as_string() { Some("") | None => py.None(), Some(t) => t.into_pyobject(py).unwrap().into_any().unbind() } };
+                    let value: Py<PyAny> = match e.get(2)? {
+                        Value::Array(cv) => {
+                            let params: Vec<Py<PyAny>> = cv.get(3).and_then(Value::as_array).map_or_else(Vec::new, |p| p.iter().map(none_if_empty).collect());
+                            PyTuple::new(py, [none_if_empty(cv.first()?), none_if_empty(cv.get(1)?), none_if_empty(cv.get(2)?), PyTuple::new(py, params).ok()?.into_any().unbind(), py.None()]).ok()?.into_any().unbind()
+                        }
+                        other => to_py(py, other).ok()?,
+                    };
+                    Some(PyTuple::new(py, [lang_obj, to_py(py, e.get(1)?).ok()?, value]).ok()?)
+                });
+                tuple_of(py, items.collect::<Vec<_>>())?
+            }
             "markSets" => match self.lib("markSets") {
                 Some(v) => to_py(py, &v)?,
                 None => py.None(),
@@ -527,6 +549,11 @@ impl PyFont {
             "cvt" => {
                 let cvt: Vec<i16> = v.extract()?;
                 self.f.lock().unwrap().font.programs.get_or_insert_with(Default::default).cvt = cvt;
+            }
+            "style_set_names" => {
+                let stored = style_set_names(v)?;
+                self.set_lib("style_set_names", (!stored.is_empty()).then_some(Value::Array(stored)));
+                lookups::sync(&mut self.f.lock().unwrap().font);
             }
             "markClasses" | "markSets" => {
                 let list = if v.is_none() || v.len().unwrap_or(0) == 0 {
@@ -1573,4 +1600,83 @@ impl PyFont {
             _ => 0,
         }).collect()
     }
+}
+
+/// Validates FontForge's style set and character variant names:
+/// (language, ssNN or cvNN, name or a cv's five-tuple), with its messages.
+fn style_set_names(v: &Bound<'_, PyAny>) -> PyResult<Vec<Value>> {
+    let terr = |m: &str| PyErr::new::<PyTypeError, _>(m.to_string());
+    let verr = |m: &str| PyValueError::new_err(m.to_string());
+    if !v.is_instance_of::<PyTuple>() {
+        return Err(terr("Style set names must be set as a tuple."));
+    }
+    let mut out: Vec<(i64, String, Value, String)> = Vec::new();
+    for spec in v.try_iter()? {
+        let spec = spec?;
+        if !spec.is_instance_of::<PyTuple>() {
+            return Err(terr("Style set name specification must be a tuple."));
+        }
+        if spec.len()? != 3 {
+            return Err(verr("Style set name specification must have 3 elements (language, style set and name)."));
+        }
+        let lang = spec.get_item(0)?;
+        let lang_id: i64 = if let Ok(n) = lang.extract::<String>() {
+            crate::langs::LANGUAGES.iter().find(|(l, _)| *l == n).map(|(_, id)| *id as i64).ok_or_else(|| verr("The first element of a style set name specification must be a valid language name if it is a string."))?
+        } else {
+            let id: i64 = lang.extract()?;
+            if !crate::langs::LANGUAGES.iter().any(|(_, x)| *x as i64 == id) {
+                return Err(verr("The first element of a style set name specification must be a valid language id if it is an integer."));
+            }
+            id
+        };
+        let tag: String = spec.get_item(1)?.extract().map_err(|_| terr("The second element of a style set name specification must be a string."))?;
+        let num = tag.get(2..).filter(|n| n.len() == 2 && n.chars().all(|c| c.is_ascii_digit())).and_then(|n| n.parse::<u32>().ok());
+        let valid = match (tag.get(..2), num) {
+            (Some("ss"), Some(n)) => (1..=20).contains(&n),
+            (Some("cv"), Some(n)) => (1..=99).contains(&n),
+            _ => false,
+        };
+        if !valid {
+            return Err(verr("The second element of a style set name specification must be a valid style set or character variation tag."));
+        }
+        let third = spec.get_item(2)?;
+        let (value, label) = if tag.starts_with("ss") {
+            let t: String = third.extract().map_err(|_| terr("The third element of a style set name specification must be a string."))?;
+            (Value::String(t.clone()), t)
+        } else {
+            if !third.is_instance_of::<PyTuple>() {
+                return Err(terr("The third element of a character variant name specification must be a tuple."));
+            }
+            if third.len()? != 5 {
+                return Err(verr("The third element of a character variant name specification must have 5 elements (feature name, tooltip text, sample text, tuple of parameter labels and characters)."));
+            }
+            let opt = |k: usize, what: &str| -> PyResult<Value> {
+                let x = third.get_item(k)?;
+                if x.is_none() {
+                    return Ok(Value::String(String::new()));
+                }
+                x.extract::<String>().map(Value::String).map_err(|_| terr(&format!("The {what} element of the third element of a character variant name specification must be a string or None.")))
+            };
+            let (name, tip, sample) = (opt(0, "first")?, opt(1, "second")?, opt(2, "third")?);
+            let params = third.get_item(3)?;
+            if !params.is_instance_of::<PyTuple>() {
+                return Err(terr("The fourth element of the third element of a character variant name specification must be a tuple."));
+            }
+            let params: Vec<Value> = params.try_iter()?.map(|p| {
+                let p = p?;
+                if p.is_none() { Ok(Value::String(String::new())) } else { p.extract::<String>().map(Value::String).map_err(|_| terr("All elements of the fourth element of the third element of a character variant name specification must be a string or None.")) }
+            }).collect::<PyResult<_>>()?;
+            if !third.get_item(4)?.is_none() {
+                return Err(terr("The fifth element of the third element of a character variant name specification is reserved and must be None."));
+            }
+            let label = name.as_string().unwrap_or_default().to_string();
+            (Value::Array(vec![name, tip, sample, Value::Array(params), Value::String(String::new())]), label)
+        };
+        if let Some(prev) = out.iter().find(|e| e.0 == lang_id && e.1 == tag) {
+            let lang_name = crate::langs::LANGUAGES.iter().find(|(_, x)| *x as i64 == lang_id).map_or(lang_id.to_string(), |(n, _)| n.to_string());
+            return Err(verr(&format!("The feature {tag} is named twice in language {lang_name}:\n  {}\n  {label}", prev.3)));
+        }
+        out.push((lang_id, tag, value, label));
+    }
+    Ok(out.into_iter().map(|(l, t, v, _)| Value::Array(vec![Value::Integer(l.into()), Value::String(t), v])).collect())
 }
