@@ -1930,7 +1930,21 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                 "Color" => Value::Int(g.mark.is_some() as i64),
                 "RefCount" | "ReferenceCount" => Value::Int(g.components.len() as i64),
                 "References" => Value::Arr(g.components.iter().map(|c| Value::Str(c.base.clone())).collect()),
-                "Kern" => Value::Real(arg(1).and_then(|o| glyph_index(&open.font, o)).map_or(0.0, |j| open.font.kerning.value(&g.name, &open.font.glyphs[j].name) as f64)),
+                "Kern" => Value::Int(arg(1).and_then(|o| glyph_index(&open.font, o)).map_or(0.0, |j| open.font.kerning.value(&g.name, &open.font.glyphs[j].name)).round() as i64),
+                "VKern" => Value::Int(arg(1).and_then(|o| glyph_index(&open.font, o)).map_or(0.0, |j| open.font.vkerning.value(&g.name, &open.font.glyphs[j].name)).round() as i64),
+                "Class" => {
+                    let cat = open.font.extra.lib.get("public.openTypeCategories").and_then(|v| v.as_dictionary()).and_then(|d| d.get(&g.name)).and_then(|v| v.as_string()).map(str::to_string);
+                    Value::Str(match cat.as_deref() {
+                        Some("unassigned") => "none",
+                        Some("base") => "base",
+                        Some("ligature") => "ligature",
+                        Some("mark") => "mark",
+                        Some("component") => "component",
+                        _ => "automatic",
+                    }.into())
+                }
+                "Comment" => Value::Str(g.lib.get(&format!("{}comment", crate::ufo::ATTR_PREFIX)).and_then(|v| v.as_string()).unwrap_or_default().to_string()),
+                "XProfile" | "YProfile" => Value::Arr(Vec::new()),
                 other => return Err(format!("CharInfo does not know {other}")),
             })
         }

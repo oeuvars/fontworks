@@ -501,8 +501,13 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     });
     raws.sort_by_key(|r| r.orig.unwrap_or(usize::MAX));
     let glyphs: Vec<Glyph> = raws.into_iter().map(|r| r.glyph).collect();
-    let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::new(pairs, BTreeMap::new()));
-    font.vkerning = Kerning::new(vpairs, BTreeMap::new());
+    // Class kerning (KernClass, KernClass2, VKernClass…) as kerning groups.
+    let (mut groups, mut vgroups) = (BTreeMap::new(), BTreeMap::new());
+    let mut pairs = pairs;
+    let mut vpairs = vpairs;
+    kern_classes(&lines, &mut pairs, &mut groups, &mut vpairs, &mut vgroups);
+    let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::new(pairs, groups));
+    font.vkerning = Kerning::new(vpairs, vgroups);
     font.layers = layer_names.values().cloned().collect();
     lines.iter().take_while(|l| !l.starts_with("BeginChars:")).filter_map(|l| l.strip_prefix("Layer: ")).for_each(|l| {
         let t: Vec<&str> = l.split_whitespace().collect();
@@ -1227,4 +1232,73 @@ fn quoted_strings(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+type Pairs = BTreeMap<(String, String), f32>;
+type Groups = BTreeMap<String, Vec<String>>;
+
+/// SFD kerning classes: `KernClass[2]: first second …` (V for vertical),
+/// then the first glyph classes (class 0 is everything else), the second
+/// ones, each `length names`, and first × second offsets.
+fn kern_classes(lines: &[&str], pairs: &mut Pairs, groups: &mut Groups, vpairs: &mut Pairs, vgroups: &mut Groups) {
+    let mut k = 0;
+    let mut table = 0;
+    while k < lines.len() {
+        let l = lines[k];
+        let vertical = l.starts_with("VKernClass");
+        let Some(rest) = ["KernClass2: ", "KernClass: ", "VKernClass2: ", "VKernClass: "].iter().find_map(|p| l.strip_prefix(p)) else {
+            k += 1;
+            continue;
+        };
+        let nums: Vec<i64> = rest.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+        let (first, second) = (nums.first().copied().unwrap_or(0).unsigned_abs() as usize, nums.get(1).copied().unwrap_or(0) as usize);
+        // A negative first count means class 0 is listed too.
+        let explicit0 = nums.first().is_some_and(|n| *n < 0);
+        k += 1;
+        let mut class = |k: &mut usize| -> Vec<String> {
+            let line = lines.get(*k).copied().unwrap_or("");
+            *k += 1;
+            let t = line.trim_start();
+            let (len, names) = t.split_once(' ').unwrap_or((t, ""));
+            let len: usize = len.parse().unwrap_or(0);
+            names.get(..len.min(names.len())).unwrap_or(names).split_whitespace().map(str::to_string).collect()
+        };
+        let mut firsts = vec![Vec::new()];
+        if explicit0 {
+            firsts[0] = class(&mut k);
+        }
+        (1..first).for_each(|_| firsts.push(class(&mut k)));
+        let mut seconds = vec![Vec::new()];
+        (1..second).for_each(|_| seconds.push(class(&mut k)));
+        // Offsets, possibly across lines, each maybe followed by a {device table}.
+        let mut offsets = Vec::new();
+        while offsets.len() < first * second && k < lines.len() {
+            let mut depth = 0;
+            lines[k].split_whitespace().for_each(|t| {
+                if t.starts_with('{') {
+                    depth += 1;
+                }
+                if depth == 0 {
+                    if let Ok(v) = t.parse::<f32>() {
+                        offsets.push(v);
+                    }
+                }
+                if t.ends_with('}') {
+                    depth -= 1;
+                }
+            });
+            k += 1;
+        }
+        let (p, g) = if vertical { (&mut *vpairs, &mut *vgroups) } else { (&mut *pairs, &mut *groups) };
+        let name = |side: &str, i: usize| format!("public.kern{side}.sfd{table}_{i}");
+        firsts.iter().enumerate().skip(1).filter(|(_, m)| !m.is_empty()).for_each(|(i, m)| drop(g.insert(name("1", i), m.clone())));
+        seconds.iter().enumerate().skip(1).filter(|(_, m)| !m.is_empty()).for_each(|(j, m)| drop(g.insert(name("2", j), m.clone())));
+        offsets.iter().enumerate().filter(|(_, v)| **v != 0.0).for_each(|(at, v)| {
+            let (i, j) = (at / second.max(1), at % second.max(1));
+            if i > 0 && j > 0 && !firsts[i].is_empty() && !seconds[j].is_empty() {
+                p.entry((name("1", i), name("2", j))).or_insert(*v);
+            }
+        });
+        table += 1;
+    }
 }
