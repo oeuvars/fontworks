@@ -447,10 +447,9 @@ impl PyContour {
     /// True when clockwise, False when counter-clockwise, -1 when the
     /// direction cannot be told (open or flat).
     fn isClockwise(&self, py: Python<'_>) -> Py<PyAny> {
-        let pts = self.pts();
-        let n = pts.len();
-        let area: f64 = (0..n).map(|i| pts[i].x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y).sum();
-        if !self.closed || n < 3 || area.abs() < 1e-9 {
+        let core = self.to_core();
+        let area = fontworks_core::geometry::signed_area(&core);
+        if !self.closed || self.points.len() < 3 || area.abs() < 1e-9 || fontworks_core::geometry::self_intersects(std::slice::from_ref(&core)) {
             return (-1i64).into_pyobject(py).unwrap().into_any().unbind();
         }
         PyBool::new(py, area < 0.0).to_owned().into_any().unbind()

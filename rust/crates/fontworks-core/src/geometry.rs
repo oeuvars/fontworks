@@ -508,3 +508,9 @@ mod tests {
         assert_eq!(bounds_at(&g.contours, true, 50.0, None).map(|b| b.1.round()), Some(50.0));
     }
 }
+
+/// The contour's signed area along its curves (positive counterclockwise).
+pub fn signed_area(c: &Contour) -> f64 {
+    use kurbo::ParamCurveArea;
+    segments(c).0.iter().map(|s| s.signed_area()).sum()
+}

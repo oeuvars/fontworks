@@ -471,7 +471,20 @@ impl PyGlyph {
                 let map = if name.starts_with("vertical") { &mut m.vertical } else { &mut m.horizontal };
                 let c: &mut Construction = map.entry(self.name.clone()).or_default();
                 if name.ends_with("Variants") {
-                    c.variants = if v.is_none() { Vec::new() } else { v.extract::<String>()?.split_whitespace().map(str::to_string).collect() };
+                    // A string of names, or a sequence of names or glyphs.
+                    c.variants = if v.is_none() {
+                        Vec::new()
+                    } else if let Ok(t) = v.extract::<String>() {
+                        t.split_whitespace().map(str::to_string).collect()
+                    } else {
+                        v.try_iter()?.map(|x| {
+                            let x = x?;
+                            match x.extract::<PyRef<PyGlyph>>() {
+                                Ok(g) => Ok(g.name.clone()),
+                                Err(_) => x.extract::<String>(),
+                            }
+                        }).collect::<PyResult<_>>()?
+                    };
                 } else if name.ends_with("Components") {
                     c.assembly = if v.is_none() {
                         Vec::new()

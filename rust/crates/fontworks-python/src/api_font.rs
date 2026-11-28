@@ -251,7 +251,11 @@ impl PyFont {
                         py,
                         [
                             PyTuple::new(py, &a.tags)?.into_any(),
-                            PyTuple::new(py, a.scripts.iter().map(|(sc, d, c)| PyTuple::new(py, [sc.into_pyobject(py).unwrap().into_any(), d.into_pyobject(py).unwrap().into_any(), PyTuple::new(py, c).unwrap().into_any(), PyTuple::empty(py).into_any()]).unwrap()))?.into_any(),
+                            PyTuple::new(py, a.scripts.iter().map(|(sc, d, c)| {
+                                // Per-language extents, kept beside the BASE model.
+                                let minmax = s.font.extra.lib.get(&key(&format!("{name}.minmax.{sc}"))).map_or_else(|| PyTuple::empty(py).into_any(), |v| to_py(py, v).unwrap().into_bound(py));
+                                PyTuple::new(py, [sc.into_pyobject(py).unwrap().into_any(), d.into_pyobject(py).unwrap().into_any(), PyTuple::new(py, c).unwrap().into_any(), minmax]).unwrap()
+                            }))?.into_any(),
                         ],
                     )?
                     .into_any()
@@ -491,14 +495,25 @@ impl PyFont {
                     None
                 } else {
                     let tags = strings(&v.get_item(0)?)?;
+                    let mut minmax = Vec::new();
                     let scripts = v
                         .get_item(1)?
                         .try_iter()?
                         .map(|sc| {
                             let sc = sc?;
-                            Ok((sc.get_item(0)?.extract::<String>()?, sc.get_item(1)?.extract::<String>()?, sc.get_item(2)?.extract::<Vec<i32>>()?))
+                            let script: String = sc.get_item(0)?.extract()?;
+                            if let Some(m) = sc.get_item(3).ok().and_then(|m| from_py(&m)).filter(|m| m.as_array().is_some_and(|a| !a.is_empty())) {
+                                minmax.push((script.clone(), m));
+                            }
+                            Ok((script, sc.get_item(1)?.extract::<String>()?, sc.get_item(2)?.extract::<Vec<i32>>()?))
                         })
                         .collect::<PyResult<Vec<_>>>()?;
+                    {
+                        let mut s = self.f.lock().unwrap();
+                        let prefix = key(&format!("{name}.minmax."));
+                        s.font.extra.lib.retain(|k, _| !k.starts_with(&prefix));
+                        minmax.into_iter().for_each(|(sc, m)| drop(s.font.extra.lib.insert(format!("{prefix}{sc}"), m)));
+                    }
                     Some(fontworks_core::tables::BaseAxis { tags, scripts })
                 };
                 let mut s = self.f.lock().unwrap();

@@ -320,6 +320,17 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         let end = (i..lines.len()).find(|&j| lines[j] == "EndChar").unwrap_or(lines.len());
         let block = &lines[i + 1..end];
         let mut raw = Raw { glyph: Glyph { name: name.trim().to_string(), ..Default::default() }, enc: -1, ..Default::default() };
+        // Glyph instructions: base 85 bytes up to EndTtf, or text up to EndTTInstrs.
+        if let Some(at) = block.iter().position(|l| l.starts_with("TtfInstrs:")) {
+            let n: usize = block[at][10..].trim().parse().unwrap_or(0);
+            let data: String = block[at + 1..].iter().take_while(|l| !l.starts_with("EndTtf")).map(|l| l.trim()).collect();
+            let mut code = decode85(&data);
+            code.truncate(n);
+            raw.glyph.instructions = Some(code);
+        } else if let Some(at) = block.iter().position(|l| l.starts_with("TtInstrs:")) {
+            let text: Vec<&str> = block[at + 1..].iter().take_while(|l| !l.starts_with("EndTTInstrs")).copied().collect();
+            raw.glyph.instructions = crate::hinting::ff_parse(&text.join("\n"), &[]).ok();
+        }
         if let Some(d) = pickle_in(&block.join("\n")) {
             raw.glyph.lib.insert(format!("{}persistent", crate::ufo::ATTR_PREFIX), plist::Value::Data(d));
         }
@@ -833,6 +844,9 @@ pub fn write(font: &Font) -> String {
                 }
             }
         }
+        if let Some(code) = g.instructions.as_ref().filter(|c| !c.is_empty()) {
+            o += &format!("TtfInstrs: {}\n{}\nEndTtf\n", code.len(), encode85(code));
+        }
         if let Some(c) = gattr("comment").and_then(plist::Value::as_string) {
             o += &format!("Comment: {}\n", utf7_quoted(c));
         }
@@ -1127,4 +1141,26 @@ fn ot_math_name(n: &str) -> &str {
         "FractionDenominatorDisplayStyleGapMin" => "FractionDenomDisplayStyleGapMin",
         n => n,
     }
+}
+
+/// Bytes in FontForge's SFD base 85, 72 characters a line.
+fn encode85(data: &[u8]) -> String {
+    let mut out = String::new();
+    data.chunks(4).for_each(|c| {
+        let mut b = [0u8; 4];
+        b[..c.len()].copy_from_slice(c);
+        let v = u32::from_be_bytes(b);
+        if v == 0 && c.len() == 4 {
+            out.push('z');
+        } else {
+            let mut digits = [0u8; 5];
+            let mut x = v;
+            (0..5).rev().for_each(|i| {
+                digits[i] = (x % 85) as u8 + b'!';
+                x /= 85;
+            });
+            digits.iter().for_each(|d| out.push(*d as char));
+        }
+    });
+    out.as_bytes().chunks(72).map(|l| String::from_utf8_lossy(l).into_owned()).collect::<Vec<_>>().join("\n")
 }
