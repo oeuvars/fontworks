@@ -259,7 +259,7 @@ impl Font {
         Font::new(info, String::new(), glyphs, path, Format::Ufo, Source::Imported, Kerning::default())
     }
 
-    pub(crate) fn reindex(&mut self) {
+    pub fn reindex(&mut self) {
         self.index = self.glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
     }
 

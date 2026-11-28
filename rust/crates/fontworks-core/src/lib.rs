@@ -33,7 +33,7 @@ pub mod ps_write;
 pub mod pshints;
 pub mod script;
 mod font;
-mod outline;
+pub mod outline;
 pub mod palm;
 pub mod pcf;
 pub mod pdf;
@@ -394,7 +394,21 @@ mod tests {
 /// with Fontworks' `fontforge` and `psMat` modules on its path (from
 /// `FONTWORKS_PYTHONPATH`, else beside the executable).
 pub fn python_cli(file: &str, source: &str, args: &[String]) -> i32 {
-    let module_dir = std::env::var_os("FONTWORKS_PYTHONPATH").map(std::path::PathBuf::from).or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("python"))));
+    let module_dir = std::env::var_os("FONTWORKS_PYTHONPATH").map(std::path::PathBuf::from).or_else(|| {
+        // Beside the executable: `python/fontforge.so` linked to the built
+        // `libfontforge.dylib`, and a `psMat.py` that re-exports its psMat.
+        let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        let dir = exe_dir.join("python");
+        let lib = ["libfontforge.dylib", "libfontforge.so"].iter().map(|n| exe_dir.join(n)).find(|p| p.exists());
+        if let Some(lib) = lib {
+            let _ = std::fs::create_dir_all(&dir);
+            let module = dir.join("fontforge.so");
+            let _ = std::fs::remove_file(&module);
+            let _ = std::fs::copy(&lib, &module);
+            let _ = std::fs::write(dir.join("psMat.py"), "import sys\nfrom fontforge import psMat as _m\nsys.modules[__name__] = _m\n");
+        }
+        Some(dir)
+    });
     let mut cmd = std::process::Command::new(std::env::var_os("PYTHON").unwrap_or_else(|| "python3".into()));
     if let Some(dir) = module_dir {
         let path = std::env::var_os("PYTHONPATH").map_or(dir.clone().into_os_string(), |p| {
@@ -407,4 +421,9 @@ pub fn python_cli(file: &str, source: &str, args: &[String]) -> i32 {
     }
     let status = if file == "-c" { cmd.arg("-c").arg(source).args(args).status() } else { cmd.arg(file).args(args).status() };
     status.map_or(1, |s| s.code().unwrap_or(1))
+}
+
+/// A glyph name's character by the Adobe Glyph List (and `uniXXXX`).
+pub fn agl_unicode(name: &str) -> Option<char> {
+    agl::unicode(name)
 }
