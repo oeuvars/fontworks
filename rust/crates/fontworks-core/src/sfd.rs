@@ -558,6 +558,29 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     }
     // The encoding, the font comment and the font's pickled data.
     let attr = |k: &str| format!("{}{k}", crate::ufo::ATTR_PREFIX);
+    // LangName records: English designer and license go to the font info.
+    let mut records = Vec::new();
+    lines.iter().take_while(|l| !l.starts_with("BeginChars:")).filter_map(|l| l.strip_prefix("LangName: ")).for_each(|l| {
+        let (lang, rest) = l.split_once(' ').unwrap_or((l, ""));
+        let lang: i64 = lang.trim().parse().unwrap_or(0x409);
+        quoted_strings(rest).into_iter().enumerate().filter(|(_, t)| !t.is_empty()).for_each(|(id, t)| {
+            let mut info = font.info.clone();
+            match (lang, id) {
+                (0x409, 9) => info.designer = t,
+                (0x409, 13) => info.license = t,
+                _ => {
+                    let mut d = plist::Dictionary::new();
+                    [("nameID", id as i64), ("platformID", 3), ("encodingID", 1), ("languageID", lang)].iter().for_each(|(k, v)| drop(d.insert((*k).into(), plist::Value::Integer((*v).into()))));
+                    d.insert("string".into(), plist::Value::String(t));
+                    records.push(plist::Value::Dictionary(d));
+                }
+            }
+            font.set_info(info);
+        });
+    });
+    if !records.is_empty() {
+        crate::fontinfo::set(&mut font, "openTypeNameRecords", Some(plist::Value::Array(records)));
+    }
     if let Some(r) = header.get("sfntRevision").and_then(|v| u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok()) {
         font.extra.lib.insert(attr("sfntRevision"), plist::Value::Real(r as f64 / 65536.0));
     }
@@ -785,6 +808,23 @@ pub fn write(font: &Font) -> String {
     if let Some(d) = attr("persistent").and_then(plist::Value::as_data) {
         o += &pickled(d);
     }
+    // Name records by language, a string per name ID (FontForge's LangName).
+    let mut langs: BTreeMap<i64, BTreeMap<usize, String>> = BTreeMap::new();
+    [(9usize, &i.designer), (13, &i.license)].iter().filter(|(_, v)| !v.is_empty()).for_each(|(id, v)| drop(langs.entry(0x409).or_default().insert(*id, v.to_string())));
+    if let Some(plist::Value::Array(records)) = crate::fontinfo::get(font, "openTypeNameRecords") {
+        records.iter().filter_map(plist::Value::as_dictionary).for_each(|d| {
+            let n = |k: &str| d.get(k).and_then(plist::Value::as_signed_integer);
+            if let (Some(id), Some(lang), Some(t)) = (n("nameID"), n("languageID"), d.get("string").and_then(plist::Value::as_string)) {
+                langs.entry(lang).or_default().insert(id as usize, t.to_string());
+            }
+        });
+    }
+    langs.iter().for_each(|(lang, ids)| {
+        let last = ids.keys().max().copied().unwrap_or(0);
+        o += &format!("LangName: {lang}");
+        (0..=last).for_each(|id| o += &format!(" {}", utf7_quoted(ids.get(&id).map_or("", String::as_str))));
+        o.push('\n');
+    });
     if let Some(r) = attr("sfntRevision").and_then(|v| v.as_real()) {
         o += &format!("sfntRevision: 0x{:08x}\n", (r * 65536.0).floor() as u32);
     }
@@ -1163,4 +1203,28 @@ fn encode85(data: &[u8]) -> String {
         }
     });
     out.as_bytes().chunks(72).map(|l| String::from_utf8_lossy(l).into_owned()).collect::<Vec<_>>().join("\n")
+}
+
+/// The quoted strings on a line, each UTF-7 decoded.
+fn quoted_strings(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur: Option<String> = None;
+    let mut esc = false;
+    for c in text.chars() {
+        match (&mut cur, c) {
+            (None, '"') => cur = Some(String::new()),
+            (None, _) => {}
+            (Some(t), _) if esc => {
+                t.push(c);
+                esc = false;
+            }
+            (Some(_), '\\') => esc = true,
+            (Some(t), '"') => {
+                out.push(utf7_unquote(t));
+                cur = None;
+            }
+            (Some(t), _) => t.push(c),
+        }
+    }
+    out
 }
