@@ -24,6 +24,9 @@ pub mod jstf;
 pub mod kerning;
 pub mod layout;
 pub mod legacy;
+pub mod lookups;
+pub mod geometry;
+pub mod fontinfo;
 pub mod mac;
 pub mod ops;
 pub mod problems;
@@ -51,7 +54,7 @@ use std::fmt;
 use std::path::Path;
 
 pub use document::Document;
-pub use font::{Anchor, BACKGROUND, GlyphImage, Category, Cid, Component, Font, Format, Glyph, Metrics, Source};
+pub use font::{Anchor, BACKGROUND, GlyphImage, Category, Cid, Component, Extra, Font, Format, Glyph, Metrics, Source};
 pub use outline::{Contour, PathEl, Point, PointType};
 
 #[derive(Debug)]
@@ -261,7 +264,7 @@ pub fn open_bytes(data: &[u8]) -> Result<Font, LoadError> {
     binary::load(Path::new(""), data.to_vec())
 }
 
-pub use ufo::{from_glif, to_glif};
+pub use ufo::{from_glif, to_glif, ATTR_PREFIX};
 
 /// Writes the font as a UFO at `path`.
 pub fn save_ufo(font: &Font, path: impl AsRef<Path>) -> Result<(), SaveError> {

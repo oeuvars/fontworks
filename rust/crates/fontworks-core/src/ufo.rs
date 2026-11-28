@@ -18,6 +18,10 @@ use crate::{LoadError, SaveError};
 const CID_KEY: &str = "com.fontworks.cid";
 /// A CID-keyed glyph's font dict index.
 const FD_KEY: &str = "com.fontworks.fd";
+/// Font and glyph lib keys for FontForge attributes with no model field.
+pub const ATTR_PREFIX: &str = "com.fontworks.attr.";
+/// Preserved sfnt tables, by tag.
+const TABLES_KEY: &str = "com.fontworks.tables";
 
 pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     let ufo = norad::Font::load(path)?;
@@ -59,6 +63,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
                 Some(crate::font::GlyphImage { png: data.to_vec(), transform: [t.x_scale, t.xy_scale, t.yx_scale, t.y_scale, t.x_offset, t.y_offset].map(|v| v as f32) })
             }),
             instructions: g.lib.get(crate::hinting::GLYPH_KEY).and_then(|v| crate::hinting::from_glyph_lib(v, g.contours.iter().map(|c| c.points.len()).sum())),
+            lib: g.lib.iter().filter(|(k, _)| k.starts_with(ATTR_PREFIX)).map(|(k, v)| (k.clone(), v.clone())).collect(),
             edited: false,
         })
         .collect::<Vec<Glyph>>();
@@ -99,6 +104,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     let programs = ufo.lib.get(crate::hinting::FONT_KEY).and_then(crate::hinting::Programs::from_plist);
     let strikes = ufo.lib.get(crate::bitmaps::LIB_KEY).map(crate::bitmaps::from_plist).unwrap_or_default();
     let layers = named.iter().map(|l| l.name().to_string()).collect();
+    let ufo_lib = ufo.lib.clone();
     let mut font = Font::new(
         info,
         features,
@@ -108,6 +114,9 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
         Source::Ufo(Box::new(ufo)),
         kerning,
     );
+    font.lookups = ufo_lib.get(crate::lookups::LIB_KEY).map(crate::lookups::from_plist).unwrap_or_default();
+    font.extra.lib = ufo_lib.iter().filter(|(k, _)| k.starts_with(ATTR_PREFIX) || k.as_str() == "public.openTypeCategories").map(|(k, v)| (k.clone(), v.clone())).collect();
+    font.extra.tables = ufo_lib.get(TABLES_KEY).and_then(plist::Value::as_dictionary).map_or_else(Default::default, |d| d.iter().filter_map(|(k, v)| Some((k.clone(), v.as_data()?.to_vec()))).collect());
     font.strikes = strikes;
     font.layers = layers;
     font.vkerning = vkerning;
@@ -171,6 +180,24 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         Source::Binary { .. } | Source::Imported => (new_ufo(font), true),
     };
     font.info.write_ufo(&mut ufo.font_info);
+    if !font.extra.info.is_empty() {
+        let mut v = plist::to_value(&ufo.font_info).map_err(|e| SaveError::Write(e.to_string()))?;
+        if let Some(d) = v.as_dictionary_mut() {
+            font.extra.info.iter().for_each(|(k, x)| drop(d.insert(k.clone(), x.clone())));
+        }
+        ufo.font_info = plist::from_value(&v).map_err(|e| SaveError::Write(format!("font info: {e}")))?;
+    }
+    let stale: Vec<String> = ufo.lib.keys().filter(|k| k.starts_with(ATTR_PREFIX) || k.as_str() == "public.openTypeCategories").cloned().collect();
+    stale.iter().for_each(|k| drop(ufo.lib.remove(k)));
+    font.extra.lib.iter().for_each(|(k, v)| drop(ufo.lib.insert(k.clone(), v.clone())));
+    match font.lookups.is_empty() {
+        true => drop(ufo.lib.remove(crate::lookups::LIB_KEY)),
+        false => drop(ufo.lib.insert(crate::lookups::LIB_KEY.into(), crate::lookups::to_plist(&font.lookups))),
+    }
+    match font.extra.tables.is_empty() {
+        true => drop(ufo.lib.remove(TABLES_KEY)),
+        false => drop(ufo.lib.insert(TABLES_KEY.into(), plist::Value::Dictionary(font.extra.tables.iter().map(|(k, v)| (k.clone(), plist::Value::Data(v.clone()))).collect()))),
+    }
     if font.strikes.values().all(|s| s.is_empty()) {
         ufo.lib.remove(crate::bitmaps::LIB_KEY);
     } else {
@@ -324,6 +351,9 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
             Some(fd) => drop(out.lib.insert(FD_KEY.into(), plist::Value::Integer((fd as u64).into()))),
             None => drop(out.lib.remove(FD_KEY)),
         }
+        out.lib.retain(|k, _| !k.starts_with(ATTR_PREFIX));
+        g.lib.iter().for_each(|(k, v)| drop(out.lib.insert(k.clone(), v.clone())));
+        out.note = g.lib.get(&format!("{ATTR_PREFIX}comment")).and_then(plist::Value::as_string).map(str::to_string).filter(|n| !n.is_empty());
         if let Some(m) = &anchored {
             crate::tables::math_anchors(m, &g.name, g.advance).into_iter().for_each(|(n, x, y)| out.anchors.push(norad::Anchor::new(x as f64, y as f64, Name::new(&n).ok(), None, None)));
             if let Some(v) = crate::tables::variants_to_plist(m, &g.name) {
@@ -350,9 +380,12 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
     Ok(())
 }
 
-fn new_ufo(_: &Font) -> norad::Font {
-    // Font info and features are written by `save` for every source.
-    norad::Font::new()
+fn new_ufo(font: &Font) -> norad::Font {
+    // Font info and features are written by `save` for every source; a
+    // binary source also gives the fontinfo values the model lacks.
+    let mut ufo = norad::Font::new();
+    crate::fontinfo::seed(font, &mut ufo.font_info);
+    ufo
 }
 
 /// A glyph as GLIF text, for the system clipboard: other UFO editors read

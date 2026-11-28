@@ -81,6 +81,10 @@ pub struct Glyph {
     pub fd: Option<u16>,
     /// A TrueType program typed in by hand; `None` keeps the source's.
     pub instructions: Option<Vec<u8>>,
+    /// Glyph attributes with no field of their own (FontForge comment,
+    /// glyph class, TeX metrics, ligature carets...), saved in the UFO
+    /// glyph lib under `com.fontworks.attr.<key>`.
+    pub lib: std::collections::BTreeMap<String, plist::Value>,
     /// Changed since the font was opened. Saving rewrites only these glyphs
     /// so untouched glyphs keep their hinting and source formatting.
     pub edited: bool,
@@ -217,7 +221,23 @@ pub struct Font {
     /// Named layers in source order, beyond the default and background.
     /// Glyphs hold their outlines; this keeps the order and empty layers.
     pub layers: Vec<String>,
+    /// FontForge lookups made through the scripting interfaces; compiled
+    /// into `features` between markers by [`crate::lookups::sync`].
+    pub lookups: Vec<crate::lookups::Lookup>,
+    pub extra: Extra,
     index: HashMap<String, usize>,
+}
+
+/// Font data the model has no field for, kept so it reaches the output.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extra {
+    /// fontinfo.plist keys (OS/2 vendor, panose, gasp, underline...),
+    /// applied over the model's own when the font is saved or compiled.
+    pub info: std::collections::BTreeMap<String, plist::Value>,
+    /// Font lib entries (TeX parameters, design size, mark classes...).
+    pub lib: std::collections::BTreeMap<String, plist::Value>,
+    /// Tables FontForge preserves: written into sfnt output as they are.
+    pub tables: std::collections::BTreeMap<String, Vec<u8>>,
 }
 
 /// Component nesting deeper than this is treated as a cycle.
@@ -227,7 +247,7 @@ impl Font {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(info: Info, features: String, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
         let index = glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-        Font { metrics: info.metrics(), info, features, glyphs, path, collection: None, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), cid: None, strikes: Default::default(), layers: Vec::new(), index }
+        Font { metrics: info.metrics(), info, features, glyphs, path, collection: None, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), cid: None, strikes: Default::default(), layers: Vec::new(), lookups: Vec::new(), extra: Extra::default(), index }
     }
 
     /// A new, empty font with the basic Latin letters, figures and space,

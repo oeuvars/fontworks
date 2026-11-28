@@ -529,3 +529,22 @@ mod tests {
         assert!(cmap.encoding_records().iter().any(|r| r.platform_id() == read_fonts::tables::cmap::PlatformId::Windows && r.encoding_id() == 0));
     }
 }
+
+/// The sfnt with `extra` tables added, replacing any of the same tag (a
+/// tag shorter than four letters is padded with spaces).
+pub fn with_tables(sfnt: &[u8], extra: &std::collections::BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
+    let src = FontRef::new(sfnt).map_err(|e| e.to_string())?;
+    let tag = |t: &str| {
+        let mut b = [b' '; 4];
+        t.bytes().take(4).enumerate().for_each(|(i, c)| b[i] = c);
+        Tag::new(&b)
+    };
+    let mut tables = tables_of(&src);
+    extra.iter().for_each(|(t, data)| {
+        let t = tag(t);
+        tables.retain(|(x, _)| *x != t);
+        tables.push((t, data.clone()));
+    });
+    tables.sort_by_key(|(t, _)| *t);
+    Ok(assemble(be32(sfnt, 0)?, tables))
+}

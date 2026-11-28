@@ -57,6 +57,8 @@ pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), St
         "pdf" => crate::print::pdf(font, &crate::print::Sheet::FontDisplay { size: 18.0 }),
         other => return Err(format!("no output format for .{other}")),
     };
+    // Preserved tables go into every sfnt FontForge would put them in.
+    let bytes = if font.extra.tables.is_empty() || !["ttf", "otf", "gai", "otb"].contains(&ext.as_str()) { bytes } else { crate::sfnt::with_tables(&bytes, &font.extra.tables)? };
     std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
