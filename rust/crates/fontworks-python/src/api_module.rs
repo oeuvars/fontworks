@@ -479,13 +479,18 @@ pub fn call_hook(name: &str, f: &Shared) {
 }
 
 #[pyfunction]
-pub fn loadNamelist(file: PathBuf) -> PyResult<()> {
-    fontworks_core::namelist::load(&file).map(|_| ()).map_err(err)
+pub fn loadNamelist(file: PathBuf) {
+    // FontForge posts a problem with the file and carries on.
+    if let Err(e) = fontworks_core::namelist::load(&file) {
+        eprintln!("{e}");
+    }
 }
 
 #[pyfunction]
-pub fn loadNamelistDir(dir: PathBuf) -> PyResult<()> {
-    fontworks_core::namelist::load_dir(&dir).map(|_| ()).map_err(err)
+pub fn loadNamelistDir(dir: PathBuf) {
+    if let Err(e) = fontworks_core::namelist::load_dir(&dir) {
+        eprintln!("{e}");
+    }
 }
 
 

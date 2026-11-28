@@ -737,7 +737,12 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             open.changed = true;
             Ok(Value::Void)
         }
-        "LoadNamelist" => crate::namelist::load(std::path::Path::new(&arg(0).map(s).unwrap_or_default())).map(|_| Value::Void),
+        "LoadNamelist" => {
+            if let Err(e) = crate::namelist::load(std::path::Path::new(&arg(0).map(s).unwrap_or_default())) {
+                eprintln!("{e}");
+            }
+            Ok(Value::Void)
+        }
         "LoadNamelistDir" => crate::namelist::load_dir(std::path::Path::new(&arg(0).map(s).unwrap_or_default())).map(|_| Value::Void),
         "SetCharCnt" => {
             let want = n(arg(0), 0.0) as usize;

@@ -119,7 +119,8 @@ pub fn load(path: &std::path::Path) -> Result<String, String> {
 pub fn load_dir(dir: &std::path::Path) -> Result<Vec<String>, String> {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "nam")).collect();
     files.sort();
-    files.iter().map(|f| load(f)).collect()
+    // A file that does not load is reported and skipped, as FontForge does.
+    Ok(files.iter().filter_map(|f| load(f).map_err(|e| eprintln!("{e}")).ok()).collect())
 }
 
 /// Renames the font's encoded glyphs to a list's names (RenameGlyphs),
