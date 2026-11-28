@@ -390,7 +390,9 @@ impl PyContour {
         let py = other.py();
         let Ok(o) = other.extract::<PyRef<PyContour>>() else { return Ok(py.NotImplemented()) };
         let (a, b) = (self.pts(), o.pts());
-        let eq = self.closed == o.closed && a.len() == b.len() && a.iter().zip(&b).all(|(p, q)| (p.x - q.x).abs() < 1e-6 && (p.y - q.y).abs() < 1e-6 && p.on_curve == q.on_curve);
+        // FontForge compares the curves, within a unit, not the points.
+        let same_points = a.len() == b.len() && a.iter().zip(&b).all(|(p, q)| (p.x - q.x).abs() < 1e-6 && (p.y - q.y).abs() < 1e-6 && p.on_curve == q.on_curve);
+        let eq = self.closed == o.closed && (same_points || (a.len() > 1 && b.len() > 1 && fontworks_core::geometry::similar(&[self.to_core()], &[o.to_core()], 1.0)));
         Ok(match op {
             pyo3::basic::CompareOp::Eq => PyBool::new(py, eq).to_owned().into_any().unbind(),
             pyo3::basic::CompareOp::Ne => PyBool::new(py, !eq).to_owned().into_any().unbind(),
@@ -647,12 +649,13 @@ impl PyLayer {
         self.with(fontworks_core::ops::correct_direction);
         Ok(())
     }
-    #[pyo3(signature = (kind, width, *args))]
-    fn stroke(&mut self, kind: &str, width: f64, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = (kind, args);
+    #[pyo3(signature = (*args, **kw))]
+    fn stroke(&mut self, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let (nib, opts) = api_more::stroke_args(args, kw)?;
         self.check()?;
-        self.with(|g, q| drop(fontworks_core::ops::expand_stroke(g, width as f32, q)));
-        Ok(())
+        let mut out = Ok(());
+        self.with(|g, q| out = fontworks_core::ops::stroke_nib(g, &nib, &opts, q));
+        out.map_err(err)
     }
     fn dup(&self) -> Self {
         Python::attach(|py| PyLayer { contours: self.items().iter().map(|c| Py::new(py, c.dup()).unwrap()).collect(), is_quadratic: self.is_quadratic })
@@ -928,10 +931,12 @@ impl PyGlyph {
         })?;
         r.map_err(err)
     }
-    #[pyo3(signature = (kind, width, *args))]
-    fn stroke(&self, kind: &str, width: f64, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = (kind, args);
-        self.edit(|_, g, q| drop(fontworks_core::ops::expand_stroke(g, width as f32, q)))
+    #[pyo3(signature = (*args, **kw))]
+    fn stroke(&self, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let (nib, opts) = api_more::stroke_args(args, kw)?;
+        let mut out = Ok(());
+        self.edit(|_, g, q| out = fontworks_core::ops::stroke_nib(g, &nib, &opts, q))?;
+        out.map_err(err)
     }
     fn unlinkRef(&self) -> PyResult<()> {
         self.edit(|f, g, _| fontworks_core::ops::decompose(f, g))
@@ -1028,10 +1033,20 @@ impl PyGlyph {
     /// A pen that replaces the outline as it draws.
     #[pyo3(signature = (replace = true))]
     fn glyphPen(&self, replace: bool) -> PyResult<PyPen> {
+        // The pen draws into the glyph's active layer.
+        let layer = self.f.lock().unwrap().active_layer;
         if replace {
-            self.clear()?;
+            match layer {
+                1 => self.clear()?,
+                0 => self.edit(|_, g, _| g.background.clear())?,
+                n => self.edit(|f, g, _| {
+                    if let Some(name) = usize::try_from(n - 2).ok().and_then(|i| f.layers.get(i)) {
+                        g.layers.remove(name);
+                    }
+                })?,
+            }
         }
-        Ok(PyPen { f: self.f.clone(), name: self.name.clone(), current: Vec::new(), quadratic: false })
+        Ok(PyPen { f: self.f.clone(), name: self.name.clone(), current: Vec::new(), quadratic: false, layer })
     }
     fn __repr__(&self) -> String {
         format!("<fontforge.glyph {}>", self.name)
@@ -1045,17 +1060,21 @@ struct PyPen {
     name: String,
     current: Vec<Point>,
     quadratic: bool,
+    /// The layer the pen was made for: 0 background, 1 foreground, then
+    /// `font.layers` in order.
+    layer: i64,
 }
 
 impl PyPen {
     fn finish(&mut self, closed: bool) {
         let mut pts = std::mem::take(&mut self.current);
-        if pts.len() < 2 {
+        // A closed contour may be a single point; an open one needs two.
+        if pts.is_empty() || pts.len() < 2 && !closed {
             return;
         }
         if closed {
             let last = pts[pts.len() - 1];
-            if (pts[0].x - last.x).abs() < 1e-4 && (pts[0].y - last.y).abs() < 1e-4 {
+            if pts.len() > 1 && (pts[0].x - last.x).abs() < 1e-4 && (pts[0].y - last.y).abs() < 1e-4 {
                 pts.pop();
                 pts[0].typ = last.typ;
             } else {
@@ -1063,10 +1082,18 @@ impl PyPen {
             }
         }
         let mut s = self.f.lock().unwrap();
-        if let Some(i) = s.font.index_of(&self.name) {
-            s.font.glyphs[i].contours.push(Contour { points: pts });
-            s.font.glyphs[i].edited = true;
+        let font = &mut s.font;
+        let Some(i) = font.index_of(&self.name) else { return };
+        let contour = Contour { points: pts };
+        match self.layer {
+            0 => font.glyphs[i].background.push(contour),
+            1 => font.glyphs[i].contours.push(contour),
+            n => match usize::try_from(n - 2).ok().and_then(|l| font.layers.get(l)).cloned() {
+                Some(name) => font.glyphs[i].layers.entry(name).or_default().push(contour),
+                None => return,
+            },
         }
+        font.glyphs[i].edited = true;
     }
 }
 
@@ -1529,7 +1556,33 @@ impl PyFont {
     }
     #[pyo3(signature = (file, bitmap_type = None, flags = None, bitmap_resolution = None, *args))]
     fn generate(&self, file: PathBuf, bitmap_type: Option<String>, flags: Option<Bound<'_, PyAny>>, bitmap_resolution: Option<i64>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = (flags, bitmap_resolution, args);
+        let _ = (bitmap_resolution, args);
+        // One flag name or a sequence of them, as FontForge's gen_flags.
+        let names: Vec<String> = match &flags {
+            None => Vec::new(),
+            Some(f) if f.is_none() => Vec::new(),
+            Some(f) if f.is_instance_of::<PyString>() => vec![f.extract()?],
+            Some(f) => f
+                .try_iter()?
+                .filter(|o| o.as_ref().map_or(true, |o| !o.is_none()))
+                .map(|o| o?.extract::<String>().map_err(|_| pyo3::exceptions::PyTypeError::new_err("Bad flag list, must consist of strings only")))
+                .collect::<PyResult<_>>()?,
+        };
+        let mut pfed = fontworks_core::pfed::Flags::default();
+        names.iter().try_for_each(|n| {
+            match n.as_str() {
+                "PfEd-comments" => pfed.comments = true,
+                "PfEd-colors" => pfed.colors = true,
+                "PfEd-lookups" => pfed.lookups = true,
+                "PfEd-guides" | "PfEd-guidelines" => pfed.guides = true,
+                "PfEd-background" => pfed.background = true,
+                "PfEd-layers" => pfed.layers = true,
+                "afm" | "pfm" | "short-post" | "omit-instructions" | "apple" | "opentype" | "winkern" | "glyph-map-file" | "TeX-table" | "ofm" | "old-kern" | "symbol" | "dummy-dsig" | "dummy-DSIG" | "no-FFTM-table" | "tfm" | "no-flex" | "no-hints" | "round" | "composites-in-afm"
+                | "no-mac-names" | "no-special-null-cr" => {}
+                other => return Err(PyValueError::new_err(format!("Unknown flag \"{other}\""))),
+            }
+            Ok(())
+        })?;
         let s = self.f.lock().unwrap();
         let sizes: Vec<u16> = s.font.strikes.keys().copied().collect();
         // A name ending in "." takes its extension from the bitmap type.
@@ -1546,7 +1599,7 @@ impl PyFont {
         } else {
             file
         };
-        fontworks_core::generate::generate(&s.font, &file, &sizes).map_err(err)?;
+        fontworks_core::generate::generate_with(&s.font, &file, &sizes, &pfed).map_err(err)?;
         // bitmap_type "bdf" also writes each strike beside the font, as <name>-<pixels>.bdf.
         if bitmap_type.as_deref() == Some("bdf") && file.extension().is_some_and(|e| e != "bdf") {
             let stem = file.with_extension("");
@@ -1746,8 +1799,9 @@ fn unicodeFromName(name: &str) -> i64 {
 }
 
 #[pyfunction]
-fn nameFromUnicode(u: i64) -> String {
-    char::from_u32(u as u32).map_or(String::new(), |c| fontworks_core::encoding::name_for(c, fontworks_core::encoding::Names::Friendly))
+#[pyo3(signature = (u, namelist = None))]
+fn nameFromUnicode(u: i64, namelist: Option<String>) -> String {
+    fontworks_core::namelist::name(namelist.as_deref().unwrap_or(fontworks_core::namelist::FOR_NEW_FONTS), u as u32)
 }
 
 #[pyfunction]

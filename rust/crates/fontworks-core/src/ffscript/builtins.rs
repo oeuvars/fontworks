@@ -273,7 +273,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             }
             None => Err(format!("{name} needs an argument")),
         },
-        "LoadPrefs" | "SavePrefs" | "DefaultOtherSubrs" | "ReadOtherSubrsFile" | "LoadNamelist" | "LoadNamelistDir" | "PreloadCidmap" | "PrintSetup" | "DefaultUseMyMetrics" | "DefaultRoundToGrid" | "ControlAfmLigatureOutput" => Ok(Value::Void),
+        "LoadPrefs" | "SavePrefs" | "DefaultOtherSubrs" | "ReadOtherSubrsFile" | "PreloadCidmap" | "PrintSetup" | "DefaultUseMyMetrics" | "DefaultRoundToGrid" | "ControlAfmLigatureOutput" => Ok(Value::Void),
         "ClearSpecialData" => {
             let open = session.font()?;
             open.font.extra.tables.clear();
@@ -306,8 +306,9 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         "SpiroVersion" => Ok(Value::Str(String::new())),
         "UnicodeFromName" => Ok(Value::Int(crate::agl::unicode(&arg(0).map(s).unwrap_or_default()).map_or(-1, |c| c as i64))),
         "NameFromUnicode" => {
-            let c = char::from_u32(n(arg(0), -1.0) as u32);
-            Ok(Value::Str(c.map_or(String::new(), |c| crate::encoding::name_for(c, crate::encoding::Names::Friendly))))
+            // NameFromUnicode(uni[, namelist]), names from FontForge's lists.
+            let list = arg(1).map(s).unwrap_or_else(|| crate::namelist::FOR_NEW_FONTS.into());
+            Ok(Value::Str(crate::namelist::name(&list, n(arg(0), -1.0) as u32)))
         }
         // FontForge's built-in Unicode names list.
         "UnicodeBlockCountFromLib" => Ok(Value::Int(crate::uninames::blocks().len() as i64)),
@@ -730,12 +731,14 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "RenameGlyphs" => {
-            let list = arg(0).map(s).unwrap_or_default();
+            let list = arg(0).map(s).unwrap_or_else(|| crate::namelist::FOR_NEW_FONTS.into());
             let open = session.font()?;
-            crate::encoding::rename_all(&mut open.font, if list.to_lowercase().contains("agl") || list.is_empty() { crate::encoding::Names::Friendly } else { crate::encoding::Names::Production });
+            crate::namelist::rename(&mut open.font, &list)?;
             open.changed = true;
             Ok(Value::Void)
         }
+        "LoadNamelist" => crate::namelist::load(std::path::Path::new(&arg(0).map(s).unwrap_or_default())).map(|_| Value::Void),
+        "LoadNamelistDir" => crate::namelist::load_dir(std::path::Path::new(&arg(0).map(s).unwrap_or_default())).map(|_| Value::Void),
         "SetCharCnt" => {
             let want = n(arg(0), 0.0) as usize;
             let open = session.font()?;

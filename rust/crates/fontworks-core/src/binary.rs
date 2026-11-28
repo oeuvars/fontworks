@@ -171,6 +171,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         bitmap_font.info = Info { units_per_em: bitmap_font.info.units_per_em, ..info };
         return Ok(bitmap_font);
     }
+    let pfed = font.table_data(read_fonts::types::Tag::new(b"PfEd")).map(|d| d.as_bytes().to_vec());
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning);
     embedded.into_iter().for_each(|s| {
         font.strikes.insert(s.ppem, s.glyphs.into_iter().map(|(n, _, b)| (n, b)).collect());
@@ -183,6 +184,9 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     }
     font.cid = cid.map(|c| c.0);
     (font.math, font.base, font.jstf) = (math, base, jstf);
+    if let Some(pfed) = pfed {
+        crate::pfed::read(&pfed, &mut font);
+    }
     Ok(font)
 }
 

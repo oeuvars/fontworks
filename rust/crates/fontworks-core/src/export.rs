@@ -166,15 +166,29 @@ fn strike_name(family: &str, style: &str, ppem: u16) -> String {
 
 /// Compiles a UFO or designspace with fontc and returns the font's bytes.
 pub fn compile(source: &Path) -> Result<Vec<u8>, String> {
+    compile_with(source, false)
+}
+
+/// `compile`, optionally keeping contour direction as drawn (FontForge's
+/// TrueType output does not reverse contours; fontc's default does).
+pub fn compile_with(source: &Path, keep_direction: bool) -> Result<Vec<u8>, String> {
     let input = fontc::Input::new(source).map_err(|e| e.to_string())?;
     let src = input.create_source(&Default::default()).map_err(|e| e.to_string())?;
-    fontc::generate_font(src, Default::default()).map_err(|e| e.to_string())
+    let mut options = fontc::Options::default();
+    if keep_direction {
+        options.flags |= fontc::Flags::KEEP_DIRECTION;
+    }
+    fontc::generate_font(src, options).map_err(|e| e.to_string())
 }
 
 /// `compile`, then the source's TrueType programs, glyph instructions and
 /// MATH table put in, which fontc leaves out.
 pub fn compile_hinted(ufo: &Path) -> Result<Vec<u8>, String> {
-    let bytes = compile(ufo)?;
+    compile_hinted_with(ufo, false)
+}
+
+pub fn compile_hinted_with(ufo: &Path, keep_direction: bool) -> Result<Vec<u8>, String> {
+    let bytes = compile_with(ufo, keep_direction)?;
     let font = crate::open(ufo).map_err(|e| e.to_string())?;
     let hinted = crate::hinting::apply(&bytes, &font).map(|(b, _)| b)?;
     crate::tables::add_math(&hinted, &font)

@@ -478,8 +478,21 @@ pub fn call_hook(name: &str, f: &Shared) {
     });
 }
 
+#[pyfunction]
+pub fn loadNamelist(file: PathBuf) -> PyResult<()> {
+    fontworks_core::namelist::load(&file).map(|_| ()).map_err(err)
+}
+
+#[pyfunction]
+pub fn loadNamelistDir(dir: PathBuf) -> PyResult<()> {
+    fontworks_core::namelist::load_dir(&dir).map(|_| ()).map_err(err)
+}
+
+
 pub fn add_to(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("hooks", PyDict::new(m.py()))?;
+    m.add_function(wrap_pyfunction!(loadNamelist, m)?)?;
+    m.add_function(wrap_pyfunction!(loadNamelistDir, m)?)?;
     m.add("unspecifiedMathValue", 0x7fff)?;
     m.add("__version__", "20230101 git:fontworks")?;
     m.add("__date__", "2023-01-01")?;

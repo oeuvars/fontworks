@@ -10,6 +10,12 @@ use crate::font::Font;
 
 /// Writes `font` to `path` in the format its extension names.
 pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), String> {
+    generate_with(font, path, bitmap_sizes, &crate::pfed::Flags::default())
+}
+
+/// [`generate`], adding FontForge's `PfEd` table to TrueType and OpenType
+/// output with the parts `pfed` selects.
+pub fn generate_with(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crate::pfed::Flags) -> Result<(), String> {
     let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().to_lowercase());
     let ext = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
     let sizes = if bitmap_sizes.is_empty() { crate::bitmaps::STRIKES.to_vec() } else { bitmap_sizes.to_vec() };
@@ -26,7 +32,7 @@ pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), St
         crate::save_ufo(font, &ufo).map_err(|e| e.to_string())?;
         Ok((ufo, tempdir::Guard(dir)))
     };
-    let ttf = || ufo().and_then(|(u, _g)| crate::export::compile_hinted(&u));
+    let ttf = || ufo().and_then(|(u, _g)| crate::export::compile_hinted_with(&u, true));
     let bytes: Vec<u8> = match ext.as_str() {
         "sfd" => crate::sfd::write(font).into_bytes(),
         "sfdir" => return crate::sfd::write_dir(font, path).map_err(|e| e.to_string()),
@@ -78,6 +84,10 @@ pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), St
     let bytes = if ["ttf", "otf", "gai", "otb"].contains(&ext.as_str()) && !name.ends_with(".strikes.ttf") { crate::sfnt::with_revision(&bytes, crate::fontinfo::head_revision(font))? } else { bytes };
     // Preserved tables go into every sfnt FontForge would put them in.
     let bytes = if font.extra.tables.is_empty() || !["ttf", "otf", "gai", "otb"].contains(&ext.as_str()) { bytes } else { crate::sfnt::with_tables(&bytes, &font.extra.tables)? };
+    let bytes = match ["ttf", "otf"].contains(&ext.as_str()).then(|| crate::pfed::table_for_sfnt(font, &bytes, pfed)).flatten() {
+        Some(t) => crate::sfnt::with_tables(&bytes, &std::collections::BTreeMap::from([("PfEd".to_string(), t)]))?,
+        None => bytes,
+    };
     std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
