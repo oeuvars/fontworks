@@ -2102,9 +2102,11 @@ dependencies = [
 name = "fontworks-app"
 version = "0.1.0"
 dependencies = [
+ "cocoa 0.26.0",
  "fontworks-core",
  "gpui",
  "image",
+ "objc",
  "read-fonts 0.47.0",
 ]
 

@@ -63,6 +63,8 @@ fn main() {
     theme::set(prefs::get().theme);
 
     Application::new().run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        set_dock_icon();
         cx.text_system()
             .add_fonts(vec![
                 Cow::Borrowed(include_bytes!("../assets/fonts/IBMPlexSansCondensed-Regular.ttf").as_slice()),
@@ -115,4 +117,24 @@ fn main() {
         cx.on_window_closed(|cx| cx.quit()).detach();
         cx.activate(true);
     });
+}
+
+/// Puts the printer's fist in the Dock. A bundled .app takes its icon from
+/// AppIcon.icns; a bare binary from `cargo run` has none until it is set here.
+#[cfg(target_os = "macos")]
+fn set_dock_icon() {
+    use cocoa::appkit::{NSApp, NSApplication, NSImage};
+    use cocoa::base::nil;
+    use cocoa::foundation::NSData;
+
+    let png = include_bytes!("../assets/icon/app-icon.png");
+    // SAFETY: called on the main thread inside the running application, with a
+    // byte buffer that NSData copies before returning.
+    unsafe {
+        let data = NSData::dataWithBytes_length_(nil, png.as_ptr().cast(), png.len() as u64);
+        let image = NSImage::initWithData_(NSImage::alloc(nil), data);
+        if image != nil {
+            NSApp().setApplicationIconImage_(image);
+        }
+    }
 }

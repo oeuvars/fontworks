@@ -11,3 +11,14 @@ gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 fontworks-core = { path = "../fontworks-core" }
 read-fonts = "0.47"
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Sets the Dock icon at launch, since `cargo run` starts a bare binary with no .app bundle around it.
+[target.'cfg(target_os = "macos")'.dependencies]
+cocoa = "0.26"
+objc = "0.2"
+
+[package.metadata.bundle]
+name = "Fontworks"
+identifier = "org.fontworks.Fontworks"
+icon = ["assets/icon/AppIcon.icns", "assets/icon/app-icon.png"]
+category = "public.app-category.graphics-design"

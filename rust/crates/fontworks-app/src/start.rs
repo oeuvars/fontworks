@@ -2,11 +2,12 @@
 //! specimen set in each. Opening anything hands the window to a Workbench.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use fontworks_core::{Document, Font, PathEl};
 use gpui::{
-    Context, ExternalPaths, FocusHandle, FontWeight, PathPromptOptions, Render, SharedString, Window, canvas, div, point,
-    prelude::*, px,
+    Context, ExternalPaths, FocusHandle, FontWeight, Image, ImageFormat, PathPromptOptions, Render, SharedString, Window, canvas, div,
+    img, point, prelude::*, px,
 };
 
 use crate::canvas::fill;
@@ -27,6 +28,8 @@ struct Recent {
 pub struct Start {
     recent: Vec<Result<Recent, (PathBuf, String)>>,
     focus: FocusHandle,
+    /// The printer's fist, decoded once so every frame reuses the same image.
+    mark: Arc<Image>,
 }
 
 /// Opens a font, UFO, SFD or designspace into documents.
@@ -90,7 +93,8 @@ impl Start {
             }
         })
         .detach();
-        Start { recent: Vec::new(), focus }
+        let mark = Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/icon/mark.png").to_vec()));
+        Start { recent: Vec::new(), focus, mark }
     }
 
     fn open_path(path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -144,7 +148,15 @@ impl Render for Start {
             .border_color(theme::rule())
             .flex()
             .flex_col()
-            .child(div().text_size(px(34.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).pb(px(30.0)).child("Fontworks"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .pb(px(30.0))
+                    .child(img(self.mark.clone()).size(px(48.0)).flex_none())
+                    .child(div().text_size(px(34.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Fontworks")),
+            )
             .child(
                 div()
                     .border_t_1()
