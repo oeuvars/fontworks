@@ -50,6 +50,21 @@
       "blur-material": 0.5
     },
     {
+      "name": "under",
+      "layers": [
+        {
+          "image-name": "2b-cuff-ink.svg",
+          "name": "cuff-ink",
+          "glass": false
+        }
+      ],
+      "specular": false,
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      }
+    },
+    {
       "name": "hand",
       "layers": [
         {

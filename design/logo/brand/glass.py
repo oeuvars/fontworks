@@ -7,6 +7,7 @@ thin lines, and shapes overlap. Three groups, back to front:
   hand   the hand as one filled shape, grown to the outer edge of its outline, plus the nib
   cuff   the pink cuff as separate glass feathers (the fills between the woodcut lines), translucent,
          lit one by one, with no ink over them: the cuff is the glass centrepiece
+  under  the cuff's own woodcut outline, glass off, set behind the feathers so it shows through them
   ink    the woodcut line drawing of the hand, glass off: flat ink printed on the glass
 """
 import json, os, re, shutil
@@ -73,6 +74,7 @@ def srgb(h):
 
 
 line = paths("line")
+line_all = line
 # The line is ~10 px wide here; growing a fill by 4.5 px carries it to the line's outer edge.
 edge = 4.5
 hand = grow(paths("hand"), edge)
@@ -108,6 +110,8 @@ for c in line.contours:
     if max(x1 - x0, y1 - y0) > 6:
         c.draw(kept.getPen())
 line = pathops.op(kept, pathops.Path(), pathops.PathOp.UNION, fix_winding=True)
+# The cuff's outline is everything the masking took out of the line; it goes behind the glass feathers.
+cuff_ink = pathops.op(line_all, line, pathops.PathOp.DIFFERENCE)
 nib = grow(paths("nib"), edge)
 hand = pathops.op(hand, nib, pathops.PathOp.DIFFERENCE)
 
@@ -115,10 +119,11 @@ if os.path.exists(ICON):
     shutil.rmtree(ICON)
 os.makedirs(os.path.join(ICON, "Assets"))
 for name, p, colour in (("1-hand.svg", hand, PAL["hand"]), ("2-nib.svg", nib, PAL["nib"]),
-                        ("3-cuff.svg", cuff, PAL["cuff"]), ("4-ink.svg", line, PAL["line"])):
+                        ("3-cuff.svg", cuff, PAL["cuff"]), ("4-ink.svg", line, PAL["line"]),
+                        ("2b-cuff-ink.svg", cuff_ink, PAL["line"])):
     open(os.path.join(ICON, "Assets", name), "w").write(svg(p, colour))
 
-lay = lambda n, glass=True: {"image-name": n, "name": n[2:-4], "glass": glass}
+lay = lambda n, glass=True: {"image-name": n, "name": n.split("-", 1)[1][:-4], "glass": glass}
 doc = {
     # Riso blue at a 15% screen; in dark appearance a deep blue, since the HIG advises against black.
     "fill-specializations": [
@@ -129,6 +134,7 @@ doc = {
         {"name": "ink", "layers": [lay("4-ink.svg", False)], "specular": False, "shadow": {"kind": "none", "opacity": 0}},
         {"name": "cuff", "layers": [lay("3-cuff.svg")], "lighting": "individual", "specular": True,
          "shadow": {"kind": "layer-color", "opacity": 0.6}, "translucency": {"enabled": True, "value": 0.5}, "blur-material": 0.5},
+        {"name": "under", "layers": [lay("2b-cuff-ink.svg", False)], "specular": False, "shadow": {"kind": "none", "opacity": 0}},
         {"name": "hand", "layers": [lay("2-nib.svg"), lay("1-hand.svg")], "lighting": "individual", "specular": True,
          "shadow": {"kind": "neutral", "opacity": 0.5}, "translucency": {"enabled": True, "value": 0.1}},
     ],
