@@ -13,6 +13,7 @@ fontc = { version = "2", default-features = false, features = ["rayon"] }
 harfrust = "0.16.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "tiff"] }
 icu_normalizer = "2.1"
+icu_properties = "2.1"
 kurbo = "0.13"
 linesweeper = "0.5"
 norad = "0.19"

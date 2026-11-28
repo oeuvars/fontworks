@@ -428,6 +428,11 @@ enum Flow {
 
 struct Frame {
     args: Vec<Value>,
+    /// Arguments the script assigned whole (`$1 = …`); the others are the
+    /// caller's arrays, shared, and their changes go back.
+    rebound: Vec<bool>,
+    /// The shared array as it stood when its argument was rebound.
+    shared: Vec<Option<Value>>,
     locals: HashMap<String, Value>,
     file: String,
 }
@@ -440,14 +445,20 @@ impl Session {
 
     /// Runs script text; `args` are `$0` (the script name) and `$1`….
     pub fn run(&mut self, src: &str, args: Vec<Value>) -> Result<Value, String> {
+        self.run_frame(src, args).map(|(v, _)| v)
+    }
+
+    fn run_frame(&mut self, src: &str, args: Vec<Value>) -> Result<(Value, Frame), String> {
         let toks = lex(src)?;
         let mut p = Parser { toks, at: 0 };
         let program = p.block(&[])?;
-        let mut frame = Frame { file: args.first().map(Value::text).unwrap_or_default(), args, locals: HashMap::new() };
-        match self.exec(&program, &mut frame)? {
-            Flow::Return(v) => Ok(v),
-            _ => Ok(Value::Void),
-        }
+        let n = args.len();
+        let mut frame = Frame { file: args.first().map(Value::text).unwrap_or_default(), args, rebound: vec![false; n], shared: vec![None; n], locals: HashMap::new() };
+        let v = match self.exec(&program, &mut frame)? {
+            Flow::Return(v) => v,
+            _ => Value::Void,
+        };
+        Ok((v, frame))
     }
 
     fn exec(&mut self, stmts: &[Stmt], f: &mut Frame) -> Result<Flow, String> {
@@ -556,6 +567,17 @@ impl Session {
             Expr::Var(name) if name.starts_with('_') => {
                 self.globals.insert(name.clone(), v);
             }
+            Expr::Var(name) if name[1..].parse::<usize>().is_ok() && name.starts_with('$') => {
+                let n: usize = name[1..].parse().unwrap();
+                if n >= f.args.len() {
+                    return Err(format!("{name}: there are only {} arguments", f.args.len().saturating_sub(1)));
+                }
+                if !f.rebound[n] {
+                    f.shared[n] = Some(f.args[n].clone());
+                }
+                f.args[n] = v;
+                f.rebound[n] = true;
+            }
             Expr::Var(name) if name.starts_with('$') => return builtins::set_font_variable(self, &name[1..], v),
             Expr::Var(name) => {
                 f.locals.insert(name.clone(), v);
@@ -567,7 +589,14 @@ impl Session {
                     Value::Arr(items) if i < items.len() => items[i] = v,
                     _ => return Err("index out of bounds".into()),
                 }
-                self.set(arr, a, f)?;
+                // An element of an argument changes the shared array, not the binding.
+                match &**arr {
+                    Expr::Var(name) if name.starts_with('$') && name[1..].parse::<usize>().is_ok() => {
+                        let n: usize = name[1..].parse().unwrap();
+                        f.args[n] = a;
+                    }
+                    _ => self.set(arr, a, f)?,
+                }
             }
             _ => return Err("can only assign to a variable or an array element".into()),
         }
@@ -592,9 +621,17 @@ impl Session {
                     // A script file, relative to the calling script.
                     let path = std::path::Path::new(&f.file).parent().map_or_else(|| std::path::PathBuf::from(name), |d| d.join(name));
                     let src = std::fs::read_to_string(&path).map_err(|e| format!("{name}: {e}"))?;
-                    let mut args = vec![Value::Str(path.to_string_lossy().into_owned())];
-                    args.extend(vals);
-                    return self.run(&src, args);
+                    let mut call_args = vec![Value::Str(path.to_string_lossy().into_owned())];
+                    call_args.extend(vals);
+                    let (v, frame) = self.run_frame(&src, call_args)?;
+                    // Arrays are passed by reference: changes come back to the caller's variables.
+                    for (k, a) in args.iter().enumerate() {
+                        let last = if frame.rebound[k + 1] { frame.shared[k + 1].clone() } else { Some(frame.args[k + 1].clone()) };
+                        if let Some(v @ Value::Arr(_)) = last.filter(|_| matches!(a, Expr::Var(_) | Expr::Index(..))) {
+                            self.set(a, v, f)?;
+                        }
+                    }
+                    return Ok(v);
                 }
                 builtins::call(self, name, vals)?
             }

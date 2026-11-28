@@ -2121,6 +2121,7 @@ dependencies = [
  "fontc",
  "harfrust",
  "icu_normalizer",
+ "icu_properties",
  "image",
  "kurbo 0.13.1",
  "linesweeper",

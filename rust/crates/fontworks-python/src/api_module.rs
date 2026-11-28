@@ -132,54 +132,48 @@ pub fn onAppClosing(py: Python<'_>, f: Py<PyAny>) -> PyResult<()> {
 
 #[pyfunction]
 #[pyo3(signature = (n = 0))]
-pub fn UnicodeNameFromLib(n: i64) -> &'static str {
-    let _ = n;
-    ""
+pub fn UnicodeNameFromLib(n: i64) -> String {
+    fontworks_core::uninames::name(n as u32).unwrap_or_default()
 }
 
 #[pyfunction]
 #[pyo3(signature = (n = 0))]
-pub fn UnicodeAnnotationFromLib(n: i64) -> &'static str {
-    let _ = n;
-    ""
+pub fn UnicodeAnnotationFromLib(n: i64) -> String {
+    fontworks_core::uninames::annotation(n as u32).unwrap_or_default()
 }
 
 #[pyfunction]
 #[pyo3(signature = (n = 0))]
-pub fn UnicodeNames2FromLib(n: i64) -> &'static str {
-    let _ = n;
-    ""
+pub fn UnicodeNames2FromLib(n: i64) -> String {
+    fontworks_core::uninames::formal_alias(n as u32).unwrap_or_default()
 }
 
 #[pyfunction]
 pub fn UnicodeBlockCountFromLib() -> i64 {
-    -1
+    fontworks_core::uninames::blocks().len() as i64
 }
 
 #[pyfunction]
 #[pyo3(signature = (n = 0))]
 pub fn UnicodeBlockStartFromLib(n: i64) -> i64 {
-    let _ = n;
-    -1
+    usize::try_from(n).ok().and_then(|i| fontworks_core::uninames::blocks().get(i)).map_or(-1, |b| b.0 as i64)
 }
 
 #[pyfunction]
 #[pyo3(signature = (n = 0))]
 pub fn UnicodeBlockEndFromLib(n: i64) -> i64 {
-    let _ = n;
-    -1
+    usize::try_from(n).ok().and_then(|i| fontworks_core::uninames::blocks().get(i)).map_or(-1, |b| b.1 as i64)
 }
 
 #[pyfunction]
 #[pyo3(signature = (n = 0))]
-pub fn UnicodeBlockNameFromLib(n: i64) -> &'static str {
-    let _ = n;
-    ""
+pub fn UnicodeBlockNameFromLib(n: i64) -> String {
+    usize::try_from(n).ok().and_then(|i| fontworks_core::uninames::blocks().get(i)).map_or(String::new(), |b| b.2.clone())
 }
 
 #[pyfunction]
-pub fn UnicodeNamesListVersion() -> &'static str {
-    ""
+pub fn UnicodeNamesListVersion() -> String {
+    format!("NamesList-Version: {}", fontworks_core::uninames::UNICODE_VERSION)
 }
 
 /// Runs the `.py` files in the user's and the system's init folders, as

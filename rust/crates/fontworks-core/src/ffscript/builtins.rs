@@ -303,9 +303,31 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             let c = char::from_u32(n(arg(0), -1.0) as u32);
             Ok(Value::Str(c.map_or(String::new(), |c| crate::encoding::name_for(c, crate::encoding::Names::Friendly))))
         }
-        "UnicodeBlockCountFromLib" => Ok(Value::Int(0)),
-        "UnicodeBlockEndFromLib" | "UnicodeBlockStartFromLib" => Ok(Value::Int(-1)),
-        "UnicodeBlockNameFromLib" | "UnicodeNameFromLib" | "UnicodeAnnotationFromLib" | "UnicodeNamesListVersion" | "UnicodeNames2FromLib" => Ok(Value::Str(String::new())),
+        // FontForge's built-in Unicode names list.
+        "UnicodeBlockCountFromLib" => Ok(Value::Int(crate::uninames::blocks().len() as i64)),
+        "UnicodeBlockEndFromLib" | "UnicodeBlockStartFromLib" | "UnicodeBlockNameFromLib" => {
+            let b = crate::uninames::blocks().get(n(arg(0), -1.0).max(-1.0) as usize).filter(|_| n(arg(0), -1.0) >= 0.0);
+            Ok(match (name, b) {
+                ("UnicodeBlockStartFromLib", Some(b)) => Value::Int(b.0 as i64),
+                ("UnicodeBlockEndFromLib", Some(b)) => Value::Int(b.1 as i64),
+                ("UnicodeBlockNameFromLib", Some(b)) => Value::Str(b.2.clone()),
+                ("UnicodeBlockNameFromLib", None) => Value::Str(String::new()),
+                _ => Value::Int(-1),
+            })
+        }
+        "UnicodeNamesListVersion" => Ok(Value::Str(format!("NamesList-Version: {}", crate::uninames::UNICODE_VERSION))),
+        "UnicodeNameFromLib" | "UnicodeAnnotationFromLib" | "UnicodeNames2FromLib" => {
+            let c = match arg(0) {
+                Some(Value::Str(t)) => t.chars().next().map_or(0, |c| c as u32),
+                other => n(other, 0.0) as u32,
+            };
+            let v = match name {
+                "UnicodeNameFromLib" => crate::uninames::name(c),
+                "UnicodeAnnotationFromLib" => crate::uninames::annotation(c),
+                _ => crate::uninames::formal_alias(c),
+            };
+            Ok(Value::Str(v.unwrap_or_default()))
+        }
         "Chr" => match arg(0) {
             Some(Value::Arr(v)) => Ok(Value::Str(v.iter().filter_map(|x| x.as_i64().and_then(|c| char::from_u32(c as u32))).collect())),
             Some(v) => Ok(Value::Str(char::from_u32(v.as_i64().unwrap_or(0) as u32).map_or(String::new(), |c| c.to_string()))),
@@ -1942,20 +1964,9 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
 }
 
 /// Mirrored characters for ToMirror.
+/// The Unicode Bidi_Mirroring_Glyph of a character, else the character.
 fn mirror(c: char) -> char {
-    match c {
-        '(' => ')',
-        ')' => '(',
-        '[' => ']',
-        ']' => '[',
-        '{' => '}',
-        '}' => '{',
-        '<' => '>',
-        '>' => '<',
-        '«' => '»',
-        '»' => '«',
-        other => other,
-    }
+    icu_properties::CodePointMapData::<icu_properties::props::BidiMirroringGlyph>::new().get(c).mirroring_glyph.unwrap_or(c)
 }
 
 
