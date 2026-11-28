@@ -3,11 +3,9 @@ import resvg_py
 from PIL import Image, ImageDraw, ImageFont
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template.svg")
 OUT = os.path.dirname(SRC)
-# fill order in the template: bg, hand, cuff, line, nib
+# the template marks each fill with a {bg}, {hand}, {cuff}, {line} or {nib} placeholder
 PALS = json.load(open(sys.argv[1]))
 tpl = open(SRC).read()
-fills = re.findall(r'fill="#[0-9a-f]{6}"', tpl)
-assert len(fills) == 5
 def lin(c):
     c = c / 255
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
@@ -25,9 +23,8 @@ def de(a, b): return sum((p-q)**2 for p, q in zip(lab(a), lab(b))) ** .5
 tiles = []
 for p in PALS:
     s = tpl
-    parts = s.split('fill="#')
-    cols = [p["bg"], p["hand"], p["cuff"], p["line"], p["nib"]]
-    s = parts[0] + "".join('fill="' + c + q[6:] for c, q in zip(cols, parts[1:]))
+    for k in ("bg", "hand", "cuff", "line", "nib"):
+        s = s.replace("{" + k + "}", p[k])
     open(f"{OUT}/fist-{p['key']}.svg", "w").write(s)
     png = bytes(resvg_py.svg_to_bytes(svg_string=s))
     Image.open(io.BytesIO(png)).save(f"{OUT}/fist-{p['key']}.png")
