@@ -53,6 +53,11 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
                 })
                 .collect(),
             anchors: g.anchors.iter().map(|a| Anchor { name: a.name.as_ref().map_or(String::new(), |n| n.to_string()), x: a.x as f32, y: a.y as f32 }).collect(),
+            image: g.image.as_ref().and_then(|im| {
+                let data = ufo.images.get(im.file_name())?.ok()?;
+                let t = im.transform;
+                Some(crate::font::GlyphImage { png: data.to_vec(), transform: [t.x_scale, t.xy_scale, t.yx_scale, t.y_scale, t.x_offset, t.y_offset].map(|v| v as f32) })
+            }),
             instructions: g.lib.get(crate::hinting::GLYPH_KEY).and_then(|v| crate::hinting::from_glyph_lib(v, g.contours.iter().map(|c| c.points.len()).sum())),
             edited: false,
         })
@@ -235,6 +240,7 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
     })?;
     let layer = ufo.default_layer_mut();
     let todo: Vec<(usize, &Glyph)> = font.glyphs.iter().enumerate().filter(|(_, g)| all || g.edited || !layer.contains_glyph(&g.name)).collect();
+    let mut images: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
     todo.into_iter().try_for_each(|(index, g)| {
         Name::new(&g.name).map_err(|_| SaveError::BadName(g.name.clone()))?;
         let mut out = layer.get_glyph(&g.name).cloned().unwrap_or_else(|| norad::Glyph::new(&g.name));
@@ -258,6 +264,12 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         }
         out.codepoints = Codepoints::new(g.unicodes.iter().copied());
         out.contours = contours_out(&g.contours);
+        out.image = g.image.as_ref().and_then(|im| {
+            let file = std::path::PathBuf::from(format!("glyph{index}.png"));
+            images.push((file.clone(), im.png.clone()));
+            let [a, b, c, d, e, f] = im.transform.map(|v| v as f64);
+            norad::Image::new(file, None, AffineTransform { x_scale: a, xy_scale: b, yx_scale: c, y_scale: d, x_offset: e, y_offset: f }).ok()
+        });
         match &g.mark {
             Some(m) => {
                 out.lib.insert("public.markColor".into(), plist::Value::String(m.clone()));
@@ -287,6 +299,7 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         layer.insert_glyph(out);
         Ok::<_, SaveError>(())
     })?;
+    images.into_iter().try_for_each(|(file, data)| ufo.images.insert(file, data)).map_err(|e| SaveError::Write(e.to_string()))?;
     let name = |n: &str| Name::new(n).map_err(|_| SaveError::BadName(n.to_string()));
     ufo.groups = font.kerning.groups().iter().map(|(g, m)| Ok((name(g)?, m.iter().map(|x| name(x)).collect::<Result<_, _>>()?))).collect::<Result<_, SaveError>>()?;
     ufo.kerning = norad::Kerning::new();

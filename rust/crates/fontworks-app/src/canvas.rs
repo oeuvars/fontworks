@@ -66,6 +66,8 @@ pub struct GlyphEditor {
     /// The open contour the pen is adding to.
     pen_contour: Option<usize>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The background image decoded for drawing, by its PNG bytes.
+    image_cache: Rc<std::cell::RefCell<Option<(Vec<u8>, std::sync::Arc<gpui::RenderImage>)>>>,
     /// The layer being edited (`public.background` or a named layer); every
     /// tool works on it, and the foreground is drawn grey behind. None edits
     /// the foreground.
@@ -126,6 +128,7 @@ impl GlyphEditor {
             gesture: Gesture::Idle,
             pen_contour: None,
             bounds: Rc::new(Cell::new(Bounds::default())),
+            image_cache: Default::default(),
             layer: None,
             trace,
         }
@@ -408,6 +411,7 @@ impl Render for GlyphEditor {
         let overlay = self.overlay();
         let bounds_cell = self.bounds.clone();
         let trace = self.trace.clone();
+        let image_cache = self.image_cache.clone();
         let tools = div()
             .absolute()
             .left(px(14.0))
@@ -444,7 +448,7 @@ impl Render for GlyphEditor {
                     move |bounds, _, window, cx| {
                         let started = Instant::now();
                         let sheet = sheet_glyph(&doc.read(cx).font, index, layer.as_deref());
-                        paint(bounds, &sheet, &selection, overlay, window, cx);
+                        paint(bounds, &sheet, &selection, overlay, &image_cache, window, cx);
                         if let Some(last) = &trace {
                             let interval = last.get().map_or(0.0, |l| started.duration_since(l).as_secs_f64() * 1000.0);
                             last.set(Some(started));
@@ -629,7 +633,7 @@ fn sheet_glyph(font: &Font, index: usize, layer: Option<&str>) -> SheetGlyph {
     }
 }
 
-fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay: Overlay, window: &mut Window, cx: &mut App) {
+fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay: Overlay, image_cache: &std::cell::RefCell<Option<(Vec<u8>, std::sync::Arc<gpui::RenderImage>)>>, window: &mut Window, cx: &mut App) {
     let glyph = &sg.glyph;
     let m = sg.metrics;
     let view = View::fit(bounds, &m, glyph.advance);
@@ -681,6 +685,31 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay
     }
     if dims {
         hdim(sx(0.0), sx(adv), desc_y + px(84.0), &fmt(adv), theme::blue_ink(), window, cx);
+    }
+
+    // The background image, faded, under everything else.
+    if let Some(im) = &glyph.image {
+        let mut cache = image_cache.borrow_mut();
+        if cache.as_ref().is_none_or(|c| c.0 != im.png) {
+            *cache = image::load_from_memory(&im.png).ok().map(|i| {
+                let mut rgba = i.to_rgba8();
+                // Only the ink shows: paper is transparent and dark pixels
+                // are a faint grey (gpui wants premultiplied BGRA).
+                rgba.pixels_mut().for_each(|p| {
+                    let luma = (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000;
+                    let a = (255 - luma) * p[3] as u32 / 255 * 90 / 255;
+                    *p = image::Rgba([0, 0, 0, a as u8]);
+                });
+                (im.png.clone(), std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(rgba)])))
+            });
+        }
+        if let Some((_, render)) = cache.as_ref() {
+            let size = render.size(0);
+            let (w, h) = (size.width.0 as f32, size.height.0 as f32);
+            let t = im.transform;
+            let (a, b) = (view.to_screen(t[4], t[5] + t[3] * h), view.to_screen(t[4] + t[0] * w, t[5]));
+            let _ = window.paint_image(Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y))), gpui::Corners::default(), render.clone(), 0, false);
+        }
     }
 
     // PostScript stem hints: tinted bands edged in red, horizontal stems

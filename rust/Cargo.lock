@@ -2104,6 +2104,7 @@ version = "0.1.0"
 dependencies = [
  "fontworks-core",
  "gpui",
+ "image",
  "read-fonts 0.47.0",
 ]
 
@@ -2118,6 +2119,7 @@ dependencies = [
  "fontc",
  "harfrust",
  "icu_normalizer",
+ "image",
  "kurbo 0.13.1",
  "linesweeper",
  "norad",

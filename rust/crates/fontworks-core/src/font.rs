@@ -75,6 +75,8 @@ pub struct Glyph {
     /// PostScript stem hints (UFO glyph lib `public.postscript.hints`,
     /// CFF and Type 1 `hstem`/`vstem`, SFD `HStem`/`VStem`).
     pub stems: crate::pshints::Stems,
+    /// A background image to trace over (UFO glyph `image`), kept as PNG.
+    pub image: Option<GlyphImage>,
     /// The font dict a CID-keyed font's glyph belongs to (FDSelect).
     pub fd: Option<u16>,
     /// A TrueType program typed in by hand; `None` keeps the source's.
@@ -82,6 +84,14 @@ pub struct Glyph {
     /// Changed since the font was opened. Saving rewrites only these glyphs
     /// so untouched glyphs keep their hinting and source formatting.
     pub edited: bool,
+}
+
+/// A glyph's background image: PNG bytes, and the transform from image
+/// pixels (origin at the bottom left, y up) to font units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlyphImage {
+    pub png: Vec<u8>,
+    pub transform: [f32; 6],
 }
 
 /// The UFO name of the background layer, which [`Glyph::background`] holds.

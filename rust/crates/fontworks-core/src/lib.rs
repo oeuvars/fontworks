@@ -3,6 +3,7 @@
 mod binary;
 mod agl;
 pub mod autohint;
+pub mod autotrace;
 pub mod bitfonts;
 pub mod bitmaps;
 mod document;
@@ -44,7 +45,7 @@ use std::fmt;
 use std::path::Path;
 
 pub use document::Document;
-pub use font::{Anchor, BACKGROUND, Category, Cid, Component, Font, Format, Glyph, Metrics, Source};
+pub use font::{Anchor, BACKGROUND, GlyphImage, Category, Cid, Component, Font, Format, Glyph, Metrics, Source};
 pub use outline::{Contour, PathEl, Point, PointType};
 
 #[derive(Debug)]

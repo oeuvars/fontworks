@@ -10,3 +10,4 @@ license.workspace = true
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 fontworks-core = { path = "../fontworks-core" }
 read-fonts = "0.47"
+image = { version = "0.25", default-features = false, features = ["png"] }

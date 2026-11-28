@@ -81,9 +81,10 @@ enum ArgKind {
     HStem,
     VStem,
     Print,
+    Image,
 }
 
-const ARG_COMMANDS: [(&str, ArgKind); 22] = [
+const ARG_COMMANDS: [(&str, ArgKind); 23] = [
     ("scale", ArgKind::Scale),
     ("rotate", ArgKind::Rotate),
     ("slant", ArgKind::Slant),
@@ -106,6 +107,7 @@ const ARG_COMMANDS: [(&str, ArgKind); 22] = [
     ("hstem", ArgKind::HStem),
     ("vstem", ArgKind::VStem),
     ("print", ArgKind::Print),
+    ("image", ArgKind::Image),
 ];
 
 const COLORS: [(&str, &str); 7] =
@@ -140,6 +142,7 @@ fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
             None => format!("Reencode to {}", if arg.is_empty() { "Mac Roman, 1250, 8859-5, KOI8-R…" } else { &arg }),
         },
         ArgKind::Face => format!("Open face {} of the collection", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Image => format!("Import background image {}", if arg.is_empty() { "PATH…" } else { &arg }),
         ArgKind::Print => match arg.split_whitespace().next().unwrap_or("") {
             "glyph" => "Print the glyph, one page".to_string(),
             "sizes" => "Print the glyph at 24 sizes".to_string(),
@@ -163,7 +166,7 @@ struct Command {
     run: Run,
 }
 
-const COMMANDS: [Command; 56] = [
+const COMMANDS: [Command; 58] = [
     Command { group: "Outline", name: "Remove overlap", keys: "", run: Run::Glyph(|_, g, q| drop(ops::remove_overlap(g, q))) },
     Command { group: "Outline", name: "Intersect", keys: "", run: Run::Glyph(|_, g, q| drop(ops::intersect(g, q))) },
     Command { group: "Outline", name: "Find intersections", keys: "", run: Run::Glyph(|_, g, _| { fontworks_core::edit::find_intersections(g); }) },
@@ -211,6 +214,14 @@ const COMMANDS: [Command; 56] = [
     Command { group: "Layers", name: "Copy foreground to background", keys: "", run: Run::Glyph(|_, g, _| g.background = g.contours.clone()) },
     Command { group: "Layers", name: "Swap foreground and background", keys: "", run: Run::Glyph(|_, g, _| std::mem::swap(&mut g.contours, &mut g.background)) },
     Command { group: "Layers", name: "Clear background", keys: "", run: Run::Glyph(|_, g, _| g.background.clear()) },
+    Command { group: "Layers", name: "Clear background image", keys: "", run: Run::Glyph(|_, g, _| g.image = None) },
+    Command { group: "Outline", name: "Autotrace background image", keys: "", run: Run::Glyph(|_, g, q| {
+        if let Some(img) = &g.image
+            && let Ok(contours) = fontworks_core::autotrace::trace(img, q)
+        {
+            g.contours.extend(contours);
+        }
+    }) },
     Command { group: "Encoding", name: "Rename glyphs to AGL names", keys: "", run: Run::Encoding(|f| encoding::rename_all(f, encoding::Names::Friendly)) },
     Command { group: "Encoding", name: "Rename glyphs to uniXXXX names", keys: "", run: Run::Encoding(|f| encoding::rename_all(f, encoding::Names::Production)) },
     Command { group: "Encoding", name: "Sort glyphs by Unicode", keys: "", run: Run::Encoding(|f| {
@@ -635,6 +646,20 @@ impl Workbench {
                         Ok(())
                     }),
                     None => self.message = Some((format!("Colors are {}", COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")), true)),
+                }
+            }
+            ArgKind::Image => {
+                let path = std::path::PathBuf::from(arg.trim().replace("~", &std::env::var("HOME").unwrap_or_default()));
+                let imported = fontworks_core::autotrace::import(&self.doc.read(cx).font, &path);
+                match imported {
+                    Ok(img) => {
+                        self.doc.update(cx, |doc, cx| {
+                            doc.edit(current, |g| g.image = Some(img));
+                            cx.notify();
+                        });
+                        self.message = Some(("Imported the image into the background; Autotrace traces it".into(), false));
+                    }
+                    Err(e) => self.message = Some((e, true)),
                 }
             }
             ArgKind::Print => {
