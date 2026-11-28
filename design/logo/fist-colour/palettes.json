@@ -1,0 +1,6 @@
+[
+ {"key":"rubric","name":"Rubric","bg":"#f1e8d4","hand":"#f8f3e7","cuff":"#c23b22","line":"#1d1a17","nib":"#c23b22"},
+ {"key":"lapis","name":"Lapis and gold","bg":"#f2ead8","hand":"#faf6ec","cuff":"#c9a24a","line":"#22367a","nib":"#c9a24a"},
+ {"key":"temper","name":"Tempered punch","bg":"#e6e6e2","hand":"#f6f5f1","cuff":"#7d93b2","line":"#1e3657","nib":"#d9b25f"},
+ {"key":"matrix","name":"Copper matrix","bg":"#1d1916","hand":"#4a3a2f","cuff":"#b8693d","line":"#e7c2a0","nib":"#e39a63"}
+]
