@@ -39,11 +39,18 @@ pub enum Format {
     PfbMacBinary,
     NfntMacBinary,
     NfntDfont,
+    Fnt,
+    Fon,
+    Pcf,
+    Palm,
+    TtfStrikes,
+    Otb,
+    StrikesDfont,
     Bdf,
 }
 
 impl Format {
-    pub const ALL: [Format; 27] = [Format::Ttf, Format::Otf, Format::SymbolTtf, Format::Cff, Format::Ttc, Format::Woff, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Ufo2, Format::SvgFont, Format::Pfa, Format::Pfb, Format::Type3, Format::Type0, Format::CidPs, Format::Type42, Format::Type42Cid, Format::MmPfa, Format::MmPfb, Format::TtfDfont, Format::OtfDfont, Format::TtfMacBinary, Format::PfbMacBinary, Format::NfntMacBinary, Format::NfntDfont, Format::Bdf];
+    pub const ALL: [Format; 34] = [Format::Ttf, Format::Otf, Format::SymbolTtf, Format::Cff, Format::Ttc, Format::Woff, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Ufo2, Format::SvgFont, Format::Pfa, Format::Pfb, Format::Type3, Format::Type0, Format::CidPs, Format::Type42, Format::Type42Cid, Format::MmPfa, Format::MmPfb, Format::TtfDfont, Format::OtfDfont, Format::TtfMacBinary, Format::PfbMacBinary, Format::NfntMacBinary, Format::NfntDfont, Format::Fnt, Format::Fon, Format::Pcf, Format::Palm, Format::TtfStrikes, Format::Otb, Format::StrikesDfont, Format::Bdf];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -73,6 +80,13 @@ impl Format {
             Format::PfbMacBinary => "Mac PostScript (MacBinary LWFN)",
             Format::NfntMacBinary => "Mac bitmaps, NFNT (MacBinary)",
             Format::NfntDfont => "Mac bitmaps, NFNT (.dfont)",
+            Format::Fnt => "Windows bitmaps (.fnt)",
+            Format::Fon => "Windows bitmap font (.fon)",
+            Format::Pcf => "X11 bitmaps (.pcf)",
+            Format::Palm => "Palm OS bitmaps (.pdb)",
+            Format::TtfStrikes => "TrueType with bitmap strikes",
+            Format::Otb => "OpenType bitmaps only (.otb)",
+            Format::StrikesDfont => "Mac bitmap sfnt (.dfont)",
             Format::Bdf => "Bitmap strikes (.bdf)",
         }
     }
@@ -107,6 +121,16 @@ pub struct Outcome {
 fn file_name(family: &str, style: &str, ext: &str) -> String {
     let clean = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
     format!("{}-{}.{ext}", clean(family), clean(style))
+}
+
+fn bitmap_extension(f: Format) -> &'static str {
+    match f {
+        Format::Fon => "fon",
+        Format::Palm => "pdb",
+        Format::TtfStrikes => "strikes.ttf",
+        Format::Otb => "otb",
+        _ => "bitmaps.dfont",
+    }
 }
 
 /// File names for the Mac outputs (each a distinct name so they can sit
@@ -173,6 +197,8 @@ pub fn planned_files(job: &Job) -> Vec<PathBuf> {
                 vec![format!("{}MM.{}", job.family.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>(), if *f == Format::MmPfa { "pfa" } else { "pfb" })]
             }
             Format::MmPfa | Format::MmPfb => Vec::new(),
+            Format::Fnt | Format::Pcf => job.masters.iter().flat_map(|m| crate::bitmaps::STRIKES.map(|p| strike_name(&job.family, &m.style, p).replace(".bdf", if *f == Format::Fnt { ".fnt" } else { ".pcf" }))).collect(),
+            Format::Fon | Format::Palm | Format::TtfStrikes | Format::Otb | Format::StrikesDfont => job.masters.iter().map(|m| file_name(&job.family, &m.style, bitmap_extension(*f))).collect(),
             Format::TtfDfont | Format::OtfDfont | Format::TtfMacBinary | Format::PfbMacBinary | Format::NfntMacBinary | Format::NfntDfont => {
                 job.masters.iter().map(|m| file_name(&job.family, &m.style, mac_extension(*f))).collect()
             }
@@ -264,6 +290,46 @@ pub fn run(job: &Job) -> Vec<Outcome> {
                 });
                 v.push(write(job.folder.join(file_name(&job.family, &m.style, mac_extension(f))), bytes));
             });
+            if [Format::Fnt, Format::Fon, Format::Pcf, Format::Palm, Format::TtfStrikes, Format::Otb, Format::StrikesDfont].iter().any(|f| wants(*f)) {
+                use crate::bitfonts::Strike;
+                match crate::open(&m.ufo) {
+                    Ok(font) => {
+                        let strikes: Vec<Strike> = crate::bitmaps::STRIKES.iter().map(|&p| Strike::from_font(&font, p)).collect();
+                        let ps = if font.info.postscript_name.is_empty() { font.info.family.replace(' ', "") } else { font.info.postscript_name.clone() };
+                        let italic = font.info.italic_angle != 0.0;
+                        let fnts: Vec<Vec<u8>> = strikes.iter().map(|s| crate::winfonts::fnt(s, &font.info.copyright, font.info.weight_class as u16, italic, None)).collect();
+                        if wants(Format::Fnt) {
+                            strikes.iter().zip(&fnts).for_each(|(s, f)| v.push(write(job.folder.join(strike_name(&job.family, &m.style, s.ppem).replace(".bdf", ".fnt")), Ok(f.clone()))));
+                        }
+                        if wants(Format::Fon) {
+                            v.push(write(job.folder.join(file_name(&job.family, &m.style, "fon")), Ok(crate::winfonts::fon(&fnts))));
+                        }
+                        if wants(Format::Pcf) {
+                            strikes.iter().for_each(|s| {
+                                let xlfd = format!("-fontworks-{}-medium-r-normal--{}-{}-75-75-p-0-iso10646-1", font.info.family.replace(' ', ""), s.ppem, s.ppem as u32 * 10);
+                                v.push(write(job.folder.join(strike_name(&job.family, &m.style, s.ppem).replace(".bdf", ".pcf")), Ok(crate::pcf::write(s, &xlfd))));
+                            });
+                        }
+                        if wants(Format::Palm) {
+                            // All strikes when their widths scale exactly, else the smallest alone.
+                            let palm = crate::palm::write(&ps, &strikes).or_else(|_| crate::palm::write(&ps, &strikes[..1]));
+                            v.push(write(job.folder.join(file_name(&job.family, &m.style, "pdb")), palm));
+                        }
+                        let embedded = |apple: bool, only: bool| compile_hinted(&m.ufo).and_then(|ttf| crate::ebdt::embed(&ttf, &strikes, apple, only));
+                        if wants(Format::TtfStrikes) {
+                            v.push(write(job.folder.join(file_name(&job.family, &m.style, bitmap_extension(Format::TtfStrikes))), embedded(false, false)));
+                        }
+                        if wants(Format::Otb) {
+                            v.push(write(job.folder.join(file_name(&job.family, &m.style, "otb")), embedded(false, true)));
+                        }
+                        if wants(Format::StrikesDfont) {
+                            let d = embedded(true, true).and_then(|sfnt| crate::mac::write(&font, crate::mac::MacOutput::SfntDfont, Some(&sfnt), &[]));
+                            v.push(write(job.folder.join(file_name(&job.family, &m.style, bitmap_extension(Format::StrikesDfont))), d));
+                        }
+                    }
+                    Err(e) => v.push(Outcome { file: m.ufo.clone(), result: Err(e.to_string()) }),
+                }
+            }
             if wants(Format::SvgFont) {
                 let svg = crate::open(&m.ufo).map(|f| crate::svgfont::save(&f).into_bytes()).map_err(|e| e.to_string());
                 v.push(write(job.folder.join(file_name(&job.family, &m.style, "svg")), svg));
@@ -362,9 +428,14 @@ mod tests {
         assert!(woff.len() < ttf.len());
         // Every other format opens again with the same glyphs.
         let count = doc.font.glyphs.len();
-        ["Georgia-Regular.woff", "Georgia-Regular.otf", "Georgia-Regular-Symbol.ttf", "Georgia.ttc", "Georgia-Regular-UFO2.ufo", "Georgia-Regular.svg", "Georgia-Regular.pfa", "Georgia-Regular.pfb", "Georgia-Regular.dfont", "Georgia-Regular.otf.dfont", "Georgia-Regular.ttf.bin", "Georgia-Regular.pfb.bin"].iter().for_each(|f| {
+        ["Georgia-Regular.woff", "Georgia-Regular.otf", "Georgia-Regular-Symbol.ttf", "Georgia.ttc", "Georgia-Regular-UFO2.ufo", "Georgia-Regular.svg", "Georgia-Regular.pfa", "Georgia-Regular.pfb", "Georgia-Regular.dfont", "Georgia-Regular.otf.dfont", "Georgia-Regular.ttf.bin", "Georgia-Regular.pfb.bin", "Georgia-Regular.strikes.ttf"].iter().for_each(|f| {
             let back = crate::open(dir.join("out").join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
             assert_eq!(back.glyphs.len(), count, "{f}");
+        });
+        // Bitmap outputs reopen with the 16 px strike.
+        ["Georgia-Regular.fon", "Georgia-Regular.otb", "Georgia-Regular.pdb", "Georgia-Regular-16.fnt", "Georgia-Regular-16.pcf", "Georgia-Regular.bitmaps.dfont"].iter().for_each(|f| {
+            let back = crate::open(dir.join("out").join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+            assert!(back.index_of_char('a').is_some() && !back.strikes.is_empty(), "{f}");
         });
         let cff = std::fs::read(dir.join("out/Georgia-Regular.cff")).unwrap();
         assert!(read_fonts::ps::cff::CffFontRef::new(&cff, 0, None).is_ok_and(|c| c.num_glyphs() as usize == count));

@@ -276,6 +276,12 @@ pub fn nfnt(s: &Strike) -> Vec<u8> {
 /// A strike from an `NFNT`/`FONT` record; `size` from its FOND entry,
 /// else the record's height.
 pub fn read_nfnt(b: &[u8], family: &str, size: Option<u16>) -> Option<Strike> {
+    read_font_record(b, family, size, mac_char)
+}
+
+/// An NFNT-format record with codes decoded by `decode` (Palm fonts use
+/// the same record with Palm's Latin codes).
+pub fn read_font_record(b: &[u8], family: &str, size: Option<u16>, decode: fn(u8) -> Option<char>) -> Option<Strike> {
     let v = |i: usize| u16_at(b, 2 * i);
     let (first, last) = (v(1)? as usize, v(2)? as usize);
     let kern_max = v(4)? as i16 as i32;
@@ -295,7 +301,7 @@ pub fn read_nfnt(b: &[u8], family: &str, size: Option<u16>) -> Option<Strike> {
             }
             let (x0, x1) = (u16_at(b, loc_at + 2 * k)? as usize, u16_at(b, loc_at + 2 * k + 2)? as usize);
             let rows = (0..height).map(|r| (x0..x1).map(|px| b.get(image_at + r * stride + px / 8).is_some_and(|byte| byte & (0x80 >> (px % 8)) != 0)).collect()).collect();
-            let ch = mac_char(c as u8)?;
+            let ch = decode(c as u8)?;
             let name = crate::agl::name(ch).map_or_else(|| format!("uni{:04X}", ch as u32), str::to_string);
             Some((name, Some(ch), Bitmap { left: kern_max + (ow >> 8) as i32, top: ascent, advance: (ow & 0xff) as u32, rows }))
         })

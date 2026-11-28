@@ -162,7 +162,19 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     let anchors = gpos_anchors(&font, count as usize, info.x_height);
     let (math, base, jstf) = (crate::tables::read_math(&font, &names), crate::tables::read_base(&font), crate::jstf::read(&font, &names));
     let kerning = Some(gpos_kerning(&font, &names, false)).filter(|k| !k.is_empty()).unwrap_or_else(|| legacy_kerning(&font, &names));
+    // Embedded strikes (EBDT/EBLC, bdat/bloc). A font with bitmaps and no
+    // outlines (OTB) is read as a bitmap font.
+    let chars: Vec<Option<char>> = glyphs.iter().map(|g| g.unicode()).collect();
+    let embedded = crate::ebdt::read(&font, &names, &chars);
+    if font.glyf().is_err() && font.cff().is_err() && font.cff2().is_err() && !embedded.is_empty() {
+        let mut bitmap_font = crate::bitfonts::to_font(embedded.into_iter().map(|s| crate::bitfonts::Strike { family: info.family.clone(), ..s }).collect(), path)?;
+        bitmap_font.info = Info { units_per_em: bitmap_font.info.units_per_em, ..info };
+        return Ok(bitmap_font);
+    }
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning);
+    embedded.into_iter().for_each(|s| {
+        font.strikes.insert(s.ppem, s.glyphs.into_iter().map(|(n, _, b)| (n, b)).collect());
+    });
     font.vkerning = vkerning;
     font.programs = programs;
     font.glyphs.iter_mut().zip(anchors).for_each(|(g, a)| g.anchors = a);

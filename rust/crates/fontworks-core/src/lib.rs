@@ -7,6 +7,7 @@ pub mod bitfonts;
 pub mod bitmaps;
 mod document;
 pub mod compare;
+pub mod ebdt;
 pub mod edit;
 pub mod encoding;
 pub mod export;
@@ -28,9 +29,12 @@ pub mod pshints;
 pub mod script;
 mod font;
 mod outline;
+pub mod palm;
+pub mod pcf;
 pub mod sfd;
 pub mod sfnt;
 pub mod svgfont;
+pub mod winfonts;
 pub mod tables;
 mod type1;
 mod ufo;
@@ -145,6 +149,14 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
         legacy::load_glyphs(path)
     } else if ext == "dfont" || ext == "bin" || ext == "suit" {
         mac::load(path)
+    } else if ext == "pdb" {
+        palm::load(path)
+    } else if ext == "pcf" || path.to_string_lossy().ends_with(".pcf.gz") {
+        pcf::load(path)
+    } else if ext == "fnt" || ext == "fon" {
+        winfonts::load(path)
+    } else if ext == "otb" {
+        binary::load(path, std::fs::read(path)?)
     } else if ext == "svg" {
         svgfont::load(path)
     } else if ext == "bdf" {
