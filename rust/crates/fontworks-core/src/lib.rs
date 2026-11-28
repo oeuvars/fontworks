@@ -41,6 +41,7 @@ pub mod sfnt;
 pub mod svgfont;
 pub mod winfonts;
 pub mod tables;
+pub mod texfonts;
 mod type1;
 mod ufo;
 
@@ -152,7 +153,7 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext == "glyphs" || ext == "glyphspackage" {
         legacy::load_glyphs(path)
-    } else if ext == "dfont" || ext == "bin" || ext == "suit" {
+    } else if ext == "dfont" || ext == "bin" || ext == "suit" || ext == "hqx" {
         mac::load(path)
     } else if ext == "pdb" {
         palm::load(path)
@@ -172,6 +173,12 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
         ufo::load(path)
     } else if ext == "sfd" || ext == "sfd~" {
         sfd::load(path)
+    } else if ext == "pk" || ext.ends_with("pk") && ext.trim_end_matches("pk").chars().all(|c| c.is_ascii_digit()) {
+        texfonts::load_pk(path)
+    } else if ext == "gf" || ext.ends_with("gf") && ext.trim_end_matches("gf").chars().all(|c| c.is_ascii_digit()) {
+        texfonts::load_gf(path)
+    } else if ext == "mf" {
+        texfonts::load_mf(path)
     } else if ext == "ik" {
         ikarus::load(path)
     } else if ext == "pdf" {

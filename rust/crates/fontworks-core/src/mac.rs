@@ -384,6 +384,44 @@ pub fn write(font: &Font, out: MacOutput, sfnt: Option<&[u8]>, strikes: &[u16]) 
     })
 }
 
+/// The resource fork of a BinHex 4.0 (`.hqx`) file: 6-bit text between
+/// colons, 0x90 run-length coding, then name, type, lengths and forks.
+fn from_binhex(text: &[u8]) -> Option<Vec<u8>> {
+    const ALPHABET: &[u8] = b"!\"#$%&'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr";
+    let start = text.windows(40).position(|w| w.starts_with(b"(This file must be converted with BinHex"))?;
+    let body = &text[start..];
+    let open = body.iter().position(|c| *c == b':')? + 1;
+    let close = open + body[open..].iter().position(|c| *c == b':')?;
+    let sixes: Vec<u8> = body[open..close].iter().filter(|c| !c.is_ascii_whitespace()).filter_map(|c| ALPHABET.iter().position(|a| a == c).map(|v| v as u8)).collect();
+    let mut packed = Vec::new();
+    sixes.chunks(4).for_each(|c| {
+        let v = c.iter().enumerate().fold(0u32, |acc, (i, x)| acc | (*x as u32) << (18 - 6 * i));
+        packed.extend(&v.to_be_bytes()[1..1 + (c.len() * 6 / 8)]);
+    });
+    // 0x90 n repeats the previous byte n-1 more times; 0x90 0 is a literal 0x90.
+    let mut data = Vec::new();
+    let mut i = 0;
+    while i < packed.len() {
+        if packed[i] == 0x90 && i + 1 < packed.len() {
+            let n = packed[i + 1] as usize;
+            if n == 0 {
+                data.push(0x90);
+            } else if let Some(&last) = data.last() {
+                data.extend(std::iter::repeat_n(last, n - 1));
+            }
+            i += 2;
+        } else {
+            data.push(packed[i]);
+            i += 1;
+        }
+    }
+    let name_len = *data.first()? as usize;
+    let h = 1 + name_len + 1;
+    let (dlen, rlen) = (u32_at(&data, h + 10)? as usize, u32_at(&data, h + 14)? as usize);
+    let rsrc_at = h + 20 + dlen + 2;
+    data.get(rsrc_at..rsrc_at + rlen).map(<[u8]>::to_vec)
+}
+
 /// Opens a `.dfont`, a MacBinary file, or (on macOS) a file's resource
 /// fork: its first `sfnt`, else its Type 1 `POST` resources, else its
 /// bitmap strikes (with FOND kerning).
@@ -391,6 +429,8 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
     let data = std::fs::read(path)?;
     let fork: Vec<u8> = if let Some(f) = from_macbinary(&data) {
         f.to_vec()
+    } else if let Some(f) = from_binhex(&data) {
+        f
     } else if read_fork(&data).is_some_and(|r| !r.is_empty()) {
         data.clone()
     } else {
@@ -463,6 +503,26 @@ mod tests {
         // Type 1 in POST resources.
         let p = check("GPS.bin", write(&georgia, MacOutput::PostScriptMacBinary, None, &[]).unwrap());
         assert_eq!(p.glyph("a").unwrap().advance, georgia.glyph("a").unwrap().advance);
+        // BinHex 4.0 around the same suitcase.
+        let fork = read_fork(&write(&georgia, MacOutput::SfntDfont, Some(&ttf), &[]).unwrap()).unwrap();
+        let raw = write_fork(&fork);
+        let mut plain = vec![1u8, b'G', 0];
+        plain.extend(b"FFILDMOV");
+        plain.extend([0, 0]);
+        plain.extend(0u32.to_be_bytes());
+        plain.extend((raw.len() as u32).to_be_bytes());
+        plain.extend([0, 0, 0, 0]);
+        plain.extend(&raw);
+        plain.extend([0, 0]);
+        let coded: Vec<u8> = plain.iter().flat_map(|b| if *b == 0x90 { vec![0x90, 0] } else { vec![*b] }).collect();
+        const ALPHABET: &[u8] = b"!\"#$%&'()*+,-012345689@ABCDEFGHIJKLMNPQRSTUVXYZ[`abcdefhijklmpqr";
+        let six: Vec<u8> = coded.chunks(3).flat_map(|c| {
+            let v = c.iter().enumerate().fold(0u32, |a, (i, x)| a | (*x as u32) << (16 - 8 * i));
+            (0..(c.len() * 8).div_ceil(6)).map(move |k| ALPHABET[((v >> (18 - 6 * k)) & 63) as usize]).collect::<Vec<_>>()
+        }).collect();
+        let hqx = [b"(This file must be converted with BinHex 4.0)\n:".to_vec(), six, b":\n".to_vec()].concat();
+        let h = check("G.hqx", hqx);
+        assert_eq!(h.glyphs.len(), georgia.glyphs.len());
         // NFNT strikes: the 16 px `a` comes back pixel for pixel.
         let n = check("GB.dfont", write(&georgia, MacOutput::NfntDfont, None, &[12, 16]).unwrap());
         let want = Strike::from_font(&georgia, 16);

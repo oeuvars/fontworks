@@ -48,14 +48,23 @@ pub fn tracer() -> &'static str {
 
 /// Traces the image's ink into contours in font units.
 pub fn trace(img: &GlyphImage, quadratic: bool) -> Result<Vec<Contour>, String> {
-    let rows = ink(img)?;
+    trace_rows(&ink(img)?, img.transform, quadratic)
+}
+
+/// Traces rows of ink (top row first); `transform` maps pixels (bottom
+/// left origin, y up) to font units.
+pub fn trace_rows(rows: &[Vec<bool>], transform: [f32; 6], quadratic: bool) -> Result<Vec<Contour>, String> {
+    let img = GlyphImage { png: Vec::new(), transform };
     let (w, h) = (rows.first().map_or(0, Vec::len), rows.len());
+    if w == 0 || h == 0 || rows.iter().all(|r| r.iter().all(|p| !p)) {
+        return Ok(Vec::new());
+    }
     // Pixel space: y up from the bottom, then the image transform.
     let [a, b, c, d, e, f] = img.transform.map(|v| v as f64);
     let to_font = kurbo::Affine::new([a, b, c, d, e, f]);
     let path = match tracer() {
-        "built-in" => builtin(&rows),
-        name => external(name, &rows, w, h)?,
+        "built-in" => builtin(rows),
+        name => external(name, rows, w, h)?,
     };
     Ok(crate::ops::from_kurbo(&(to_font * path), quadratic))
 }
