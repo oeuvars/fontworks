@@ -2,30 +2,62 @@
 
     python -I glass.py
 
-The drawing is split into four layers on the 1024 px icon canvas, in two glass groups:
-back (the hand and the pink cuff) and front (the blue line work and the nib), so the glass
-gives the line a raised, refracting edge over the filled hand.
+Follows Apple's app icon guidance (HIG, "App icons"): glass goes on a few large filled shapes, never on
+thin lines, and shapes overlap. Three groups, back to front:
+  hand   the hand as one filled shape, grown to the outer edge of its outline, plus the nib
+  cuff   the pink cuff as one filled shape, overlapping the wrist, slightly translucent
+  ink    the woodcut line drawing, glass off: flat ink printed on the glass
 """
 import json, os, re, shutil
+
+import pathops
+from fontTools.pens.transformPen import TransformPen
+from fontTools.svgLib.path import parse_path
+from fontTools.pens.svgPathPen import SVGPathPen
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ICON = os.path.join(HERE, "Ductelle.icon")
 PAL = json.load(open(os.path.join(HERE, "palette.json")))
-
 tpl = open(os.path.join(HERE, "../fist-colour/template.svg")).read()
-outer = re.search(r'<g transform="translate\(99\.2,93\.3\) scale\(0\.3340\)">', tpl).group(0)
-groups = re.findall(r'(<g [^>]*fill="\{(\w+)\}"[^>]*>.*?</g>)', tpl, flags=re.S)
-# The drawing's box on the template's 1000 px canvas (measured by brand.py), centred and scaled to 82% of the icon.
+
+# Drawing box on the template's 1000 px canvas (measured by brand.py); the art spans 80% of the icon.
 cx, cy, side = 500.0, 509.0, 766.0
-k = 1024 * 0.82 / side
+k = 1024 * 0.80 / side
+# template: outer translate(99.2,93.3) scale(0.334) around the 2400 px layer canvas
+OUT = (0.334 * k, 0, 0, 0.334 * k, 512 - cx * k + 99.2 * k, 512 - cy * k + 93.3 * k)
 
 
-def layer(keys, colour):
-    body = "".join(g for g, key in groups if key in keys).replace("{" + keys[0] + "}", colour)
-    for key in keys:
-        body = body.replace("{" + key + "}", colour)
-    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">'
-            f'<g transform="translate({512 - cx * k:.2f},{512 - cy * k:.2f}) scale({k:.5f})">{outer}{body}</g></g></svg>\n')
+def mul(a, b):  # affine a after b
+    return (a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+            a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5])
+
+
+def paths(key):
+    """All paths of the template groups filled with {key}, as one pathops path on the 1024 icon canvas."""
+    acc = pathops.Path()
+    for attrs, body in re.findall(r'<g ([^>]*fill="\{' + key + r'\}"[^>]*)>(.*?)</g>', tpl, flags=re.S):
+        m = re.search(r'translate\(([-\d.]+),([-\d.]+)\) scale\(([-\d.]+),([-\d.]+)\)', attrs)
+        inner = (float(m[3]), 0, 0, float(m[4]), float(m[1]), float(m[2])) if m else (1, 0, 0, 1, 0, 0)
+        for d in re.findall(r' d="([^"]+)"', body):
+            p = pathops.Path()
+            parse_path(d, TransformPen(p.getPen(), mul(OUT, inner)))
+            acc = pathops.op(acc, p, pathops.PathOp.UNION, fix_winding=True)
+    return acc
+
+
+def grow(p, r):
+    q = pathops.Path()
+    p.draw(q.getPen())
+    q.stroke(2 * r, pathops.LineCap.ROUND_CAP, pathops.LineJoin.ROUND_JOIN, 4)
+    q.convertConicsToQuads()
+    return pathops.op(p, q, pathops.PathOp.UNION)
+
+
+def svg(p, colour):
+    pen = SVGPathPen(None, ntos=lambda v: f"{v:.2f}".rstrip("0").rstrip("."))
+    pathops.simplify(p).draw(pen)
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">'
+            f'<path fill="{colour}" fill-rule="nonzero" d="{pen.getCommands()}"/></svg>\n')
 
 
 def screen(h, a):
@@ -39,25 +71,34 @@ def srgb(h):
     return f"srgb:{r:.5f},{g:.5f},{b:.5f},1.00000"
 
 
+line = paths("line")
+# The line is ~10 px wide here; growing a fill by 4.5 px carries it to the line's outer edge.
+edge = 4.5
+hand = grow(paths("hand"), edge)
+cuff = grow(paths("cuff"), edge)
+nib = grow(paths("nib"), edge)
+hand = pathops.op(hand, nib, pathops.PathOp.DIFFERENCE)
+
 if os.path.exists(ICON):
     shutil.rmtree(ICON)
 os.makedirs(os.path.join(ICON, "Assets"))
-assets = {"hand.svg": (["hand"], PAL["hand"]), "cuff.svg": (["cuff"], PAL["cuff"]),
-          "nib.svg": (["nib"], PAL["nib"]), "line.svg": (["line"], PAL["line"])}
-for name, (keys, colour) in assets.items():
-    open(os.path.join(ICON, "Assets", name), "w").write(layer(keys, colour))
+for name, p, colour in (("1-hand.svg", hand, PAL["hand"]), ("2-nib.svg", nib, PAL["nib"]),
+                        ("3-cuff.svg", cuff, PAL["cuff"]), ("4-ink.svg", line, PAL["line"])):
+    open(os.path.join(ICON, "Assets", name), "w").write(svg(p, colour))
 
-lay = lambda n: {"image-name": n, "name": n[:-4], "glass": True}
+lay = lambda n, glass=True: {"image-name": n, "name": n[2:-4], "glass": glass}
 doc = {
-    # The background is the blue at a 15% screen, so the paper-white hand stands off it; still two inks.
-    "fill": {"automatic-gradient": srgb(screen(PAL["line"], 0.15))},
+    # Riso blue at a 15% screen; in dark appearance a deep blue, since the HIG advises against black.
+    "fill-specializations": [
+        {"value": {"automatic-gradient": srgb(screen(PAL["line"], 0.15))}},
+        {"appearance": "dark", "value": {"automatic-gradient": "srgb:0.04314,0.20784,0.32549,1.00000"}},
+    ],
     "groups": [   # first group is frontmost
-        {"name": "front", "layers": [lay("line.svg"), lay("nib.svg")],
-         "shadow": {"kind": "neutral", "opacity": 0.5}, "translucency": {"enabled": False, "value": 0.0},
-         "specular": True, "lighting": "individual"},
-        {"name": "back", "layers": [lay("cuff.svg"), lay("hand.svg")],
-         "shadow": {"kind": "layer-color", "opacity": 0.4}, "translucency": {"enabled": True, "value": 0.1},
-         "specular": True, "blur-material": 0.4, "lighting": "combined"},
+        {"name": "ink", "layers": [lay("4-ink.svg", False)], "specular": False, "shadow": {"kind": "none", "opacity": 0}},
+        {"name": "cuff", "layers": [lay("3-cuff.svg")], "lighting": "combined", "specular": True,
+         "shadow": {"kind": "layer-color", "opacity": 0.5}, "translucency": {"enabled": True, "value": 0.3}, "blur-material": 0.3},
+        {"name": "hand", "layers": [lay("2-nib.svg"), lay("1-hand.svg")], "lighting": "individual", "specular": True,
+         "shadow": {"kind": "neutral", "opacity": 0.5}, "translucency": {"enabled": True, "value": 0.1}},
     ],
     "supported-platforms": {"squares": ["macOS"]},
 }
