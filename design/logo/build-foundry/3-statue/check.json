@@ -9,7 +9,7 @@
   },
   {
    "check": "counters at 16 px",
-   "value": "2 of 16",
+   "value": "2 of 17",
    "pass_at": "same as at 512 px",
    "ok": false
   },
@@ -27,30 +27,30 @@
   },
   {
    "check": "nearest reference",
-   "value": "0.636",
+   "value": "0.613",
    "pass_at": "traced from arena 32033449",
    "ok": true
   }
  ],
  "nearest": [
   {
-   "score": 0.6356,
+   "score": 0.6134,
    "ref": "refs/devices/printers-marks-woi-caamon/printers-marks-woi-caamon/32033449.png"
   },
   {
-   "score": 0.4779,
-   "ref": "refs/devices/printers-marks-woi-caamon/printers-marks-woi-caamon/32033469.png"
+   "score": 0.3289,
+   "ref": "refs/devices/printers-marks-woi-caamon/printers-marks-woi-caamon/32033446.png"
   },
   {
-   "score": 0.3355,
-   "ref": "refs/devices/printers-marks-woi-caamon/printers-marks-woi-caamon/32033596.png"
+   "score": 0.3039,
+   "ref": "refs/devices/printers-marks-woi-caamon/printers-marks-woi-caamon/32033469.png"
   }
  ],
  "ink_share_by_size": {
-  "16": 0.4198,
-  "32": 0.4226,
-  "64": 0.4222,
-  "512": 0.4218
+  "16": 0.3955,
+  "32": 0.3833,
+  "64": 0.3851,
+  "512": 0.3846
  },
  "ok": true
 }

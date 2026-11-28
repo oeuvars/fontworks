@@ -3,7 +3,7 @@
  "grid": 48,
  "title": "The founder",
  "traced_from": "arena 32033449",
- "idea": "A robed classical figure from a sixteenth-century printer's device. The garland she held is gone; she holds the steel punch every letter began as.",
+ "idea": "A robed classical figure from a sixteenth-century printer's device. The garland she held is gone; in her hand is the steel punch every letter began as.",
  "mark": [
   {
    "shape": "trace",
@@ -11,49 +11,6 @@
    "x": 0,
    "y": 0,
    "size": 48
-  },
-  {
-   "op": "cut",
-   "shape": "rect",
-   "x": 29.8,
-   "y": 21.5,
-   "w": 5.2,
-   "h": 26
-  },
-  {
-   "shape": "rect",
-   "x": 30.9,
-   "y": 17.5,
-   "w": 2,
-   "h": 22
-  },
-  {
-   "shape": "polygon",
-   "points": [
-    [
-     30.9,
-     39.5
-    ],
-    [
-     32.9,
-     39.5
-    ],
-    [
-     32.3,
-     43.5
-    ],
-    [
-     31.5,
-     43.5
-    ]
-   ]
-  },
-  {
-   "shape": "rect",
-   "x": 30.5,
-   "y": 16.8,
-   "w": 2.8,
-   "h": 1.4
   }
  ],
  "wordmark": {
