@@ -2139,6 +2139,7 @@ name = "fontworks-python"
 version = "0.1.0"
 dependencies = [
  "fontworks-core",
+ "image",
  "plist",
  "pyo3",
  "unicode-script",

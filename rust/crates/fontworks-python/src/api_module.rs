@@ -438,9 +438,9 @@ fn initPickleTypes(args: &Bound<'_, PyTuple>) {
 }
 
 #[pyfunction]
-#[pyo3(signature = (x, y, on_curve, kind = 0, selected = false))]
-fn newPoint(x: f64, y: f64, on_curve: bool, kind: i64, selected: bool) -> PyPoint {
-    PyPoint::new(x, y, on_curve, kind, selected)
+#[pyo3(signature = (x, y, on_curve, kind = 0, selected = false, interpolated = false, name = None))]
+fn newPoint(x: f64, y: f64, on_curve: bool, kind: i64, selected: bool, interpolated: bool, name: Option<String>) -> PyPoint {
+    PyPoint { interpolated, name, ..PyPoint::new(x, y, on_curve, kind, selected) }
 }
 
 #[pyfunction]

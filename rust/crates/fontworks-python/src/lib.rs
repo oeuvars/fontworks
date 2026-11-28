@@ -957,16 +957,54 @@ impl PyGlyph {
         let r = self.with(|f, i| fontworks_core::autotrace::import(f, &file).map(|img| f.glyphs[i].image = Some(img)))?;
         r.map_err(err)
     }
+    /// Writes the glyph as a drawing chosen by extension: SVG, EPS, GLIF,
+    /// PDF, or an image (PNG, BMP…) at `pixelsize`; references are drawn
+    /// as outlines, as FontForge exports them.
     #[pyo3(signature = (file, *args))]
-    fn export(&self, file: PathBuf, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = args;
-        let one = self.with(|f, i| {
-            let mut one = f.clone();
-            one.glyphs = vec![f.glyphs[i].clone()];
-            one.reindex();
-            one
+    fn export(&self, py: Python<'_>, file: PathBuf, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let ext = file.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
+        let (contours, glyph, font) = self.with(|f, i| {
+            let mut g = f.glyphs[i].clone();
+            fontworks_core::ops::decompose(f, &mut g);
+            (g.contours.clone(), g, f.clone())
         })?;
-        std::fs::write(&file, fontworks_core::svgfont::save(&one)).map_err(err)
+        match ext.as_str() {
+            "svg" => {
+                let (asc, w) = (font.info.typo_ascender, glyph.advance);
+                let d: String = contours.iter().flat_map(|c| c.path()).map(|e| {
+                    use fontworks_core::PathEl::*;
+                    match e {
+                        MoveTo(x, y) => format!("M{x} {y} "),
+                        LineTo(x, y) => format!("L{x} {y} "),
+                        QuadTo(a, b, x, y) => format!("Q{a} {b} {x} {y} "),
+                        CubicTo(a, b, c, d, x, y) => format!("C{a} {b} {c} {d} {x} {y} "),
+                        Close => "Z ".into(),
+                    }
+                }).collect();
+                let text = format!("<?xml version=\"1.0\" standalone=\"no\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" >\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 -{asc} {w} {}\">\n  <g transform=\"matrix(1 0 0 -1 0 0)\">\n   <path fill=\"currentColor\" d=\"{}\" />\n  </g>\n</svg>\n", font.info.units_per_em, d.trim());
+                std::fs::write(&file, text).map_err(err)
+            }
+            "eps" | "ps" | "glif" => {
+                let layer = PyLayer::from_core(&contours, quadratic(&font));
+                Py::new(py, layer)?.bind(py).call_method1("export", (file,))?;
+                Ok(())
+            }
+            "pdf" => {
+                let mut one = font.clone();
+                one.glyphs = vec![glyph.clone()];
+                one.reindex();
+                std::fs::write(&file, fontworks_core::print::pdf(&one, &fontworks_core::print::Sheet::Glyphs(vec![glyph.name.clone()]))).map_err(err)
+            }
+            _ => {
+                // An image of the glyph `pixelsize` pixels to the em.
+                let px: u16 = args.get_item(0).ok().and_then(|a| a.extract().ok()).unwrap_or(100);
+                let i = font.index_of(&glyph.name).unwrap_or(0);
+                let bm = fontworks_core::bitmaps::rasterize(&font, i, px);
+                let (w, h) = (bm.width().max(1) as u32, bm.height().max(1) as u32);
+                let img = image::GrayImage::from_fn(w, h, |x, y| image::Luma([if bm.rows.get(y as usize).and_then(|r| r.get(x as usize)).copied().unwrap_or(false) { 0 } else { 255 }]));
+                img.save(&file).map_err(err)
+            }
+        }
     }
     /// Draws the glyph to a FontTools-style pen.
     fn draw(&self, pen: &Bound<'_, PyAny>) -> PyResult<()> {

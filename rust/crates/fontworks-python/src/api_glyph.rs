@@ -1068,7 +1068,7 @@ fn core_index(c: &PyContour, pos: usize) -> PyResult<usize> {
 #[pymethods]
 impl PyPoint {
     fn __reduce__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        obj(py, (crate::api_module::internals(py)?.getattr("newPoint")?, (self.x, self.y, self.on_curve, self.kind, self.selected)))
+        obj(py, (crate::api_module::internals(py)?.getattr("newPoint")?, (self.x, self.y, self.on_curve, self.kind, self.selected, self.interpolated, self.name.clone())))
     }
 }
 
