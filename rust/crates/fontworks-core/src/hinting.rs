@@ -339,3 +339,463 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+
+/// FontForge's instruction names, by opcode (ttfinstrs.c).
+pub const FF_NAMES: [&str; 256] = [
+    "SVTCA[y-axis]",
+    "SVTCA[x-axis]",
+    "SPVTCA[y-axis]",
+    "SPVTCA[x-axis]",
+    "SFVTCA[y-axis]",
+    "SFVTCA[x-axis]",
+    "SPVTL[parallel]",
+    "SPVTL[orthog]",
+    "SFVTL[parallel]",
+    "SFVTL[orthog]",
+    "SPVFS",
+    "SFVFS",
+    "GPV",
+    "GFV",
+    "SFVTPV",
+    "ISECT",
+    "SRP0",
+    "SRP1",
+    "SRP2",
+    "SZP0",
+    "SZP1",
+    "SZP2",
+    "SZPS",
+    "SLOOP",
+    "RTG",
+    "RTHG",
+    "SMD",
+    "ELSE",
+    "JMPR",
+    "SCVTCI",
+    "SSWCI",
+    "SSW",
+    "DUP",
+    "POP",
+    "CLEAR",
+    "SWAP",
+    "DEPTH",
+    "CINDEX",
+    "MINDEX",
+    "ALIGNPTS",
+    "Unknown28",
+    "UTP",
+    "LOOPCALL",
+    "CALL",
+    "FDEF",
+    "ENDF",
+    "MDAP[no-rnd]",
+    "MDAP[rnd]",
+    "IUP[y]",
+    "IUP[x]",
+    "SHP[rp2]",
+    "SHP[rp1]",
+    "SHC[rp2]",
+    "SHC[rp1]",
+    "SHZ[rp2]",
+    "SHZ[rp1]",
+    "SHPIX",
+    "IP",
+    "MSIRP[no-rp0]",
+    "MSIRP[rp0]",
+    "ALIGNRP",
+    "RTDG",
+    "MIAP[no-rnd]",
+    "MIAP[rnd]",
+    "NPUSHB",
+    "NPUSHW",
+    "WS",
+    "RS",
+    "WCVTP",
+    "RCVT",
+    "GC[cur]",
+    "GC[orig]",
+    "SCFS",
+    "MD[grid]",
+    "MD[orig]",
+    "MPPEM",
+    "MPS",
+    "FLIPON",
+    "FLIPOFF",
+    "DEBUG",
+    "LT",
+    "LTEQ",
+    "GT",
+    "GTEQ",
+    "EQ",
+    "NEQ",
+    "ODD",
+    "EVEN",
+    "IF",
+    "EIF",
+    "AND",
+    "OR",
+    "NOT",
+    "DELTAP1",
+    "SDB",
+    "SDS",
+    "ADD",
+    "SUB",
+    "DIV",
+    "MUL",
+    "ABS",
+    "NEG",
+    "FLOOR",
+    "CEILING",
+    "ROUND[Grey]",
+    "ROUND[Black]",
+    "ROUND[White]",
+    "ROUND[Undef4]",
+    "NROUND[Grey]",
+    "NROUND[Black]",
+    "NROUND[White]",
+    "NROUND[Undef4]",
+    "WCVTF",
+    "DELTAP2",
+    "DELTAP3",
+    "DELTAC1",
+    "DELTAC2",
+    "DELTAC3",
+    "SROUND",
+    "S45ROUND",
+    "JROT",
+    "JROF",
+    "ROFF",
+    "Unknown7B",
+    "RUTG",
+    "RDTG",
+    "SANGW",
+    "AA",
+    "FLIPPT",
+    "FLIPRGON",
+    "FLIPRGOFF",
+    "Unknown83",
+    "Unknown84",
+    "SCANCTRL",
+    "SDPVTL[parallel]",
+    "SDPVTL[orthog]",
+    "GETINFO",
+    "IDEF",
+    "ROLL",
+    "MAX",
+    "MIN",
+    "SCANTYPE",
+    "INSTCTRL",
+    "Unknown8F",
+    "Unknown90",
+    "Unknown91",
+    "Unknown92",
+    "Unknown93",
+    "Unknown94",
+    "Unknown95",
+    "Unknown96",
+    "Unknown97",
+    "Unknown98",
+    "Unknown99",
+    "Unknown9A",
+    "Unknown9B",
+    "Unknown9C",
+    "Unknown9D",
+    "Unknown9E",
+    "Unknown9F",
+    "UnknownA0",
+    "UnknownA1",
+    "UnknownA2",
+    "UnknownA3",
+    "UnknownA4",
+    "UnknownA5",
+    "UnknownA6",
+    "UnknownA7",
+    "UnknownA8",
+    "UnknownA9",
+    "UnknownAA",
+    "UnknownAB",
+    "UnknownAC",
+    "UnknownAD",
+    "UnknownAE",
+    "UnknownAF",
+    "PUSHB_1",
+    "PUSHB_2",
+    "PUSHB_3",
+    "PUSHB_4",
+    "PUSHB_5",
+    "PUSHB_6",
+    "PUSHB_7",
+    "PUSHB_8",
+    "PUSHW_1",
+    "PUSHW_2",
+    "PUSHW_3",
+    "PUSHW_4",
+    "PUSHW_5",
+    "PUSHW_6",
+    "PUSHW_7",
+    "PUSHW_8",
+    "MDRP[grey]",
+    "MDRP[black]",
+    "MDRP[white]",
+    "MDRP03",
+    "MDRP[rnd,grey]",
+    "MDRP[rnd,black]",
+    "MDRP[rnd,white]",
+    "MDRP07",
+    "MDRP[min,grey]",
+    "MDRP[min,black]",
+    "MDRP[min,white]",
+    "MDRP0b",
+    "MDRP[min,rnd,grey]",
+    "MDRP[min,rnd,black]",
+    "MDRP[min,rnd,white]",
+    "MDRP0f",
+    "MDRP[rp0,grey]",
+    "MDRP[rp0,black]",
+    "MDRP[rp0,white]",
+    "MDRP13",
+    "MDRP[rp0,rnd,grey]",
+    "MDRP[rp0,rnd,black]",
+    "MDRP[rp0,rnd,white]",
+    "MDRP17",
+    "MDRP[rp0,min,grey]",
+    "MDRP[rp0,min,black]",
+    "MDRP[rp0,min,white]",
+    "MDRP1b",
+    "MDRP[rp0,min,rnd,grey]",
+    "MDRP[rp0,min,rnd,black]",
+    "MDRP[rp0,min,rnd,white]",
+    "MDRP1f",
+    "MIRP[grey]",
+    "MIRP[black]",
+    "MIRP[white]",
+    "MIRP03",
+    "MIRP[rnd,grey]",
+    "MIRP[rnd,black]",
+    "MIRP[rnd,white]",
+    "MIRP07",
+    "MIRP[min,grey]",
+    "MIRP[min,black]",
+    "MIRP[min,white]",
+    "MIRP0b",
+    "MIRP[min,rnd,grey]",
+    "MIRP[min,rnd,black]",
+    "MIRP[min,rnd,white]",
+    "MIRP0f",
+    "MIRP[rp0,grey]",
+    "MIRP[rp0,black]",
+    "MIRP[rp0,white]",
+    "MIRP13",
+    "MIRP[rp0,rnd,grey]",
+    "MIRP[rp0,rnd,black]",
+    "MIRP[rp0,rnd,white]",
+    "MIRP17",
+    "MIRP[rp0,min,grey]",
+    "MIRP[rp0,min,black]",
+    "MIRP[rp0,min,white]",
+    "MIRP1b",
+    "MIRP[rp0,min,rnd,grey]",
+    "MIRP[rp0,min,rnd,black]",
+    "MIRP[rp0,min,rnd,white]",
+    "MIRP1f",
+];
+
+/// Instructions in FontForge's text form (fontforge.unParseTTInstrs): one
+/// instruction per line, each pushed value and push count on its own
+/// line with a leading space.
+pub fn ff_unparse(code: &[u8]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < code.len() {
+        let op = code[i];
+        out.push_str(FF_NAMES[op as usize]);
+        out.push('\n');
+        i += 1;
+        let (count, wide) = match op {
+            0x40 => {
+                let n = code.get(i).copied().unwrap_or(0) as usize;
+                out.push_str(&format!(" {n}\n"));
+                i += 1;
+                (n, false)
+            }
+            0x41 => {
+                let n = code.get(i).copied().unwrap_or(0) as usize;
+                out.push_str(&format!(" {n}\n"));
+                i += 1;
+                (n, true)
+            }
+            0xB0..=0xB7 => ((op - 0xB0 + 1) as usize, false),
+            0xB8..=0xBF => ((op - 0xB8 + 1) as usize, true),
+            _ => (0, false),
+        };
+        for _ in 0..count {
+            if wide {
+                let v = i16::from_be_bytes([code.get(i).copied().unwrap_or(0), code.get(i + 1).copied().unwrap_or(0)]);
+                out.push_str(&format!(" {v}\n"));
+                i += 2;
+            } else {
+                out.push_str(&format!(" {}\n", code.get(i).copied().unwrap_or(0)));
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// FontForge's instruction text read back (fontforge.parseTTInstrs, the
+/// SFD's TtInstrs): names as in [`FF_NAMES`] in any case, a bracketed
+/// binary flag value after a name's base, numbers pushed (the shortest
+/// push for a run of numbers before an instruction, or the values of an
+/// explicit push), `cvt(n)` for the cvt index holding n, and `a@b`
+/// delta bytes.
+pub fn ff_parse(text: &str, cvt: &[i16]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut push_left: i64 = 0;
+    let mut push_size = 1;
+    for (ln, line) in text.lines().enumerate() {
+        let err = |m: &str| format!("Line {}: {m}", ln + 1);
+        let mut rest = line.trim_start();
+        let mut nums: Vec<i64> = Vec::new();
+        loop {
+            rest = rest.trim_start();
+            let numeric = rest.starts_with(|c: char| c.is_ascii_digit() || c == '-');
+            if numeric {
+                let end = rest.char_indices().skip(1).find(|(_, c)| !(c.is_ascii_alphanumeric())).map_or(rest.len(), |(i, _)| i);
+                let tok = &rest[..end];
+                let parse = |t: &str| -> Option<i64> {
+                    let (neg, t) = t.strip_prefix('-').map_or((false, t), |r| (true, r));
+                    let v = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) { i64::from_str_radix(h, 16).ok()? } else if t.len() > 1 && t.starts_with('0') { i64::from_str_radix(&t[1..], 8).ok()? } else { t.parse().ok()? };
+                    Some(if neg { -v } else { v })
+                };
+                let mut v = parse(tok).ok_or_else(|| err("bad number"))?;
+                if !(-32768..=32767).contains(&v) {
+                    return Err(err("A value must be between [-32768,32767]"));
+                }
+                rest = &rest[end..];
+                if let Some(r) = rest.strip_prefix('@') {
+                    if !(-8..=8).contains(&v) || v == 0 {
+                        return Err(err("A value must be between [-8,-1] or [1,8]"));
+                    }
+                    let end = r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len());
+                    let b: i64 = r[..end].parse().map_err(|_| err("Number expected"))?;
+                    if !(0..=15).contains(&b) {
+                        return Err(err("A value must be between [0,15]"));
+                    }
+                    v = b * 16 + if v < 0 { v + 8 } else { v + 7 };
+                    rest = &r[end..];
+                }
+                nums.push(v);
+            } else if rest.len() >= 3 && rest[..3].eq_ignore_ascii_case("cvt") {
+                let r = rest[3..].trim_start();
+                let r = r.strip_prefix('(').ok_or_else(|| err("Missing left parenthesis in command to get a cvt index"))?;
+                let close = r.find(')').ok_or_else(|| err("Missing right paren in command to get a cvt index"))?;
+                let want: i64 = r[..close].trim().parse().map_err(|_| err("bad cvt value"))?;
+                let at = cvt.iter().position(|c| *c as i64 == want).unwrap_or(cvt.len());
+                nums.push(at as i64);
+                rest = &r[close + 1..];
+            } else {
+                break;
+            }
+        }
+        let rest = rest.trim();
+        if nums.is_empty() && rest.is_empty() {
+            continue;
+        }
+        let mut read = 0;
+        if push_left == -1 {
+            let n = *nums.first().ok_or_else(|| err("Expected a number for a push count"))?;
+            if !(1..=255).contains(&n) {
+                return Err(err("The push count must be a number between 0 and 255"));
+            }
+            out.push(n as u8);
+            push_left = n;
+            read = 1;
+        }
+        if push_left != 0 && (push_left as usize) < nums.len() - read && rest.is_empty() {
+            return Err(err("More pushes specified than needed"));
+        }
+        while push_left > 0 && read < nums.len() {
+            let v = nums[read];
+            if push_size == 2 {
+                out.extend((v as i16).to_be_bytes());
+            } else if !(0..=255).contains(&v) {
+                return Err(err("A value to be pushed by a byte push must be between 0 and 255"));
+            } else {
+                out.push(v as u8);
+            }
+            read += 1;
+            push_left -= 1;
+        }
+        if read < nums.len() && push_left == 0 && rest.is_empty() {
+            return Err(err("Unexpected number"));
+        }
+        if rest.is_empty() {
+            continue;
+        }
+        if push_left > 0 {
+            return Err(err("Missing pushes"));
+        }
+        // Numbers before an instruction: the shortest pushes for each run.
+        while read < nums.len() {
+            let small = (0..=255).contains(&nums[read]);
+            let run = nums[read..].iter().take_while(|v| (0..=255).contains(*v) == small).count();
+            match (small, run) {
+                (true, 1..=8) => out.push(0xB0 + run as u8 - 1),
+                (false, 1..=8) => out.push(0xB8 + run as u8 - 1),
+                (true, _) => out.extend([0x40, run as u8]),
+                (false, _) => out.extend([0x41, run as u8]),
+            }
+            nums[read..read + run].iter().for_each(|v| if small { out.push(*v as u8) } else { out.extend((*v as i16).to_be_bytes()) });
+            read += run;
+        }
+        let word = rest.split_whitespace().next().unwrap_or("");
+        let exact = FF_NAMES.iter().position(|n| n.eq_ignore_ascii_case(word));
+        let op = match exact {
+            Some(i) => i,
+            None => {
+                // NAME[binary] or NAME_..., the flags added to the base opcode.
+                let brack = word.rfind(['[', '_']).ok_or_else(|| err(&format!("{word} is not an instruction")))?;
+                let base = &word[..=brack];
+                let i = FF_NAMES.iter().position(|n| n.len() > brack && n[..=brack].eq_ignore_ascii_case(base)).ok_or_else(|| err(&format!("{word} is not an instruction")))?;
+                let bits = word[brack + 1..].trim_end_matches(']');
+                let v = u32::from_str_radix(bits, 2).map_err(|_| err("Missing right bracket in command (or bad binary value in bracket)"))?;
+                if v >= 32 {
+                    return Err(err("Bracketted value is too large"));
+                }
+                i + v as usize
+            }
+        };
+        let op = u8::try_from(op).map_err(|_| err("instruction out of range"))?;
+        out.push(op);
+        match op {
+            0x40 | 0x41 => {
+                push_size = if op == 0x40 { 1 } else { 2 };
+                push_left = -1;
+            }
+            0xB0..=0xB7 => {
+                push_size = 1;
+                push_left = (op - 0xB0 + 1) as i64;
+            }
+            0xB8..=0xBF => {
+                push_size = 2;
+                push_left = (op - 0xB8 + 1) as i64;
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod ff_text_tests {
+    #[test]
+    fn fontforge_instruction_text_round_trips() {
+        let code = super::ff_parse("SRP0\nMIRP[min,rnd,black]", &[]).unwrap();
+        assert_eq!(code, vec![0x10, 0xED]);
+        assert_eq!(super::ff_unparse(&code), "SRP0\nMIRP[min,rnd,black]\n");
+        let pushes = super::ff_parse("1 2 300 SVTCA[x-axis]\nNPUSHB\n 2\n 7\n 8\nMDAP[1]", &[]).unwrap();
+        assert_eq!(super::ff_parse(&super::ff_unparse(&pushes), &[]).unwrap(), pushes);
+        assert_eq!(pushes[..2], [0xB1, 1]);
+    }
+}

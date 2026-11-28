@@ -35,8 +35,13 @@ struct State {
 
 type Shared = Arc<Mutex<State>>;
 
+/// Whether the font's outlines are quadratic: as `font.is_quadratic` set
+/// it, else as the format and outlines say.
 fn quadratic(f: &Font) -> bool {
-    f.format == fontworks_core::Format::TrueType || f.glyphs.iter().any(fontworks_core::edit::is_quadratic)
+    match f.extra.lib.get(&format!("{}order2", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_boolean) {
+        Some(q) => q,
+        None => f.format == fontworks_core::Format::TrueType || f.glyphs.iter().any(fontworks_core::edit::is_quadratic),
+    }
 }
 
 // ---------------------------------------------------------------- points
@@ -61,12 +66,46 @@ struct PyPoint {
     interpolated: bool,
 }
 
+impl PyPoint {
+    fn new(x: f64, y: f64, on_curve: bool, kind: i64, selected: bool) -> Self {
+        PyPoint { x, y, on_curve, selected, name: None, kind, interpolated: false }
+    }
+    /// A point from a point, or a (x, y[, on_curve[, type[, selected]]])
+    /// tuple or list, as FontForge's contour and point calls take them.
+    fn from_any(o: &Bound<'_, PyAny>) -> PyResult<PyPoint> {
+        if let Ok(p) = o.extract::<PyRef<PyPoint>>() {
+            return Ok(p.clone());
+        }
+        let v: Vec<Bound<'_, PyAny>> = o.try_iter().map_err(|_| pyo3::exceptions::PyTypeError::new_err("expected a point or a coordinate tuple"))?.collect::<PyResult<_>>()?;
+        if v.len() < 2 {
+            return Err(pyo3::exceptions::PyTypeError::new_err("a point needs x and y"));
+        }
+        Ok(PyPoint::new(v[0].extract()?, v[1].extract()?, v.get(2).map_or(Ok(true), |b| b.is_truthy())?, v.get(3).map_or(Ok(0), |t| t.extract())?, v.get(4).map_or(Ok(false), |b| b.is_truthy())?))
+    }
+}
+
 #[pymethods]
 impl PyPoint {
     #[new]
-    #[pyo3(signature = (x = 0.0, y = 0.0, on_curve = true, kind = 0, selected = false))]
-    fn new(x: f64, y: f64, on_curve: bool, kind: i64, selected: bool) -> Self {
-        PyPoint { x, y, on_curve, selected, name: None, kind, interpolated: false }
+    #[pyo3(signature = (*args))]
+    fn py_new(args: &Bound<'_, PyTuple>) -> PyResult<Self> {
+        // point(x, y[, on, type, sel]) or point((x, y[, on]), [on, type, sel]).
+        let first = args.get_item(0).ok();
+        let (mut p, rest) = match &first {
+            Some(f) if f.is_instance_of::<PyTuple>() || f.is_instance_of::<PyList>() => (PyPoint::from_any(f)?, 1),
+            Some(f) => (PyPoint::new(f.extract()?, args.get_item(1).map_or(Ok(0.0), |y| y.extract())?, true, 0, false), 2),
+            None => (PyPoint::new(0.0, 0.0, true, 0, false), 0),
+        };
+        if let Ok(on) = args.get_item(rest) {
+            p.on_curve = on.is_truthy()?;
+        }
+        if let Ok(t) = args.get_item(rest + 1) {
+            p.kind = t.extract()?;
+        }
+        if let Ok(sel) = args.get_item(rest + 2) {
+            p.selected = sel.is_truthy()?;
+        }
+        Ok(p)
     }
     fn transform(&mut self, m: (f64, f64, f64, f64, f64, f64)) {
         let (x, y) = (self.x, self.y);
@@ -76,6 +115,17 @@ impl PyPoint {
     fn dup(&self) -> Self {
         self.clone()
     }
+    /// Points compare by position, with other points or (x, y) tuples.
+    fn __richcmp__(&self, other: &Bound<'_, PyAny>, op: pyo3::basic::CompareOp) -> PyResult<Py<PyAny>> {
+        let py = other.py();
+        let Ok(o) = PyPoint::from_any(other) else { return Ok(py.NotImplemented()) };
+        let eq = (self.x - o.x).abs() < 1e-6 && (self.y - o.y).abs() < 1e-6;
+        Ok(match op {
+            pyo3::basic::CompareOp::Eq => PyBool::new(py, eq).to_owned().into_any().unbind(),
+            pyo3::basic::CompareOp::Ne => PyBool::new(py, !eq).to_owned().into_any().unbind(),
+            _ => py.NotImplemented(),
+        })
+    }
     fn __repr__(&self) -> String {
         format!("<fontforge.point ({},{}) {}>", self.x, self.y, if self.on_curve { "on" } else { "off" })
     }
@@ -83,10 +133,11 @@ impl PyPoint {
 
 // --------------------------------------------------------------- contours
 
+/// A contour: its points are shared objects, so `c[0].x = 1` changes it.
 #[pyclass(name = "contour", module = "fontforge", from_py_object)]
 #[derive(Clone, Default)]
 struct PyContour {
-    points: Vec<PyPoint>,
+    points: Vec<Py<PyPoint>>,
     #[pyo3(get, set)]
     closed: bool,
     #[pyo3(get, set)]
@@ -95,24 +146,54 @@ struct PyContour {
     name: Option<String>,
 }
 
+/// The FontForge type a core point gets: smooth points are curves, or hv
+/// curves when both handles are horizontal or vertical.
+fn point_kind(c: &Contour, i: usize) -> i64 {
+    let p = c.points[i];
+    if !p.on_curve() || !p.smooth {
+        return 0;
+    }
+    let n = c.points.len();
+    let (a, b) = (c.points[(i + n - 1) % n], c.points[(i + 1) % n]);
+    let hv = |q: &Point| (q.x - p.x).abs() < 1e-3 || (q.y - p.y).abs() < 1e-3;
+    match (a.on_curve(), b.on_curve()) {
+        (false, false) if hv(&a) && hv(&b) => 2,
+        (false, false) => 1,
+        _ => 3,
+    }
+}
+
 impl PyContour {
     fn from_core(c: &Contour, quadratic: bool) -> Self {
         // FontForge lists a closed contour from an on-curve start point.
-        let mut pts = c.points.clone();
-        if let Some(i) = pts.iter().position(|p| p.typ != PointType::OffCurve) {
-            pts.rotate_left(i);
+        let mut c = c.clone();
+        if c.is_closed() {
+            if let Some(i) = c.points.iter().position(|p| p.typ != PointType::OffCurve) {
+                c.points.rotate_left(i);
+            }
         }
-        PyContour {
-            points: pts.iter().map(|p| PyPoint { x: p.x as f64, y: p.y as f64, on_curve: p.typ != PointType::OffCurve, selected: false, name: None, kind: p.smooth as i64, interpolated: false }).collect(),
+        Python::attach(|py| PyContour {
+            points: (0..c.points.len())
+                .map(|i| {
+                    let p = c.points[i];
+                    Py::new(py, PyPoint::new(p.x as f64, p.y as f64, p.typ != PointType::OffCurve, point_kind(&c, i), false)).unwrap()
+                })
+                .collect(),
             closed: c.is_closed(),
             is_quadratic: quadratic,
             name: None,
-        }
+        })
+    }
+    fn pts(&self) -> Vec<PyPoint> {
+        Python::attach(|py| self.points.iter().map(|p| p.borrow(py).clone()).collect())
+    }
+    fn from_points(pts: Vec<PyPoint>, closed: bool, is_quadratic: bool) -> Self {
+        Python::attach(|py| PyContour { points: pts.into_iter().map(|p| Py::new(py, p).unwrap()).collect(), closed, is_quadratic, name: None })
     }
     fn to_core(&self) -> Contour {
-        let n = self.points.len();
-        let points = self
-            .points
+        let pts = self.pts();
+        let n = pts.len();
+        let points = pts
             .iter()
             .enumerate()
             .map(|(i, p)| {
@@ -122,15 +203,60 @@ impl PyContour {
                     PointType::Move
                 } else {
                     // The kind of segment that ends here: off-curve points before it.
-                    let prev = self.points[(i + n - 1) % n].on_curve;
-                    if prev { PointType::Line } else if self.is_quadratic { PointType::QCurve } else { PointType::Curve }
+                    let prev = pts[(i + n - 1) % n].on_curve;
+                    if prev || (!self.closed && i == 0) { PointType::Line } else if self.is_quadratic { PointType::QCurve } else { PointType::Curve }
                 };
-                Point { x: p.x as f32, y: p.y as f32, typ, smooth: false }
+                Point { x: p.x as f32, y: p.y as f32, typ, smooth: p.on_curve && p.kind != 0 }
             })
             .collect();
-        let mut c = Contour { points };
-        fontworks_core::outline::infer_smooth(&mut c);
-        c
+        Contour { points }
+    }
+    /// FontForge's check before a contour becomes splines: an empty or
+    /// single on-curve contour is fine; otherwise it needs an on-curve
+    /// point, an open one must start on the curve, and cubic contours
+    /// have at most two control points in a row.
+    fn check(&self) -> PyResult<()> {
+        let pts = self.pts();
+        if pts.is_empty() {
+            return Ok(());
+        }
+        let bad = || PyValueError::new_err("the contour cannot be converted to splines");
+        if !pts.iter().any(|p| p.on_curve) || (!self.closed && !pts[0].on_curve) {
+            return Err(bad());
+        }
+        if !self.is_quadratic {
+            let n = pts.len();
+            let start = pts.iter().position(|p| p.on_curve).unwrap();
+            let mut run = 0;
+            for k in 0..n {
+                if pts[(start + k) % n].on_curve {
+                    run = 0;
+                } else {
+                    run += 1;
+                    if run > 2 {
+                        return Err(bad());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Point objects from a contour, a point, or an iterable of point-likes.
+    fn points_of(o: &Bound<'_, PyAny>) -> PyResult<Vec<PyPoint>> {
+        if let Ok(c) = o.extract::<PyRef<PyContour>>() {
+            return Ok(c.pts());
+        }
+        if o.extract::<PyRef<PyPoint>>().is_ok() {
+            return Ok(vec![PyPoint::from_any(o)?]);
+        }
+        o.try_iter()?.map(|x| PyPoint::from_any(&x?)).collect()
+    }
+    /// Runs a Python list operation on the points, for exact sequence semantics.
+    fn list_op<R>(&mut self, py: Python<'_>, f: impl FnOnce(&Bound<'_, PyList>) -> PyResult<R>) -> PyResult<R> {
+        let list = PyList::new(py, self.points.iter().map(|p| p.clone_ref(py)))?;
+        let r = f(&list)?;
+        self.points = list.iter().map(|x| x.extract::<Py<PyPoint>>().map_err(Into::into)).collect::<PyResult<_>>()?;
+        Ok(r)
     }
 }
 
@@ -144,58 +270,139 @@ impl PyContour {
     fn __len__(&self) -> usize {
         self.points.len()
     }
-    fn __getitem__(&self, i: isize) -> PyResult<PyPoint> {
-        let n = self.points.len() as isize;
-        let i = if i < 0 { i + n } else { i };
-        self.points.get(i as usize).cloned().ok_or_else(|| PyIndexError::new_err("point index out of range"))
+    fn __getitem__(&self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let list = PyList::new(py, self.points.iter().map(|p| p.clone_ref(py)))?;
+        let got = list.as_any().get_item(key)?;
+        if key.is_instance_of::<pyo3::types::PySlice>() {
+            let pts = got.try_iter()?.map(|x| Ok(x?.extract::<PyRef<PyPoint>>()?.clone())).collect::<PyResult<Vec<_>>>()?;
+            return Ok(Py::new(py, PyContour::from_points(pts, false, self.is_quadratic))?.into_any());
+        }
+        Ok(got.unbind())
     }
-    fn __setitem__(&mut self, i: usize, p: PyPoint) -> PyResult<()> {
-        *self.points.get_mut(i).ok_or_else(|| PyIndexError::new_err("point index out of range"))? = p;
-        Ok(())
+    fn __setitem__(&mut self, py: Python<'_>, key: &Bound<'_, PyAny>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let new: Py<PyAny> = if key.is_instance_of::<pyo3::types::PySlice>() {
+            PyList::new(py, PyContour::points_of(value)?.into_iter().map(|p| Py::new(py, p).unwrap()))?.into_any().unbind()
+        } else {
+            Py::new(py, PyPoint::from_any(value)?)?.into_any()
+        };
+        self.list_op(py, |l| l.as_any().set_item(key, new))
+    }
+    fn __delitem__(&mut self, py: Python<'_>, key: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.list_op(py, |l| l.as_any().del_item(key))
+    }
+    fn __contains__(&self, py: Python<'_>, p: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let Ok(q) = PyPoint::from_any(p) else { return Ok(false) };
+        Ok(self.points.iter().any(|x| {
+            let x = x.borrow(py);
+            (x.x - q.x).abs() < 1e-6 && (x.y - q.y).abs() < 1e-6
+        }))
     }
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let list = pyo3::types::PyList::new(py, self.points.iter().map(|p| Py::new(py, p.clone())).collect::<PyResult<Vec<_>>>()?)?;
-        Ok(list.call_method0("__iter__")?.unbind())
+        Ok(PyList::new(py, self.points.iter().map(|p| p.clone_ref(py)))?.call_method0("__iter__")?.unbind())
     }
-    fn __iadd__(&mut self, p: PyPoint) {
-        self.points.push(p);
+    fn __iadd__(&mut self, more: &Bound<'_, PyAny>) -> PyResult<()> {
+        let py = more.py();
+        PyContour::points_of(more)?.into_iter().for_each(|p| self.points.push(Py::new(py, p).unwrap()));
+        Ok(())
     }
-    fn moveTo(&mut self, x: f64, y: f64) {
-        self.points = vec![PyPoint::new(x, y, true, 0, false)];
+    fn __add__(&self, more: &Bound<'_, PyAny>) -> PyResult<PyContour> {
+        let mut pts = self.pts();
+        pts.extend(PyContour::points_of(more)?);
+        Ok(PyContour { name: self.name.clone(), ..PyContour::from_points(pts, self.closed, self.is_quadratic) })
     }
-    fn lineTo(&mut self, x: f64, y: f64) {
-        self.points.push(PyPoint::new(x, y, true, 0, false));
+    fn __richcmp__(&self, other: &Bound<'_, PyAny>, op: pyo3::basic::CompareOp) -> PyResult<Py<PyAny>> {
+        let py = other.py();
+        let Ok(o) = other.extract::<PyRef<PyContour>>() else { return Ok(py.NotImplemented()) };
+        let (a, b) = (self.pts(), o.pts());
+        let eq = self.closed == o.closed && a.len() == b.len() && a.iter().zip(&b).all(|(p, q)| (p.x - q.x).abs() < 1e-6 && (p.y - q.y).abs() < 1e-6 && p.on_curve == q.on_curve);
+        Ok(match op {
+            pyo3::basic::CompareOp::Eq => PyBool::new(py, eq).to_owned().into_any().unbind(),
+            pyo3::basic::CompareOp::Ne => PyBool::new(py, !eq).to_owned().into_any().unbind(),
+            _ => py.NotImplemented(),
+        })
     }
-    fn cubicTo(&mut self, a: (f64, f64), b: (f64, f64), c: (f64, f64)) {
-        self.points.push(PyPoint::new(a.0, a.1, false, 0, false));
-        self.points.push(PyPoint::new(b.0, b.1, false, 0, false));
-        self.points.push(PyPoint::new(c.0, c.1, true, 0, false));
+    fn moveTo(slf: Bound<'_, Self>, x: f64, y: f64) -> Bound<'_, Self> {
+        let py = slf.py();
+        slf.borrow_mut().points = vec![Py::new(py, PyPoint::new(x, y, true, 0, false)).unwrap()];
+        slf
     }
-    fn quadraticTo(&mut self, a: (f64, f64), b: (f64, f64)) {
-        self.points.push(PyPoint::new(a.0, a.1, false, 0, false));
-        self.points.push(PyPoint::new(b.0, b.1, true, 0, false));
+    fn lineTo(slf: Bound<'_, Self>, x: f64, y: f64) -> Bound<'_, Self> {
+        let py = slf.py();
+        slf.borrow_mut().points.push(Py::new(py, PyPoint::new(x, y, true, 0, false)).unwrap());
+        slf
     }
-    fn insertPoint(&mut self, p: PyPoint, at: usize) {
-        self.points.insert(at.min(self.points.len()), p);
+    #[pyo3(signature = (*args))]
+    fn cubicTo<'py>(slf: Bound<'py, Self>, args: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, Self>> {
+        // cubicTo((x,y), (x,y), (x,y)) or cubicTo(x, y, x, y, x, y).
+        let v: Vec<f64> = if args.len() == 6 { args.extract()? } else { args.iter().map(|p| p.extract::<(f64, f64)>()).collect::<PyResult<Vec<_>>>()?.into_iter().flat_map(|(a, b)| [a, b]).collect() };
+        let py = slf.py();
+        {
+            let mut c = slf.borrow_mut();
+            [(v[0], v[1], false), (v[2], v[3], false), (v[4], v[5], true)].into_iter().for_each(|(x, y, on)| c.points.push(Py::new(py, PyPoint::new(x, y, on, 0, false)).unwrap()));
+        }
+        Ok(slf)
+    }
+    #[pyo3(signature = (*args))]
+    fn quadraticTo<'py>(slf: Bound<'py, Self>, args: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, Self>> {
+        let v: Vec<f64> = if args.len() == 4 { args.extract()? } else { args.iter().map(|p| p.extract::<(f64, f64)>()).collect::<PyResult<Vec<_>>>()?.into_iter().flat_map(|(a, b)| [a, b]).collect() };
+        let py = slf.py();
+        {
+            let mut c = slf.borrow_mut();
+            [(v[0], v[1], false), (v[2], v[3], true)].into_iter().for_each(|(x, y, on)| c.points.push(Py::new(py, PyPoint::new(x, y, on, 0, false)).unwrap()));
+        }
+        Ok(slf)
+    }
+    /// Inserts a point after index `pos` (at the end by default).
+    #[pyo3(signature = (p, pos = -1))]
+    fn insertPoint(&mut self, py: Python<'_>, p: &Bound<'_, PyAny>, pos: i64) -> PyResult<()> {
+        let point = Py::new(py, PyPoint::from_any(p)?)?;
+        let at = if pos < 0 { self.points.len() } else { (pos as usize + 1).min(self.points.len()) };
+        self.points.insert(at, point);
+        Ok(())
     }
     fn reverseDirection(&mut self) {
         self.points.reverse();
-        if let Some(i) = self.points.iter().position(|p| p.on_curve) {
-            self.points.rotate_left(i);
+        if self.closed {
+            if let Some(i) = Python::attach(|py| self.points.iter().position(|p| p.borrow(py).on_curve)) {
+                self.points.rotate_left(i);
+            }
         }
     }
-    fn isClockwise(&self) -> bool {
-        let n = self.points.len();
-        (0..n).map(|i| self.points[i].x * self.points[(i + 1) % n].y - self.points[(i + 1) % n].x * self.points[i].y).sum::<f64>() < 0.0
+    /// True when clockwise, False when counter-clockwise, -1 when the
+    /// direction cannot be told (open or flat).
+    fn isClockwise(&self, py: Python<'_>) -> Py<PyAny> {
+        let pts = self.pts();
+        let n = pts.len();
+        let area: f64 = (0..n).map(|i| pts[i].x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y).sum();
+        if !self.closed || n < 3 || area.abs() < 1e-9 {
+            return (-1i64).into_pyobject(py).unwrap().into_any().unbind();
+        }
+        PyBool::new(py, area < 0.0).to_owned().into_any().unbind()
     }
     fn boundingBox(&self) -> (f64, f64, f64, f64) {
-        self.points.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y)))
+        self.pts().iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y)))
     }
-    fn transform(&mut self, m: (f64, f64, f64, f64, f64, f64)) {
-        self.points.iter_mut().for_each(|p| p.transform(m));
+    fn transform<'py>(slf: Bound<'py, Self>, m: (f64, f64, f64, f64, f64, f64)) -> Bound<'py, Self> {
+        let py = slf.py();
+        slf.borrow().points.iter().for_each(|p| p.borrow_mut(py).transform(m));
+        slf
+    }
+    #[pyo3(signature = (*args))]
+    fn simplify<'py>(slf: Bound<'py, Self>, args: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, Self>> {
+        let _ = args;
+        slf.borrow().check()?;
+        let mut g = Glyph { contours: vec![slf.borrow().to_core()], ..Default::default() };
+        if !g.contours[0].points.is_empty() {
+            fontworks_core::ops::simplify(&mut g);
+            let q = slf.borrow().is_quadratic;
+            let made = g.contours.first().map(|c| PyContour::from_core(c, q)).unwrap_or_default();
+            let mut c = slf.borrow_mut();
+            c.points = made.points;
+        }
+        Ok(slf)
     }
     fn dup(&self) -> Self {
-        self.clone()
+        PyContour { name: self.name.clone(), ..PyContour::from_points(self.pts(), self.closed, self.is_quadratic) }
     }
     fn __repr__(&self) -> String {
         format!("<fontforge.contour {} points{}>", self.points.len(), if self.closed { ", closed" } else { "" })
@@ -204,20 +411,57 @@ impl PyContour {
 
 // ----------------------------------------------------------------- layers
 
+/// A layer: its contours are shared objects.
 #[pyclass(name = "layer", module = "fontforge", from_py_object)]
 #[derive(Clone, Default)]
 struct PyLayer {
-    contours: Vec<PyContour>,
+    contours: Vec<Py<PyContour>>,
     #[pyo3(get, set)]
     is_quadratic: bool,
 }
 
 impl PyLayer {
     fn from_core(cs: &[Contour], quadratic: bool) -> Self {
-        PyLayer { contours: cs.iter().map(|c| PyContour::from_core(c, quadratic)).collect(), is_quadratic: quadratic }
+        Python::attach(|py| PyLayer { contours: cs.iter().map(|c| Py::new(py, PyContour::from_core(c, quadratic)).unwrap()).collect(), is_quadratic: quadratic })
     }
+    fn items(&self) -> Vec<PyContour> {
+        Python::attach(|py| self.contours.iter().map(|c| c.borrow(py).clone()).collect())
+    }
+    /// The non-empty contours as core contours.
     fn to_core(&self) -> Vec<Contour> {
-        self.contours.iter().map(PyContour::to_core).collect()
+        self.items().iter().filter(|c| !c.points.is_empty()).map(PyContour::to_core).collect()
+    }
+    fn check(&self) -> PyResult<()> {
+        self.items().iter().try_for_each(PyContour::check)
+    }
+    /// Per contour, each point's type and selection, for the glyph lib.
+    fn point_info(&self) -> plist::Value {
+        plist::Value::Array(
+            self.items()
+                .iter()
+                .filter(|c| !c.points.is_empty())
+                .map(|c| plist::Value::Array(c.pts().iter().map(|p| plist::Value::Array(vec![plist::Value::Integer(p.kind.into()), plist::Value::Boolean(p.selected)])).collect()))
+                .collect(),
+        )
+    }
+    /// Applies `point_info` saved with the glyph, where the counts match.
+    fn apply_point_info(&self, info: &plist::Value) {
+        let Some(cs) = info.as_array() else { return };
+        Python::attach(|py| {
+            self.contours.iter().zip(cs).for_each(|(c, ci)| {
+                let Some(ps) = ci.as_array() else { return };
+                let c = c.borrow(py);
+                if ps.len() != c.points.len() {
+                    return;
+                }
+                c.points.iter().zip(ps).for_each(|(p, pi)| {
+                    let Some(pi) = pi.as_array() else { return };
+                    let mut p = p.borrow_mut(py);
+                    p.kind = pi.first().and_then(plist::Value::as_signed_integer).unwrap_or(p.kind);
+                    p.selected = pi.get(1).and_then(plist::Value::as_boolean).unwrap_or(false);
+                });
+            })
+        });
     }
     /// Runs a core operation on the layer as a glyph.
     fn with(&mut self, f: impl FnOnce(&mut Glyph, bool)) {
@@ -225,53 +469,118 @@ impl PyLayer {
         f(&mut g, self.is_quadratic);
         *self = PyLayer::from_core(&g.contours, self.is_quadratic);
     }
+    /// The contour objects a layer operation adds: shared, as FontForge
+    /// appends the objects themselves. Their order must match the layer's.
+    fn contours_of(o: &Bound<'_, PyAny>, quadratic: bool) -> PyResult<Vec<Py<PyContour>>> {
+        let py = o.py();
+        let one = |c: Py<PyContour>| -> PyResult<Py<PyContour>> {
+            if c.borrow(py).is_quadratic != quadratic {
+                return Err(pyo3::exceptions::PyTypeError::new_err("the contour's order differs from the layer's"));
+            }
+            Ok(c)
+        };
+        if let Ok(c) = o.extract::<Py<PyContour>>() {
+            return Ok(vec![one(c)?]);
+        }
+        if let Ok(l) = o.extract::<PyRef<PyLayer>>() {
+            return l.contours.iter().map(|c| one(c.clone_ref(py))).collect();
+        }
+        o.try_iter()?.map(|c| one(c?.extract::<Py<PyContour>>()?)).collect()
+    }
 }
 
 #[pymethods]
 impl PyLayer {
     #[new]
-    fn new() -> Self {
-        PyLayer::default()
+    #[pyo3(signature = (is_quadratic = false))]
+    fn new(is_quadratic: bool) -> Self {
+        PyLayer { is_quadratic, ..Default::default() }
     }
     fn __len__(&self) -> usize {
         self.contours.len()
     }
-    fn __getitem__(&self, i: usize) -> PyResult<PyContour> {
-        self.contours.get(i).cloned().ok_or_else(|| PyIndexError::new_err("contour index out of range"))
+    fn __getitem__(&self, py: Python<'_>, i: isize) -> PyResult<Py<PyContour>> {
+        let n = self.contours.len() as isize;
+        let i = if i < 0 { i + n } else { i };
+        self.contours.get(i as usize).map(|c| c.clone_ref(py)).ok_or_else(|| PyIndexError::new_err("contour index out of range"))
+    }
+    fn __setitem__(&mut self, py: Python<'_>, i: usize, c: &Bound<'_, PyAny>) -> PyResult<()> {
+        let _ = py;
+        let mut v = PyLayer::contours_of(c, self.is_quadratic)?;
+        let slot = self.contours.get_mut(i).ok_or_else(|| PyIndexError::new_err("contour index out of range"))?;
+        *slot = v.remove(0);
+        Ok(())
+    }
+    fn __delitem__(&mut self, i: usize) -> PyResult<()> {
+        if i >= self.contours.len() {
+            return Err(PyIndexError::new_err("contour index out of range"));
+        }
+        self.contours.remove(i);
+        Ok(())
     }
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let list = pyo3::types::PyList::new(py, self.contours.iter().map(|c| Py::new(py, c.clone())).collect::<PyResult<Vec<_>>>()?)?;
-        Ok(list.call_method0("__iter__")?.unbind())
+        Ok(PyList::new(py, self.contours.iter().map(|c| c.clone_ref(py)))?.call_method0("__iter__")?.unbind())
     }
-    fn __iadd__(&mut self, c: PyContour) {
-        self.contours.push(c);
+    fn __iadd__(&mut self, more: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.contours.extend(PyLayer::contours_of(more, self.is_quadratic)?);
+        Ok(())
+    }
+    fn __add__(&self, more: &Bound<'_, PyAny>) -> PyResult<PyLayer> {
+        let py = more.py();
+        let mut out = PyLayer { contours: self.contours.iter().map(|c| c.clone_ref(py)).collect(), is_quadratic: self.is_quadratic };
+        out.__iadd__(more)?;
+        Ok(out)
     }
     fn boundingBox(&self) -> (f64, f64, f64, f64) {
-        self.contours.iter().map(|c| c.boundingBox()).fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, c| (b.0.min(c.0), b.1.min(c.1), b.2.max(c.2), b.3.max(c.3)))
+        self.items().iter().filter(|c| !c.points.is_empty()).map(|c| c.boundingBox()).fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, c| (b.0.min(c.0), b.1.min(c.1), b.2.max(c.2), b.3.max(c.3)))
     }
     fn transform(&mut self, m: (f64, f64, f64, f64, f64, f64)) {
-        self.contours.iter_mut().for_each(|c| c.transform(m));
+        Python::attach(|py| self.contours.iter().for_each(|c| c.borrow(py).points.iter().for_each(|p| p.borrow_mut(py).transform(m))));
     }
-    fn removeOverlap(&mut self) {
+    fn removeOverlap(&mut self) -> PyResult<()> {
+        self.check()?;
         self.with(|g, q| drop(fontworks_core::ops::remove_overlap(g, q)));
+        Ok(())
     }
-    fn simplify(&mut self) {
-        self.with(|g, _| drop(fontworks_core::ops::simplify(g)));
+    #[pyo3(signature = (*args))]
+    fn simplify(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let _ = args;
+        self.check()?;
+        self.with(|g, _| {
+            fontworks_core::ops::simplify(g);
+        });
+        Ok(())
     }
-    fn round(&mut self) {
+    fn round(&mut self) -> PyResult<()> {
+        self.check()?;
         self.with(|g, _| fontworks_core::ops::round(g));
+        Ok(())
     }
-    fn addExtrema(&mut self) {
-        self.with(|g, _| drop(fontworks_core::ops::add_extrema(g)));
+    #[pyo3(signature = (*args))]
+    fn addExtrema(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let _ = args;
+        self.check()?;
+        self.with(|g, _| {
+            fontworks_core::ops::add_extrema(g);
+        });
+        Ok(())
     }
-    fn correctDirection(&mut self) {
+    /// Round-trips the layer through splines: empty contours drop out, and
+    /// one that cannot become splines is an error (the layer is left as is).
+    fn correctDirection(&mut self) -> PyResult<()> {
+        self.check()?;
         self.with(fontworks_core::ops::correct_direction);
+        Ok(())
     }
-    fn stroke(&mut self, _kind: &str, width: f64) {
+    #[pyo3(signature = (kind, width, *args))]
+    fn stroke(&mut self, kind: &str, width: f64, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let _ = (kind, args);
+        self.check()?;
         self.with(|g, q| drop(fontworks_core::ops::expand_stroke(g, width as f32, q)));
+        Ok(())
     }
     fn dup(&self) -> Self {
-        self.clone()
+        Python::attach(|py| PyLayer { contours: self.items().iter().map(|c| Py::new(py, c.dup()).unwrap()).collect(), is_quadratic: self.is_quadratic })
     }
 }
 
@@ -364,19 +673,25 @@ impl PyGlyph {
     }
     #[getter]
     fn foreground(&self) -> PyResult<PyLayer> {
-        self.with(|f, i| PyLayer::from_core(&f.glyphs[i].contours, quadratic(f)))
+        self.with(|f, i| api_glyph::load_layer(f, &f.glyphs[i], 1).unwrap_or_default())
     }
     #[setter]
     fn set_foreground(&self, l: PyLayer) -> PyResult<()> {
-        self.edit(|_, g, _| g.contours = l.to_core())
+        self.with(|f, i| {
+            let font = f.clone();
+            api_glyph::store_layer(&font, &mut f.glyphs[i], 1, &l, api_glyph::PC_ALL | api_glyph::PC_BY_GEOM)
+        })?
     }
     #[getter]
     fn background(&self) -> PyResult<PyLayer> {
-        self.with(|f, i| PyLayer::from_core(&f.glyphs[i].background, quadratic(f)))
+        self.with(|f, i| api_glyph::load_layer(f, &f.glyphs[i], 0).unwrap_or_default())
     }
     #[setter]
     fn set_background(&self, l: PyLayer) -> PyResult<()> {
-        self.edit(|_, g, _| g.background = l.to_core())
+        self.with(|f, i| {
+            let font = f.clone();
+            api_glyph::store_layer(&font, &mut f.glyphs[i], 0, &l, api_glyph::PC_ALL | api_glyph::PC_BY_GEOM)
+        })?
     }
     #[getter]
     fn layer_cnt(&self) -> PyResult<usize> {
@@ -620,25 +935,49 @@ impl PyPen {
     }
 }
 
+/// Pen coordinates as (x, y) tuples or as plain numbers in pairs.
+fn pen_points(args: &Bound<'_, PyTuple>) -> PyResult<Vec<(f64, f64)>> {
+    let pts: Vec<(f64, f64)> = if args.iter().all(|a| a.extract::<f64>().is_ok()) {
+        let v: Vec<f64> = args.extract()?;
+        v.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0], c[1])).collect()
+    } else {
+        args.extract()?
+    };
+    if pts.is_empty() {
+        return Err(PyValueError::new_err("a pen call needs a point"));
+    }
+    Ok(pts)
+}
+
 #[pymethods]
 impl PyPen {
-    fn moveTo(&mut self, p: (f64, f64)) {
+    #[pyo3(signature = (*args))]
+    fn moveTo(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let p = pen_points(args)?[0];
         self.finish(false);
         self.current.push(Point { x: p.0 as f32, y: p.1 as f32, typ: PointType::Move, smooth: false });
+        Ok(())
     }
-    fn lineTo(&mut self, p: (f64, f64)) {
+    #[pyo3(signature = (*args))]
+    fn lineTo(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let p = pen_points(args)?[0];
         self.current.push(Point { x: p.0 as f32, y: p.1 as f32, typ: PointType::Line, smooth: false });
+        Ok(())
     }
-    #[pyo3(signature = (*pts))]
-    fn curveTo(&mut self, pts: Vec<(f64, f64)>) {
+    #[pyo3(signature = (*args))]
+    fn curveTo(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let pts = pen_points(args)?;
         let n = pts.len();
         pts.iter().enumerate().for_each(|(i, p)| self.current.push(Point { x: p.0 as f32, y: p.1 as f32, typ: if i + 1 == n { PointType::Curve } else { PointType::OffCurve }, smooth: false }));
+        Ok(())
     }
-    #[pyo3(signature = (*pts))]
-    fn qCurveTo(&mut self, pts: Vec<Option<(f64, f64)>>) {
+    #[pyo3(signature = (*args))]
+    fn qCurveTo(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let pts: Vec<Option<(f64, f64)>> = if args.iter().any(|a| a.is_none()) { args.extract()? } else { pen_points(args)?.into_iter().map(Some).collect() };
         self.quadratic = true;
         let n = pts.len();
         pts.iter().flatten().enumerate().for_each(|(i, p)| self.current.push(Point { x: p.0 as f32, y: p.1 as f32, typ: if i + 1 == n { PointType::QCurve } else { PointType::OffCurve }, smooth: false }));
+        Ok(())
     }
     fn closePath(&mut self) {
         self.finish(true);
@@ -698,8 +1037,13 @@ impl PyFont {
 impl PyFont {
     #[new]
     fn new() -> Self {
-        let f = shared(Font::blank(PathBuf::from("Untitled1.sfd")));
+        // FontForge's new fonts are empty, with an ISO 8859-1 encoding.
+        let mut font = Font::blank(PathBuf::from("Untitled1.sfd"));
+        let names: Vec<String> = font.glyphs.iter().map(|g| g.name.clone()).collect();
+        names.iter().for_each(|n| drop(font.remove_glyph(n)));
+        let f = shared(font);
         f.lock().unwrap().new = true;
+        api_module::call_hook("newFontHook", &f);
         PyFont { f }
     }
     #[getter]
@@ -913,6 +1257,16 @@ impl PyFont {
     #[getter]
     fn is_quadratic(&self) -> bool {
         quadratic(&self.f.lock().unwrap().font)
+    }
+    /// Converts every outline to quadratic or cubic splines.
+    #[setter]
+    fn set_is_quadratic(&self, q: bool) {
+        let mut s = self.f.lock().unwrap();
+        s.font.glyphs.iter_mut().for_each(|g| {
+            fontworks_core::ops::match_curve_type(g, q);
+            g.edited = true;
+        });
+        s.font.extra.lib.insert(format!("{}order2", fontworks_core::ATTR_PREFIX), plist::Value::Boolean(q));
     }
     #[getter]
     fn sfnt_names(&self) -> Vec<(String, String, String)> {
@@ -1150,6 +1504,7 @@ impl PySelection {
         picked.into_iter().for_each(|i| s.selected[i] = value);
         Ok(())
     }
+    #[getter]
     fn byGlyphs(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let s = self.f.lock().unwrap();
         let glyphs = s.selected.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| Py::new(py, PyGlyph { f: self.f.clone(), name: s.font.glyphs[i].name.clone() })).collect::<PyResult<Vec<_>>>()?;
@@ -1170,6 +1525,7 @@ fn open(py: Python<'_>, path: PathBuf, flags: Option<i64>) -> PyResult<PyFont> {
     let _ = flags;
     let font = PyFont { f: shared(fontworks_core::open(&path).map_err(err)?) };
     font.load_persistent(py);
+    api_module::call_hook("loadFontHook", &font.f);
     Ok(font)
 }
 
@@ -1207,13 +1563,17 @@ fn activeFont() -> Option<PyFont> {
 }
 
 #[pyfunction]
-fn parseTTInstrs(text: &str) -> PyResult<Vec<u8>> {
-    fontworks_core::hinting::assemble(text).map_err(err)
+fn parseTTInstrs<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyBytes>> {
+    Ok(PyBytes::new(py, &fontworks_core::hinting::ff_parse(text, &[]).map_err(err)?))
 }
 
 #[pyfunction]
-fn unParseTTInstrs(code: Vec<u8>) -> String {
-    fontworks_core::hinting::disassemble(&code)
+fn unParseTTInstrs(code: &Bound<'_, PyAny>) -> PyResult<String> {
+    let bytes: Vec<u8> = match code.extract::<Vec<u8>>() {
+        Ok(b) => b,
+        Err(_) => code.try_iter()?.map(|x| x?.extract::<u8>()).collect::<PyResult<_>>()?,
+    };
+    Ok(fontworks_core::hinting::ff_unparse(&bytes))
 }
 
 #[pyfunction]
@@ -1231,6 +1591,7 @@ fn noop(args: &Bound<'_, PyTuple>) {
 // ---------------------------------------------------------------- psMat
 
 mod api_font;
+mod api_more;
 mod api_glyph;
 mod api_module;
 mod convert;

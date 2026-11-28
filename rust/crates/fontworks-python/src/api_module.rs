@@ -75,12 +75,24 @@ pub fn SpiroVersion() -> &'static str {
 
 #[pyfunction]
 pub fn getPrefs(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
-    PREFS.lock().unwrap().as_ref().and_then(|p| p.get(name).map(|o| o.clone_ref(py))).ok_or_else(|| PyKeyError::new_err(format!("unknown preference {name}")))
+    use fontworks_core::prefs::Pref;
+    let v = fontworks_core::prefs::get(name).ok_or_else(|| PyValueError::new_err(format!("Unknown preference item in getPrefs: {name}")))?;
+    Ok(match v {
+        Pref::Int(i) => i.into_pyobject(py)?.into_any().unbind(),
+        Pref::Real(r) => r.into_pyobject(py)?.into_any().unbind(),
+        Pref::Str(t) => t.into_pyobject(py)?.into_any().unbind(),
+    })
 }
 
 #[pyfunction]
-pub fn setPrefs(name: String, value: Py<PyAny>) {
-    PREFS.lock().unwrap().get_or_insert_with(HashMap::new).insert(name, value);
+pub fn setPrefs(name: String, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    use fontworks_core::prefs::Pref;
+    let v = if let Ok(i) = value.extract::<i64>() { Pref::Int(i) } else if let Ok(r) = value.extract::<f64>() { Pref::Real(r) } else { Pref::Str(value.extract()?) };
+    if !fontworks_core::prefs::set(&name, v) {
+        return Err(PyValueError::new_err(format!("Unknown preference item in setPrefs: {name}")));
+    }
+    PREFS.lock().unwrap().get_or_insert_with(HashMap::new).insert(name, value.clone().unbind());
+    Ok(())
 }
 
 fn prefs_file() -> PathBuf {
@@ -231,15 +243,15 @@ pub fn unitShape(n: i64) -> PyContour {
     if n == 0 {
         let k = 0.552_284_75;
         let pts = [(1.0, 0.0), (1.0, k), (k, 1.0), (0.0, 1.0), (-k, 1.0), (-1.0, k), (-1.0, 0.0), (-1.0, -k), (-k, -1.0), (0.0, -1.0), (k, -1.0), (1.0, -k)];
-        c.points = pts.iter().enumerate().map(|(i, p)| PyPoint::new(p.0, p.1, i % 3 == 0, 0, false)).collect();
+        c.points = PyContour::from_points(pts.iter().enumerate().map(|(i, p)| PyPoint::new(p.0, p.1, i % 3 == 0, 1, false)).collect(), true, false).points;
         return c;
     }
     let sides = n.unsigned_abs().max(3) as usize;
     let r = if n < 0 { 1.0 / (std::f64::consts::PI / sides as f64).cos() } else { 1.0 };
-    c.points = (0..sides).map(|i| {
+    c.points = PyContour::from_points((0..sides).map(|i| {
         let a = std::f64::consts::TAU * i as f64 / sides as f64;
         PyPoint::new(r * a.cos(), r * a.sin(), true, 0, false)
-    }).collect();
+    }).collect(), true, false).points;
     c
 }
 
@@ -433,12 +445,12 @@ fn newPoint(x: f64, y: f64, on_curve: bool, kind: i64, selected: bool) -> PyPoin
 
 #[pyfunction]
 fn newContour(is_quadratic: bool, closed: bool, points: Vec<PyPoint>) -> PyContour {
-    PyContour { points, closed, is_quadratic, name: None }
+    PyContour::from_points(points, closed, is_quadratic)
 }
 
 #[pyfunction]
 fn newLayer(is_quadratic: bool, contours: Vec<PyContour>) -> PyLayer {
-    PyLayer { contours, is_quadratic }
+    Python::attach(|py| PyLayer { contours: contours.into_iter().map(|c| Py::new(py, c).unwrap()).collect(), is_quadratic })
 }
 
 /// The internals module, made once and kept in `sys.modules`.
@@ -458,7 +470,26 @@ pub fn internals(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     Ok(m)
 }
 
+/// Calls `fontforge.hooks[name](font)` when the user has set one.
+pub fn call_hook(name: &str, f: &Shared) {
+    Python::attach(|py| {
+        let Ok(m) = py.import("fontforge") else { return };
+        let Ok(hooks) = m.getattr("hooks") else { return };
+        let Ok(Some(hook)) = hooks.cast::<PyDict>().map(|d| d.get_item(name).ok().flatten()) else { return };
+        if let Ok(font) = Py::new(py, PyFont { f: f.clone() }) {
+            if let Err(e) = hook.call1((font,)) {
+                e.print(py);
+            }
+        }
+    });
+}
+
 pub fn add_to(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("hooks", PyDict::new(m.py()))?;
+    m.add("unspecifiedMathValue", 0x7fff)?;
+    m.add("__version__", "20230101 git:fontworks")?;
+    m.add("__date__", "2023-01-01")?;
+    ["spiroG4", "spiroG2", "spiroCorner", "spiroLeft", "spiroRight", "spiroOpen"].iter().enumerate().try_for_each(|(i, n)| m.add(*n, i + 1))?;
     m.add_class::<PyAWGlyph>()?;
     m.add_class::<PyAWContext>()?;
     m.add_class::<crate::api_glyph::PyLayerArray>()?;

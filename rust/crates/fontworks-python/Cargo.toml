@@ -12,6 +12,6 @@ doctest = false
 
 [dependencies]
 fontworks-core = { path = "../fontworks-core" }
-pyo3 = { version = "0.30.1", features = ["extension-module", "abi3-py39", "multiple-pymethods"] }
+pyo3 = { version = "0.30.1", features = ["extension-module", "abi3-py39", "multiple-pymethods", "py-clone"] }
 plist = "1"
 unicode-script = "0.5"

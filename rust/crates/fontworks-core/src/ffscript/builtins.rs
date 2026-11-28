@@ -275,9 +275,24 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             open.font.glyphs.iter_mut().for_each(|g| g.lib.clear());
             Ok(Value::Void)
         }
-        "GetPref" => Ok(session.globals.get(&format!("_pref_{}", arg(0).map(s).unwrap_or_default())).cloned().unwrap_or(Value::Int(0))),
+        "GetPref" => {
+            let k = arg(0).map(s).unwrap_or_default();
+            match crate::prefs::get(&k).ok_or_else(|| format!("Unknown Preference variable {k}"))? {
+                crate::prefs::Pref::Int(i) => Ok(Value::Int(i)),
+                crate::prefs::Pref::Real(r) => Ok(Value::Real(r)),
+                crate::prefs::Pref::Str(t) => Ok(Value::Str(t)),
+            }
+        }
         "SetPref" | "SetPrefs" => {
-            session.globals.insert(format!("_pref_{}", arg(0).map(s).unwrap_or_default()), arg(1).cloned().unwrap_or(Value::Void));
+            let k = arg(0).map(s).unwrap_or_default();
+            let v = match arg(1) {
+                Some(Value::Real(r)) => crate::prefs::Pref::Real(*r),
+                Some(Value::Str(t)) => crate::prefs::Pref::Str(t.clone()),
+                other => crate::prefs::Pref::Int(other.and_then(Value::as_i64).unwrap_or(0)),
+            };
+            if !crate::prefs::set(&k, v) {
+                return Err(format!("Unknown Preference variable {k}"));
+            }
             Ok(Value::Void)
         }
         "GetEnv" => Ok(Value::Str(std::env::var(arg(0).map(s).unwrap_or_default()).unwrap_or_default())),

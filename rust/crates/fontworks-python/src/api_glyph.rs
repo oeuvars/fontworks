@@ -541,14 +541,21 @@ impl PyGlyph {
     }
     /// Sets a layer's outlines: `setLayer(layer, name)`.
     #[pyo3(signature = (layer, name, flags = None))]
-    fn setLayer(&self, layer: &Bound<'_, PyAny>, name: &Bound<'_, PyAny>, flags: Option<Bound<'_, PyAny>>) -> PyResult<()> {
-        let _ = flags;
-        let contours = contours_of(layer)?;
-        let mut s = self.f.lock().unwrap();
-        let li = layer_arg(&s.font, name)?;
-        let font = s.font.clone();
-        let i = s.font.index_of(&self.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
-        set_layer_of(&font, &mut s.font.glyphs[i], li, contours)
+    fn setLayer<'py>(slf: Bound<'py, Self>, layer: &Bound<'py, PyAny>, name: &Bound<'py, PyAny>, flags: Option<Bound<'py, PyAny>>) -> PyResult<Bound<'py, Self>> {
+        let flags = pconvert_flags(flags.as_ref())?;
+        let layer: PyLayer = match layer.extract::<PyRef<PyContour>>() {
+            Ok(c) => Python::attach(|py| PyLayer { contours: vec![Py::new(py, c.dup()).unwrap()], is_quadratic: c.is_quadratic }),
+            Err(_) => layer.extract::<PyRef<PyLayer>>()?.clone(),
+        };
+        {
+            let me = slf.borrow();
+            let mut s = me.f.lock().unwrap();
+            let li = layer_arg(&s.font, name).map_err(|_| PyValueError::new_err("Layer not found"))?;
+            let font = s.font.clone();
+            let i = s.font.index_of(&me.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
+            store_layer(&font, &mut s.font.glyphs[i], li, &layer, flags)?;
+        }
+        Ok(slf)
     }
     #[pyo3(signature = (layer = None, dohints = false))]
     fn preserveLayerAsUndo(&self, layer: Option<Bound<'_, PyAny>>, dohints: bool) -> PyResult<()> {
@@ -800,7 +807,7 @@ impl PyLayer {
         Ok(())
     }
     fn __reduce__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        obj(py, (crate::api_module::internals(py)?.getattr("newLayer")?, (self.is_quadratic, self.contours.clone())))
+        obj(py, (crate::api_module::internals(py)?.getattr("newLayer")?, (self.is_quadratic, self.items())))
     }
 }
 
@@ -811,8 +818,8 @@ impl PyContour {
     }
     /// Makes on-curve point `pos` the contour's start.
     fn makeFirst(&mut self, pos: usize) -> PyResult<()> {
-        if pos >= self.points.len() || !self.points[pos].on_curve {
-            return Err(PyValueError::new_err("the point must be on the curve"));
+        if pos >= self.points.len() || !self.pts()[pos].on_curve {
+            return Err(pyo3::exceptions::PyTypeError::new_err("the point must be an on-curve point of the contour"));
         }
         if !self.closed {
             return Err(PyValueError::new_err("the contour must be closed"));
@@ -875,31 +882,33 @@ impl PyContour {
     /// codes: 'v' corner, 'o' curve, 'c' G2 curve, '[' left, ']' right,
     /// '{' open start, '}' open end.
     #[getter]
-    fn spiros(&self) -> Vec<(f64, f64, String, i64)> {
-        let n = self.points.len();
-        self.points
+    fn spiros(&self) -> Vec<(f64, f64, i64, i64)> {
+        let pts = self.pts();
+        let n = pts.len();
+        pts
             .iter()
             .enumerate()
             .filter(|(_, p)| p.on_curve)
             .map(|(i, p)| {
-                let prev_off = !self.points[(i + n - 1) % n].on_curve;
-                let next_off = !self.points[(i + 1) % n].on_curve;
+                let prev_off = !pts[(i + n - 1) % n].on_curve;
+                let next_off = !pts[(i + 1) % n].on_curve;
                 let t = match (self.closed, i, prev_off, next_off) {
                     (false, 0, ..) => "{",
-                    (false, k, ..) if self.points[k + 1..].iter().all(|q| !q.on_curve) => "}",
+                    (false, k, ..) if pts[k + 1..].iter().all(|q| !q.on_curve) => "}",
                     (_, _, true, true) => "o",
                     (_, _, true, false) => "]",
                     (_, _, false, true) => "[",
                     _ => "v",
                 };
-                (p.x, p.y, t.to_string(), 0)
+                (p.x, p.y, spiro_code(t), 0)
             })
             .collect()
     }
     /// Rebuilds the contour through spiro points: curve points get
     /// tangents from their neighbours (Catmull-Rom), corners stay sharp.
     #[setter]
-    fn set_spiros(&mut self, spiros: Vec<(f64, f64, String)>) {
+    fn set_spiros(&mut self, spiros: Vec<(f64, f64, Bound<'_, PyAny>)>) {
+        let spiros: Vec<(f64, f64, String)> = spiros.into_iter().map(|(x, y, t)| (x, y, t.extract::<i64>().map(|c| spiro_char(c).to_string()).or_else(|_| t.extract::<String>()).unwrap_or_else(|_| "v".into()))).collect();
         let n = spiros.len();
         let closed = !spiros.first().is_some_and(|s| s.2 == "{");
         let at = |i: usize| (spiros[i % n].0, spiros[i % n].1);
@@ -924,20 +933,20 @@ impl PyContour {
                 }
             }
         });
-        self.points = pts;
+        self.points = PyContour::from_points(pts, closed, false).points;
         self.closed = closed;
         self.is_quadratic = false;
     }
     #[getter]
-    fn spiro(&self) -> Vec<(f64, f64, String, i64)> {
+    fn spiro(&self) -> Vec<(f64, f64, i64, i64)> {
         self.spiros()
     }
     #[setter]
-    fn set_spiro(&mut self, spiros: Vec<(f64, f64, String)>) {
+    fn set_spiro(&mut self, spiros: Vec<(f64, f64, Bound<'_, PyAny>)>) {
         self.set_spiros(spiros);
     }
     fn __reduce__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        obj(py, (crate::api_module::internals(py)?.getattr("newContour")?, (self.is_quadratic, self.closed, self.points.clone())))
+        obj(py, (crate::api_module::internals(py)?.getattr("newContour")?, (self.is_quadratic, self.closed, self.pts())))
     }
 }
 
@@ -947,7 +956,7 @@ fn core_index(c: &PyContour, pos: usize) -> PyResult<usize> {
     if pos >= c.points.len() {
         return Err(PyIndexError::new_err("point index out of range"));
     }
-    if !c.points[pos].on_curve {
+    if !c.pts()[pos].on_curve {
         return Err(PyValueError::new_err("the point must be on the curve"));
     }
     Ok(pos)
@@ -978,15 +987,14 @@ impl PyLayerArray {
         let s = self.f.lock().unwrap();
         let li = layer_arg(&s.font, key)?;
         let g = s.font.glyph(&self.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
-        let c = layer_of(&s.font, g, li).ok_or_else(|| PyIndexError::new_err("layer index out of range"))?;
-        Ok(PyLayer::from_core(&c, quadratic(&s.font)))
+        load_layer(&s.font, g, li).ok_or_else(|| PyIndexError::new_err("layer index out of range"))
     }
     fn __setitem__(&self, key: &Bound<'_, PyAny>, layer: PyLayer) -> PyResult<()> {
         let mut s = self.f.lock().unwrap();
         let li = layer_arg(&s.font, key)?;
         let font = s.font.clone();
         let i = s.font.index_of(&self.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
-        set_layer_of(&font, &mut s.font.glyphs[i], li, layer.to_core())
+        store_layer(&font, &mut s.font.glyphs[i], li, &layer, PC_ALL | PC_BY_GEOM)
     }
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let names: Vec<String> = ["Back".to_string(), "Fore".to_string()].into_iter().chain(self.f.lock().unwrap().font.layer_names()).collect();
@@ -999,6 +1007,12 @@ impl PyLayerArray {
 pub struct PyRefArray {
     f: Shared,
     name: String,
+}
+
+impl PyRefArray {
+    pub fn f(&self) -> Shared {
+        self.f.clone()
+    }
 }
 
 #[pymethods]
@@ -1042,6 +1056,12 @@ pub struct PyLayerInfoArray {
 pub struct PyLayerInfo {
     f: Shared,
     index: i64,
+}
+
+impl PyLayerInfo {
+    pub fn shared(&self) -> Shared {
+        self.f.clone()
+    }
 }
 
 #[pymethods]
@@ -1381,5 +1401,350 @@ impl PyPrivate {
         }
         s.font.set_info(info);
         Ok(())
+    }
+}
+
+// ------------------------------------------------- point types (splineutil.c)
+
+const CORNER: i64 = 0;
+const CURVE: i64 = 1;
+const HVCURVE: i64 = 2;
+const TANGENT: i64 = 3;
+
+pub const PC_NONE: u32 = 0x01;
+pub const PC_ALL: u32 = 0x02;
+pub const PC_SMOOTH: u32 = 0x04;
+pub const PC_INCOMPAT: u32 = 0x08;
+pub const PC_BY_GEOM: u32 = 0x100;
+pub const PC_FORCE: u32 = 0x200;
+pub const PC_DOWNGRADE: u32 = 0x400;
+pub const PC_CHECK: u32 = 0x800;
+pub const PC_HVCURVE: u32 = 0x4000;
+
+/// setLayer's flags, with FontForge's defaults and checks.
+pub fn pconvert_flags(o: Option<&Bound<'_, PyAny>>) -> PyResult<u32> {
+    let names: Vec<String> = match o {
+        Some(o) if !o.is_none() => match o.extract::<String>() {
+            Ok(s) => vec![s],
+            Err(_) => o.try_iter()?.map(|x| x?.extract::<String>()).collect::<PyResult<_>>()?,
+        },
+        _ => Vec::new(),
+    };
+    let mut flags = 0;
+    for n in names {
+        flags |= match n.as_str() {
+            "select_none" => PC_NONE,
+            "select_all" => PC_ALL,
+            "select_smooth" => PC_SMOOTH,
+            "select_incompat" => PC_INCOMPAT,
+            "by_geom" => PC_BY_GEOM,
+            "force" => PC_FORCE,
+            "downgrade" => PC_DOWNGRADE,
+            "check" => PC_CHECK,
+            "hvcurve" => PC_HVCURVE,
+            other => return Err(PyValueError::new_err(format!("Unknown flag {other} in Point Conversion flags"))),
+        };
+    }
+    let sels = PC_NONE | PC_ALL | PC_SMOOTH;
+    let modes = PC_BY_GEOM | PC_FORCE | PC_DOWNGRADE | PC_CHECK;
+    match (flags & sels).count_ones() {
+        0 => flags |= PC_ALL,
+        1 => {}
+        _ => return Err(PyValueError::new_err("At most one point selection flag is allowed.")),
+    }
+    match (flags & modes).count_ones() {
+        0 => flags |= PC_BY_GEOM,
+        1 => {}
+        _ => return Err(PyValueError::new_err("At most one point conversion mode flag is allowed.")),
+    }
+    Ok(flags)
+}
+
+/// An on-curve point's neighbourhood: its control points (the point
+/// itself when it has none) and the next and previous on-curve points.
+struct Hood {
+    me: (f64, f64),
+    nextcp: (f64, f64),
+    prevcp: (f64, f64),
+    next: Option<(f64, f64)>,
+    prev: Option<(f64, f64)>,
+    nexti: Option<usize>,
+    previ: Option<usize>,
+}
+
+fn hood(pts: &[PyPoint], closed: bool, i: usize) -> Hood {
+    let n = pts.len();
+    let me = (pts[i].x, pts[i].y);
+    let step = |k: usize, fwd: bool| if fwd { (k + 1) % n } else { (k + n - 1) % n };
+    let open_end = |k: usize, fwd: bool| !closed && (fwd && k + 1 >= n || !fwd && k == 0);
+    let side = |fwd: bool| -> (Option<usize>, Option<(f64, f64)>, Option<(f64, f64)>) {
+        if open_end(i, fwd) {
+            return (None, None, None);
+        }
+        let j = step(i, fwd);
+        let cp = (!pts[j].on_curve).then(|| (pts[j].x, pts[j].y));
+        let mut k = i;
+        for _ in 0..n {
+            if open_end(k, fwd) {
+                return (None, None, cp);
+            }
+            k = step(k, fwd);
+            if pts[k].on_curve {
+                return (Some(k), Some((pts[k].x, pts[k].y)), cp);
+            }
+        }
+        (None, None, cp)
+    };
+    let (nexti, next, ncp) = side(true);
+    let (previ, prev, pcp) = side(false);
+    Hood { me, nextcp: ncp.unwrap_or(me), prevcp: pcp.unwrap_or(me), next, prev, nexti, previ }
+}
+
+/// What the geometry makes a point (SplinePointCategory).
+fn category(h: &Hood, current: i64) -> i64 {
+    let (me, ncp, pcp) = (h.me, h.nextcp, h.prevcp);
+    let nonext = ncp == me;
+    let noprev = pcp == me;
+    if h.next.is_none() && h.prev.is_none() {
+        return CORNER;
+    }
+    if h.next == Some(me) || h.prev == Some(me) {
+        return CORNER;
+    }
+    if h.next.is_none() {
+        return if noprev { CORNER } else { CURVE };
+    }
+    if h.prev.is_none() {
+        return if nonext { CORNER } else { CURVE };
+    }
+    if nonext && noprev {
+        return CORNER;
+    }
+    let sub = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0, a.1 - b.1);
+    let len = |v: (f64, f64)| v.0.hypot(v.1);
+    let unit = |v: (f64, f64)| {
+        let l = len(v);
+        if l == 0.0 { v } else { (v.0 / l, v.1 / l) }
+    };
+    let (ncdir, pcdir) = (sub(ncp, me), sub(pcp, me));
+    let (ndir, pdir) = (unit(sub(h.next.unwrap(), me)), unit(sub(h.prev.unwrap(), me)));
+    let (nclen, pclen) = (len(ncdir), len(pcdir));
+    let (ncunit, pcunit) = (unit(ncdir), unit(pcdir));
+    let bounds = if current == CURVE { 4.0 } else { 1.0 };
+    let within = |c: f64| c < bounds && c > -bounds;
+    let mut pt = CORNER;
+    if nclen != 0.0
+        && pclen != 0.0
+        && ((nclen >= pclen && within(pcdir.0 * ncunit.1 - pcdir.1 * ncunit.0)) || (pclen > nclen && within(ncdir.0 * pcunit.1 - ncdir.1 * pcunit.0)))
+        && ncdir.0 * pcdir.0 + ncdir.1 * pcdir.1 < 0.0
+    {
+        pt = CURVE;
+    } else if (nclen == 0.0 && pclen != 0.0 && within(pcdir.0 * ndir.1 - pcdir.1 * ndir.0) && pcdir.0 * ndir.0 + pcdir.1 * ndir.1 < 0.0)
+        || (pclen == 0.0 && nclen != 0.0 && within(ncdir.0 * pdir.1 - ncdir.1 * pdir.0) && ncdir.0 * pdir.0 + ncdir.1 * pdir.1 < 0.0)
+    {
+        pt = TANGENT;
+    }
+    if pt == CURVE && ((ncp.0 == me.0 && pcp.0 == me.0 && ncp.1 != me.1) || (ncp.1 == me.1 && pcp.1 == me.1 && ncp.0 != me.0)) {
+        pt = HVCURVE;
+    }
+    pt
+}
+
+fn downgrade(current: i64, geom: i64) -> i64 {
+    match current {
+        CURVE if geom != CURVE => if geom == HVCURVE { CURVE } else { CORNER },
+        HVCURVE if geom != HVCURVE => if geom == CURVE { CURVE } else { CORNER },
+        TANGENT if geom != TANGENT => CORNER,
+        c => c,
+    }
+}
+
+/// Moves a point's handles so it can be `kind` (SPChangePointType for
+/// curves and hv curves, with SplineCharDefault*CP for handles it makes
+/// up). Handles exist only where the contour has control points.
+/// Returns the type the point ends with.
+fn force_type(pts: &mut [PyPoint], closed: bool, i: usize, kind: i64, old: i64) -> i64 {
+    const NICE: f64 = 0.39;
+    let h = hood(pts, closed, i);
+    let n = pts.len();
+    let (ni, pi) = ((i + 1) % n, (i + n - 1) % n);
+    let has_n = h.nextcp != h.me && !pts[ni].on_curve;
+    let has_p = h.prevcp != h.me && !pts[pi].on_curve;
+    let slot_n = !pts[ni].on_curve && h.next.is_some();
+    let slot_p = !pts[pi].on_curve && h.prev.is_some();
+    let colinear = {
+        let (a, b) = ((h.prevcp.0 - h.me.0, h.prevcp.1 - h.me.1), (h.nextcp.0 - h.me.0, h.nextcp.1 - h.me.1));
+        (a.0 * b.1 - a.1 * b.0).abs() < 1e-6 && (a != (0.0, 0.0) || b != (0.0, 0.0))
+    };
+    let hv_next = |pts: &[PyPoint]| {
+        let c = if !pts[ni].on_curve { (pts[ni].x, pts[ni].y) } else { h.me };
+        (c.0 == h.me.0 && c.1 != h.me.1) || (c.1 == h.me.1 && c.0 != h.me.0)
+    };
+    if kind == CORNER || kind == TANGENT {
+        return kind;
+    }
+    if kind != CURVE && (colinear || (has_n ^ has_p)) && (kind != HVCURVE || hv_next(pts)) {
+        return kind;
+    }
+    let (mut un, mut up) = ((h.nextcp.0 - h.me.0, h.nextcp.1 - h.me.1), (h.prevcp.0 - h.me.0, h.prevcp.1 - h.me.1));
+    let (nl, pl) = (un.0.hypot(un.1), up.0.hypot(up.1));
+    let mut makedflt = true;
+    if nl != 0.0 && pl != 0.0 {
+        un = (un.0 / nl, un.1 / nl);
+        up = (up.0 / pl, up.1 / pl);
+        if un.0 * up.0 + un.1 * up.1 <= -0.95 {
+            makedflt = false;
+        }
+    }
+    if kind == HVCURVE && ((un.0 != 0.0 && un.1 != 0.0) || (up.0 != 0.0 && up.1 != 0.0)) {
+        if un.0.abs() + up.0.abs() > un.1.abs() + up.1.abs() {
+            un = (if un.0 > 0.0 { 1.0 } else { -1.0 }, 0.0);
+            up = (if up.0 > 0.0 { 1.0 } else { -1.0 }, 0.0);
+        } else {
+            un = (0.0, if un.1 > 0.0 { 1.0 } else { -1.0 });
+            up = (0.0, if up.1 > 0.0 { 1.0 } else { -1.0 });
+        }
+        if has_n {
+            (pts[ni].x, pts[ni].y) = (h.me.0 + un.0 * nl, h.me.1 + un.1 * nl);
+        }
+        if has_p {
+            (pts[pi].x, pts[pi].y) = (h.me.0 + up.0 * pl, h.me.1 + up.1 * pl);
+        }
+        makedflt = false;
+    }
+    if kind == CURVE {
+        if old == CORNER {
+            makedflt = false;
+            if nl != 0.0 && pl != 0.0 {
+                let d = (un.0 - up.0, un.1 - up.1);
+                (pts[ni].x, pts[ni].y) = (h.me.0 + d.0 * 0.5 * nl, h.me.1 + d.1 * 0.5 * nl);
+                (pts[pi].x, pts[pi].y) = (h.me.0 - d.0 * 0.5 * pl, h.me.1 - d.1 * 0.5 * pl);
+            } else if pl != 0.0 && slot_n {
+                let d = h.next.map_or(0.0, |q| (q.0 - h.me.0).hypot(q.1 - h.me.1)) * NICE;
+                (pts[ni].x, pts[ni].y) = (h.me.0 - up.0 * d, h.me.1 - up.1 * d);
+            } else if nl != 0.0 && slot_p {
+                let d = h.prev.map_or(0.0, |q| (q.0 - h.me.0).hypot(q.1 - h.me.1)) * NICE;
+                (pts[pi].x, pts[pi].y) = (h.me.0 - un.0 * d, h.me.1 - un.1 * d);
+            } else {
+                makedflt = true;
+            }
+        } else if old == TANGENT || old == HVCURVE {
+            makedflt = false;
+        }
+    }
+    if makedflt {
+        // Default handles: along the line from the previous point to the
+        // next, NICE of the way to each neighbour.
+        if let (Some(p), Some(q)) = (h.prev, h.next) {
+            let mut u = (q.0 - p.0, q.1 - p.1);
+            let l = u.0.hypot(u.1);
+            if l != 0.0 {
+                u = (u.0 / l, u.1 / l);
+            }
+            if kind == HVCURVE {
+                u = if u.0.abs() >= u.1.abs() { (u.0.signum(), 0.0) } else { (0.0, u.1.signum()) };
+            }
+            if slot_n {
+                let d = NICE * (q.0 - h.me.0).hypot(q.1 - h.me.1);
+                (pts[ni].x, pts[ni].y) = (h.me.0 + u.0 * d, h.me.1 + u.1 * d);
+            }
+            if slot_p {
+                let d = NICE * (p.0 - h.me.0).hypot(p.1 - h.me.1);
+                (pts[pi].x, pts[pi].y) = (h.me.0 - u.0 * d, h.me.1 - u.1 * d);
+            }
+        }
+    }
+    // Adjacent hv points cannot always all be hv: such a point is a curve.
+    if kind == HVCURVE && !hv_next(pts) { CURVE } else { kind }
+}
+
+/// FontForge's point categorization over one contour; false when a
+/// `check` finds an incompatible type.
+pub fn categorize(pts: &mut [PyPoint], closed: bool, flags: u32) -> bool {
+    if flags & PC_NONE != 0 {
+        return true;
+    }
+    for i in 0..pts.len() {
+        if !pts[i].on_curve {
+            continue;
+        }
+        if flags & PC_SMOOTH != 0 && pts[i].kind == CORNER {
+            continue;
+        }
+        let h = hood(pts, closed, i);
+        let geom = category(&h, pts[i].kind);
+        let dg = downgrade(pts[i].kind, geom);
+        if flags & PC_INCOMPAT != 0 && pts[i].kind == dg {
+            continue;
+        }
+        if flags & PC_BY_GEOM != 0 {
+            pts[i].kind = if flags & PC_HVCURVE == 0 && geom == HVCURVE { CURVE } else { geom };
+        } else if flags & PC_DOWNGRADE != 0 {
+            pts[i].kind = dg;
+        } else if flags & PC_FORCE != 0 {
+            if pts[i].kind != dg {
+                let cur = pts[i].kind;
+                pts[i].kind = force_type(pts, closed, i, cur, dg);
+            }
+        } else if flags & PC_CHECK != 0 && pts[i].kind != dg {
+            return false;
+        }
+        let _ = (h.nexti, h.previ);
+    }
+    true
+}
+
+/// Stores a layer into a glyph: contours checked, empty ones dropped,
+/// point types categorized per `flags`, types and selection kept in the
+/// glyph lib so they read back.
+pub fn store_layer(font: &Font, g: &mut Glyph, li: i64, layer: &PyLayer, flags: u32) -> PyResult<()> {
+    layer.check()?;
+    let items: Vec<PyContour> = layer.items().into_iter().filter(|c| !c.points.is_empty()).collect();
+    let mut converted = Vec::new();
+    for c in &items {
+        let mut pts = c.pts();
+        if !categorize(&mut pts, c.closed, flags) {
+            return Err(PyValueError::new_err("A point's type is not compatible with its geometry"));
+        }
+        converted.push(PyContour::from_points(pts, c.closed, c.is_quadratic));
+    }
+    let made = Python::attach(|py| PyLayer { contours: converted.into_iter().map(|c| Py::new(py, c).unwrap()).collect(), is_quadratic: layer.is_quadratic });
+    set_layer_of(font, g, li, made.to_core())?;
+    g.lib.insert(key(&format!("points.{li}")), made.point_info());
+    Ok(())
+}
+
+/// A glyph's layer with the point types and selection stored with it.
+pub fn load_layer(font: &Font, g: &Glyph, li: i64) -> Option<PyLayer> {
+    let c = layer_of(font, g, li)?;
+    let l = PyLayer::from_core(&c, quadratic(font));
+    if let Some(info) = g.lib.get(&key(&format!("points.{li}"))) {
+        l.apply_point_info(info);
+    }
+    Some(l)
+}
+
+/// Spiro point types as FontForge's constants number them.
+fn spiro_code(t: &str) -> i64 {
+    match t {
+        "o" => 1,
+        "c" => 2,
+        "v" => 3,
+        "[" => 4,
+        "]" => 5,
+        "{" => 6,
+        _ => 7,
+    }
+}
+
+fn spiro_char(c: i64) -> &'static str {
+    match c {
+        1 => "o",
+        2 => "c",
+        3 => "v",
+        4 => "[",
+        5 => "]",
+        6 => "{",
+        _ => "}",
     }
 }
