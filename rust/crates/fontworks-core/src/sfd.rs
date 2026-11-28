@@ -310,6 +310,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         .collect();
     // Glyph blocks: StartChar … EndChar.
     let mut raws: Vec<Raw> = Vec::new();
+    let mut math_lines: Vec<(String, String, String)> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
         let Some(name) = lines[i].strip_prefix("StartChar: ") else {
@@ -331,6 +332,9 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         block.iter().for_each(|l| {
             let key = l.split(':').next().unwrap_or("");
             match key {
+                "ItalicCorrection" | "TopAccentHorizontal" | "IsExtendedShape" | "GlyphVariantsVertical" | "GlyphVariantsHorizontal" | "GlyphCompositionVertical" | "GlyphCompositionHorizontal" | "GlyphCompositionVerticalIC" | "GlyphCompositionHorizontalIC" => {
+                    math_lines.push((raw.glyph.name.clone(), key.to_string(), l[key.len() + 1..].trim().to_string()));
+                }
                 "Comment" => {
                     let c = utf7_unquote(l[8..].trim());
                     raw.glyph.lib.insert(format!("{}comment", crate::ufo::ATTR_PREFIX), plist::Value::String(c));
@@ -502,6 +506,45 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     // Bitmap strikes: BitmapFont sections of BDFChar entries, each a
     // base-85 run of rows, top row first, a bit a pixel.
     read_strikes(&lines, &mut font);
+    // MATH: constants in the header, glyph data from the glyph blocks.
+    let consts: Vec<(String, i32)> = lines.iter().take_while(|l| !l.starts_with("BeginChars:")).filter_map(|l| l.strip_prefix("MATH:")).filter_map(|l| {
+        let (n, v) = l.split_once(':')?;
+        Some((n.trim().to_string(), v.split_whitespace().next()?.parse().ok()?))
+    }).collect();
+    if !consts.is_empty() || !math_lines.is_empty() {
+        let mut m = crate::tables::blank_math();
+        consts.iter().for_each(|(n, v)| {
+            if n == "MinConnectorOverlap" {
+                m.min_connector_overlap = *v;
+            } else if let Some(c) = m.constants.iter_mut().find(|(k, _)| *k == ot_math_name(n)) {
+                c.1 = *v;
+            }
+        });
+        math_lines.into_iter().for_each(|(g, k, v)| {
+            let first = v.split_whitespace().next().and_then(|x| x.parse::<i32>().ok()).unwrap_or(0);
+            match k.as_str() {
+                "ItalicCorrection" => drop(m.italics.insert(g, first)),
+                "TopAccentHorizontal" => drop(m.accents.insert(g, first)),
+                "IsExtendedShape" if first != 0 => drop(m.extended.insert(g)),
+                _ => {
+                    let map = if k.contains("Vertical") { &mut m.vertical } else { &mut m.horizontal };
+                    let c = map.entry(g).or_default();
+                    if k.starts_with("GlyphVariants") {
+                        c.variants = v.split_whitespace().map(str::to_string).collect();
+                    } else if k.ends_with("IC") {
+                        c.italic = first;
+                    } else {
+                        c.assembly = v.split_whitespace().skip(1).filter_map(|p| {
+                            let (name, nums) = p.split_once('%')?;
+                            let n: Vec<i32> = nums.split(',').filter_map(|x| x.parse().ok()).collect();
+                            Some(crate::tables::Part { glyph: name.to_string(), extender: n.first() == Some(&1), start: *n.get(1)?, end: *n.get(2)? })
+                        }).collect();
+                    }
+                }
+            }
+        });
+        font.math = Some(m);
+    }
     // The encoding, the font comment and the font's pickled data.
     let attr = |k: &str| format!("{}{k}", crate::ufo::ATTR_PREFIX);
     if let Some(r) = header.get("sfntRevision").and_then(|v| u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok()) {
@@ -734,6 +777,10 @@ pub fn write(font: &Font) -> String {
     if let Some(r) = attr("sfntRevision").and_then(|v| v.as_real()) {
         o += &format!("sfntRevision: 0x{:08x}\n", (r * 65536.0).floor() as u32);
     }
+    if let Some(m) = &font.math {
+        m.constants.iter().for_each(|(n, v)| o += &format!("MATH:{}: {v}\n", ff_math_name(n)));
+        o += &format!("MATH:MinConnectorOverlap: {}\n", m.min_connector_overlap);
+    }
     let encoding = attr("encoding").and_then(plist::Value::as_string).unwrap_or("Original");
     o += &format!("Encoding: {encoding}\nUnicodeInterp: none\nNameList: AGL For New Fonts\nDisplaySize: -48\nAntiAlias: 1\nFitToEm: 0\n");
     let spline = |els: &[PathEl]| -> String {
@@ -761,6 +808,31 @@ pub fn write(font: &Font) -> String {
         let gattr = |k: &str| g.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
         let slot = gattr("slot").and_then(plist::Value::as_signed_integer).unwrap_or(gid as i64);
         o += &format!("\nStartChar: {}\nEncoding: {slot} {uni} {gid}\nWidth: {}\n", g.name, fmt(g.advance));
+        if let Some(m) = &font.math {
+            if let Some(v) = m.italics.get(&g.name) {
+                o += &format!("ItalicCorrection: {v}\n");
+            }
+            if let Some(v) = m.accents.get(&g.name) {
+                o += &format!("TopAccentHorizontal: {v}\n");
+            }
+            if m.extended.contains(&g.name) {
+                o += "IsExtendedShape: 1\n";
+            }
+            for (dir, map) in [("Vertical", &m.vertical), ("Horizontal", &m.horizontal)] {
+                let Some(c) = map.get(&g.name) else { continue };
+                if !c.variants.is_empty() {
+                    o += &format!("GlyphVariants{dir}: {}\n", c.variants.join(" "));
+                }
+                if !c.assembly.is_empty() {
+                    if c.italic != 0 {
+                        o += &format!("GlyphComposition{dir}IC: {}\n", c.italic);
+                    }
+                    o += &format!("GlyphComposition{dir}: {} ", c.assembly.len());
+                    c.assembly.iter().for_each(|p| o += &format!(" {}%{},{},{},{}", p.glyph, p.extender as u8, p.start, p.end, font.glyph(&p.glyph).map_or(0, |g| g.advance as i32)));
+                    o.push('\n');
+                }
+            }
+        }
         if let Some(c) = gattr("comment").and_then(plist::Value::as_string) {
             o += &format!("Comment: {}\n", utf7_quoted(c));
         }
@@ -1038,4 +1110,21 @@ fn decode85(text: &str) -> Vec<u8> {
         i += 5;
     }
     out
+}
+
+/// MATH constant names as FontForge writes them in an SFD.
+fn ff_math_name(n: &str) -> &str {
+    match n {
+        "FractionNumDisplayStyleGapMin" => "FractionNumeratorDisplayStyleGapMin",
+        "FractionDenomDisplayStyleGapMin" => "FractionDenominatorDisplayStyleGapMin",
+        n => n,
+    }
+}
+
+fn ot_math_name(n: &str) -> &str {
+    match n {
+        "FractionNumeratorDisplayStyleGapMin" => "FractionNumDisplayStyleGapMin",
+        "FractionDenominatorDisplayStyleGapMin" => "FractionDenomDisplayStyleGapMin",
+        n => n,
+    }
 }

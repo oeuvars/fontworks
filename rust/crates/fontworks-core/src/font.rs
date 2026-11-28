@@ -355,6 +355,17 @@ impl Font {
             }
             // A Unicode value already taken here stays with the old glyph.
             g.unicodes.retain(|c| self.index_of_char(*c).is_none());
+            // The glyph's MATH data comes with it.
+            if let Some(om) = &other.math {
+                let m = self.math.get_or_insert_with(|| crate::tables::MathInfo { constants: om.constants.clone(), min_connector_overlap: om.min_connector_overlap, ..Default::default() });
+                let n = &g.name;
+                if let Some(v) = om.italics.get(n) { m.italics.insert(n.clone(), *v); }
+                if let Some(v) = om.accents.get(n) { m.accents.insert(n.clone(), *v); }
+                if om.extended.contains(n) { m.extended.insert(n.clone()); }
+                if let Some(v) = om.kerns.get(n) { m.kerns.insert(n.clone(), v.clone()); }
+                if let Some(v) = om.vertical.get(n) { m.vertical.insert(n.clone(), v.clone()); }
+                if let Some(v) = om.horizontal.get(n) { m.horizontal.insert(n.clone(), v.clone()); }
+            }
             self.glyphs.push(g);
             added += 1;
         });

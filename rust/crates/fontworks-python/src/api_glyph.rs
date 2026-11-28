@@ -249,7 +249,73 @@ pub fn validation(font: &Font, i: usize) -> i64 {
 }
 
 fn math_mut(font: &mut Font) -> &mut fontworks_core::tables::MathInfo {
-    font.math.get_or_insert_with(fontworks_core::tables::blank_math)
+    if font.math.is_none() {
+        font.math = Some(math_defaults(font));
+    }
+    font.math.as_mut().unwrap()
+}
+
+/// A new MATH table's values, measured from the font (MathTableNew in
+/// mathconstants.c): the + sign's middle, the x and I heights, the
+/// underline thickness and the em.
+/// FontForge's names for MATH constants, as the OpenType names the model uses.
+fn ot_math_name(name: &str) -> &str {
+    match name {
+        "FractionNumeratorDisplayStyleGapMin" => "FractionNumDisplayStyleGapMin",
+        "FractionDenominatorDisplayStyleGapMin" => "FractionDenomDisplayStyleGapMin",
+        n => n,
+    }
+}
+
+pub fn math_defaults(font: &Font) -> fontworks_core::tables::MathInfo {
+    let mut m = fontworks_core::tables::blank_math();
+    let em = font.info.units_per_em as f64;
+    let uw = fontworks_core::fontinfo::get(font, "postscriptUnderlineThickness").and_then(|v| v.as_signed_integer().map(|i| i as f64).or_else(|| v.as_real())).unwrap_or((em * 0.05).round());
+    let bounds = |c: char| font.index_of_char(c).and_then(|i| font.bounds(i));
+    let axis = bounds('+').map(|b| ((b.1 + b.3) / 2.0) as f64);
+    let accent = bounds('x').map_or(0.0, |b| b.3 as f64);
+    let flat = bounds('I').map(|b| b.3 as f64);
+    let t = |v: f64| v.trunc() as i32;
+    let set: Vec<(&str, i32)> = vec![
+        ("ScriptPercentScaleDown", 80),
+        ("ScriptScriptPercentScaleDown", 60),
+        ("DelimitedSubFormulaMinHeight", t(em * 1.5)),
+        ("AxisHeight", axis.map_or(0, t)),
+        ("AccentBaseHeight", t(accent)),
+        ("FlattenedAccentBaseHeight", flat.map_or(0, t)),
+        ("SubscriptTopMax", t(accent)),
+        ("SuperscriptBottomMin", t(accent)),
+        ("SubSuperscriptGapMin", t(4.0 * uw)),
+        ("SuperscriptBottomMaxWithSubscript", t(accent)),
+        ("SpaceAfterScript", t(em / 24.0)),
+        ("StackGapMin", t(3.0 * uw)),
+        ("StackDisplayStyleGapMin", t(7.0 * uw)),
+        ("FractionNumeratorGapMin", t(uw)),
+        ("FractionNumeratorDisplayStyleGapMin", t(3.0 * uw)),
+        ("FractionRuleThickness", t(uw)),
+        ("FractionDenominatorGapMin", t(uw)),
+        ("FractionDenominatorDisplayStyleGapMin", t(3.0 * uw)),
+        ("OverbarVerticalGap", t(3.0 * uw)),
+        ("OverbarRuleThickness", t(uw)),
+        ("OverbarExtraAscender", t(uw)),
+        ("UnderbarVerticalGap", t(3.0 * uw)),
+        ("UnderbarRuleThickness", t(uw)),
+        ("UnderbarExtraDescender", t(uw)),
+        ("RadicalVerticalGap", t(uw)),
+        ("RadicalDisplayStyleVerticalGap", t(uw + 0.25 * accent)),
+        ("RadicalRuleThickness", t(uw)),
+        ("RadicalExtraAscender", t(uw)),
+        ("RadicalKernBeforeDegree", t(5.0 * em / 18.0)),
+        ("RadicalKernAfterDegree", t(-10.0 * em / 18.0)),
+        ("RadicalDegreeBottomRaisePercent", 60),
+    ];
+    m.constants.iter_mut().for_each(|(n, v)| {
+        if let Some((_, d)) = set.iter().find(|(k, _)| ot_math_name(k) == n) {
+            *v = *d;
+        }
+    });
+    m.min_connector_overlap = t(em / 50.0);
+    m
 }
 
 // ------------------------------------------------------------- glyph extras
@@ -413,9 +479,12 @@ impl PyGlyph {
                         v.try_iter()?
                             .map(|p| {
                                 let p = p?;
-                                let glyph: String = match p.extract::<String>() {
-                                    Ok(n) => n,
-                                    Err(_) => p.get_item(0)?.extract()?,
+                                let glyph: String = if let Ok(n) = p.extract::<String>() {
+                                    n
+                                } else if let Ok(g) = p.extract::<PyRef<PyGlyph>>() {
+                                    g.name.clone()
+                                } else {
+                                    p.get_item(0)?.extract()?
                                 };
                                 let at = |k: usize| -> PyResult<i32> { p.get_item(k).map_or(Ok(0), |x| x.extract::<f64>().map(|f| f as i32)) };
                                 let extender = p.get_item(1).map_or(Ok(false), |x| x.is_truthy())?;
@@ -1213,7 +1282,7 @@ impl PyMath {
         self.f.lock().unwrap().font.math = None;
     }
     fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
-        if let Some(base) = name.strip_suffix("DeviceTable") {
+        if let Some(base) = name.strip_suffix("DeviceTable").map(ot_math_name) {
             if !fontworks_core::tables::blank_math().constants.iter().any(|(n, _)| n == base) {
                 return Err(PyAttributeError::new_err(format!("no MATH device table {name}")));
             }
@@ -1222,7 +1291,7 @@ impl PyMath {
         obj(py, self.constant(name)?)
     }
     fn __setattr__(&self, name: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {
-        if let Some(base) = name.strip_suffix("DeviceTable") {
+        if let Some(base) = name.strip_suffix("DeviceTable").map(ot_math_name) {
             let table = PyDeviceTable { f: self.f.clone(), name: base.to_string() };
             if !fontworks_core::tables::blank_math().constants.iter().any(|(n, _)| n == base) {
                 return Err(PyAttributeError::new_err(format!("no MATH device table {name}")));
@@ -1243,8 +1312,9 @@ impl PyMath {
 
 impl PyMath {
     fn constant(&self, name: &str) -> PyResult<i32> {
+        let name = ot_math_name(name);
         let s = self.f.lock().unwrap();
-        let blank = fontworks_core::tables::blank_math();
+        let blank = math_defaults(&s.font);
         let m = s.font.math.as_ref().unwrap_or(&blank);
         if name == "MinConnectorOverlap" {
             return Ok(m.min_connector_overlap);
@@ -1252,6 +1322,7 @@ impl PyMath {
         m.constants.iter().find(|(n, _)| n == name).map(|c| c.1).ok_or_else(|| PyAttributeError::new_err(format!("no MATH constant {name}")))
     }
     fn set_constant(&self, name: &str, v: i32) -> PyResult<()> {
+        let name = ot_math_name(name);
         let mut s = self.f.lock().unwrap();
         let m = math_mut(&mut s.font);
         if name == "MinConnectorOverlap" {
