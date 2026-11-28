@@ -252,9 +252,82 @@ impl PyFont {
     fn intersect(&self) {
         self.each_selected(|_, g, q| drop(fontworks_core::ops::intersect(g, q)));
     }
-    #[pyo3(signature = (kind, width, *args))]
-    fn stroke(&self, kind: &str, width: f64, args: &Bound<'_, PyTuple>) {
-        let _ = (kind, args);
-        self.each_selected(|_, g, q| drop(fontworks_core::ops::expand_stroke(g, width as f32, q)));
+    #[pyo3(signature = (*args, **kw))]
+    fn stroke(&self, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let (nib, opts) = stroke_args(args, kw)?;
+        let out = std::cell::RefCell::new(Ok(()));
+        self.each_selected(|_, g, q| {
+            if let Err(e) = fontworks_core::ops::stroke_nib(g, &nib, &opts, q) {
+                *out.borrow_mut() = Err(err(e));
+            }
+        });
+        out.into_inner()
     }
+}
+
+/// FontForge's stroke arguments: the nib type, its sizes (or a contour
+/// for polygonal and convex nibs), then optional cap and join, with the
+/// keyword options.
+pub(crate) fn stroke_args(args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<(fontworks_core::ops::Nib, fontworks_core::ops::StrokeOptions)> {
+    use fontworks_core::ops::{Nib, StrokeCap, StrokeJoin, StrokeOptions};
+    let kind: String = args.get_item(0)?.extract()?;
+    let get = |k: &str| kw.and_then(|d| d.get_item(k).ok().flatten());
+    let num = |i: usize| args.get_item(i).ok().and_then(|a| a.extract::<f64>().ok());
+    let kwnum = |k: &str| get(k).and_then(|v| v.extract::<f64>().ok());
+    let angle_at = |i: usize| kwnum("angle").or_else(|| num(i)).unwrap_or(0.0);
+    let (nib, next) = match kind.as_str() {
+        "circular" => (Nib::Circular { width: num(1).ok_or_else(|| PyValueError::new_err("a circular stroke needs a width"))? }, 2),
+        "elliptical" | "eliptical" => {
+            let (w, m) = (num(1).unwrap_or(1.0), num(2).unwrap_or(1.0));
+            (Nib::Elliptical { width: w, minor: m, angle: angle_at(3) }, 4)
+        }
+        "calligraphic" | "caligraphic" | "rectangular" | "square" => {
+            let (w, h) = (num(1).unwrap_or(1.0), num(2).unwrap_or(1.0));
+            let has_angle = num(3).is_some();
+            (Nib::Rectangular { width: w, height: h, angle: angle_at(3) }, if has_angle { 4 } else { 3 })
+        }
+        "polygonal" | "convex" => {
+            let shape = args.get_item(1)?;
+            let pts: Vec<(f64, f64)> = match shape.extract::<PyRef<PyContour>>() {
+                Ok(c) => c.pts().iter().filter(|p| p.on_curve).map(|p| (p.x, p.y)).collect(),
+                Err(_) => shape.extract::<PyRef<PyLayer>>()?.items().iter().flat_map(|c| c.pts()).filter(|p| p.on_curve).map(|p| (p.x, p.y)).collect(),
+            };
+            let has_angle = num(2).is_some();
+            (Nib::Polygonal { points: pts, angle: angle_at(2) }, if has_angle { 3 } else { 2 })
+        }
+        other => return Err(PyValueError::new_err(format!("Unknown stroke type {other}"))),
+    };
+    let word = |i: usize| args.get_item(i).ok().and_then(|a| a.extract::<String>().ok());
+    let cap_name = get("cap").and_then(|v| v.extract::<String>().ok()).or_else(|| word(next));
+    let join_name = get("join").and_then(|v| v.extract::<String>().ok()).or_else(|| word(next + 1));
+    let cap = match cap_name.as_deref() {
+        Some("butt") => StrokeCap::Butt,
+        Some("round") => StrokeCap::Round,
+        Some("square") => StrokeCap::Square,
+        Some("nib") | None => StrokeCap::Nib,
+        Some(other) => return Err(PyValueError::new_err(format!("Unknown cap {other}"))),
+    };
+    let join = match join_name.as_deref() {
+        Some("miter") => StrokeJoin::Miter,
+        Some("miterclip") => StrokeJoin::MiterClip,
+        Some("round") => StrokeJoin::Round,
+        Some("bevel") => StrokeJoin::Bevel,
+        Some("arcs") => StrokeJoin::Arcs,
+        Some("nib") | None => StrokeJoin::Nib,
+        Some(other) => return Err(PyValueError::new_err(format!("Unknown join {other}"))),
+    };
+    let flag = |k: &str, d: bool| get(k).map_or(Ok(d), |v| v.is_truthy());
+    let overlap = get("removeoverlap").and_then(|v| v.extract::<String>().ok());
+    let opts = StrokeOptions {
+        cap,
+        join,
+        join_limit: kwnum("joinlimit").unwrap_or(20.0),
+        remove_internal: flag("removeinternal", false)?,
+        remove_external: flag("removeexternal", false)?,
+        remove_overlap: overlap.as_deref() != Some("none"),
+        extrema: flag("extrema", true)?,
+        simplify: flag("simplify", true)?,
+        accuracy: kwnum("accuracy").unwrap_or(0.25),
+    };
+    Ok((nib, opts))
 }
