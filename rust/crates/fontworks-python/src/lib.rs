@@ -1466,10 +1466,33 @@ impl PyFont {
     }
     #[pyo3(signature = (file, bitmap_type = None, flags = None, bitmap_resolution = None, *args))]
     fn generate(&self, file: PathBuf, bitmap_type: Option<String>, flags: Option<Bound<'_, PyAny>>, bitmap_resolution: Option<i64>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = (bitmap_type, flags, bitmap_resolution, args);
+        let _ = (flags, bitmap_resolution, args);
         let s = self.f.lock().unwrap();
         let sizes: Vec<u16> = s.font.strikes.keys().copied().collect();
-        fontworks_core::generate::generate(&s.font, &file, &sizes).map_err(err)
+        // A name ending in "." takes its extension from the bitmap type.
+        let file = if file.to_string_lossy().ends_with('.') {
+            let ext = match bitmap_type.as_deref() {
+                Some("otb") => "otb",
+                Some("bdf") => "bdf",
+                Some("pcf") => "pcf",
+                Some("fnt") => "fnt",
+                Some("palm") => "pdb",
+                _ => return Err(PyValueError::new_err("an output name needs an extension")),
+            };
+            PathBuf::from(format!("{}{ext}", file.display()))
+        } else {
+            file
+        };
+        fontworks_core::generate::generate(&s.font, &file, &sizes).map_err(err)?;
+        // bitmap_type "bdf" also writes each strike beside the font, as <name>-<pixels>.bdf.
+        if bitmap_type.as_deref() == Some("bdf") && file.extension().is_some_and(|e| e != "bdf") {
+            let stem = file.with_extension("");
+            for p in &sizes {
+                let strike = fontworks_core::bitfonts::Strike::from_font(&s.font, *p);
+                std::fs::write(format!("{}-{p}.bdf", stem.display()), fontworks_core::bitfonts::to_bdf(&strike)).map_err(err)?;
+            }
+        }
+        Ok(())
     }
     #[pyo3(signature = (file = None))]
     fn save(&self, py: Python<'_>, file: Option<PathBuf>) -> PyResult<()> {

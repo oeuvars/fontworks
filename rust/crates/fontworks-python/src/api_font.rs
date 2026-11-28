@@ -732,8 +732,16 @@ impl PyFont {
         if data.is_none() {
             s.font.extra.tables.remove(&tag);
         } else {
-            let bytes: Vec<u8> = data.extract()?;
-            s.font.extra.tables.insert(tag, bytes);
+            let bytes: Vec<u8> = match data.extract::<String>() {
+                Ok(t) => t.into_bytes(),
+                Err(_) => data.extract()?,
+            };
+            // An empty table removes it, as FontForge drops empty tables.
+            if bytes.is_empty() {
+                s.font.extra.tables.remove(&tag);
+            } else {
+                s.font.extra.tables.insert(tag, bytes);
+            }
         }
         Ok(())
     }

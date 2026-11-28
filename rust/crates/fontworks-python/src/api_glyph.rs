@@ -1171,19 +1171,27 @@ impl PyLayerInfo {
     fn is_quadratic(&self) -> bool {
         self.flags().0
     }
+    /// For the foreground and background this converts the font's outlines.
     #[setter]
-    fn set_is_quadratic(&self, v: bool) {
+    fn set_is_quadratic(&self, v: &Bound<'_, PyAny>) -> PyResult<()> {
+        let v = v.is_truthy()?;
+        if self.index < 2 {
+            crate::PyFont { f: self.f.clone() }.set_is_quadratic(v);
+            return Ok(());
+        }
         let bg = self.flags().1;
         self.set_flags(v, bg);
+        Ok(())
     }
     #[getter]
     fn is_background(&self) -> bool {
         self.flags().1
     }
     #[setter]
-    fn set_is_background(&self, v: bool) {
+    fn set_is_background(&self, v: &Bound<'_, PyAny>) -> PyResult<()> {
         let q = self.flags().0;
-        self.set_flags(q, v);
+        self.set_flags(q, v.is_truthy()?);
+        Ok(())
     }
 }
 

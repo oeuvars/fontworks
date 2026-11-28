@@ -568,3 +568,46 @@ pub fn with_revision(sfnt: &[u8], fixed: u32) -> Result<Vec<u8>, String> {
     tables.iter_mut().filter(|(t, d)| *t == Tag::new(b"head") && d.len() >= 8).for_each(|(_, d)| d[4..8].copy_from_slice(&fixed.to_be_bytes()));
     Ok(assemble(be32(sfnt, 0)?, tables))
 }
+
+/// Extracts a zip archive's files into `dir`; returns the first font file
+/// (by FontForge's open extensions), else the first file.
+pub fn unzip(zip: &[u8], dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let le16 = |b: &[u8], at: usize| b.get(at..at + 2).map_or(0, |x| u16::from_le_bytes([x[0], x[1]]) as usize);
+    let le32 = |b: &[u8], at: usize| b.get(at..at + 4).map_or(0, |x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize);
+    // Entries from the central directory, which has the sizes.
+    let eocd = (0..zip.len().saturating_sub(21)).rev().find(|&i| zip[i..].starts_with(b"PK\x05\x06")).ok_or("not a zip archive")?;
+    let (count, mut at) = (le16(zip, eocd + 10), le32(zip, eocd + 16));
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for _ in 0..count {
+        if !zip.get(at..).is_some_and(|b| b.starts_with(b"PK\x01\x02")) {
+            break;
+        }
+        let (method, csize, nlen, xlen, clen, local) = (le16(zip, at + 10), le32(zip, at + 20), le16(zip, at + 28), le16(zip, at + 30), le16(zip, at + 32), le32(zip, at + 42));
+        let name = String::from_utf8_lossy(&zip[at + 46..at + 46 + nlen]).into_owned();
+        at += 46 + nlen + xlen + clen;
+        if name.ends_with('/') || name.contains("..") {
+            continue;
+        }
+        let start = local + 30 + le16(zip, local + 26) + le16(zip, local + 28);
+        let raw = zip.get(start..start + csize).ok_or("truncated zip entry")?;
+        let data = match method {
+            0 => raw.to_vec(),
+            8 => {
+                let mut out = Vec::new();
+                flate2::read::DeflateDecoder::new(raw).read_to_end(&mut out).map_err(|e| e.to_string())?;
+                out
+            }
+            m => return Err(format!("zip compression method {m} is not supported")),
+        };
+        let file = dir.join(&name);
+        if let Some(p) = file.parent() {
+            std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&file, data).map_err(|e| e.to_string())?;
+        files.push(file);
+    }
+    let font_ext = ["sfd", "ttf", "otf", "pfa", "pfb", "ufo", "bdf", "woff", "woff2", "svg", "dfont", "ttc", "otc", "pcf", "fon", "fnt"];
+    files.iter().find(|f| f.extension().is_some_and(|e| font_ext.contains(&e.to_string_lossy().to_lowercase().as_str()))).or(files.first()).cloned().ok_or_else(|| "the zip archive is empty".to_string())
+}

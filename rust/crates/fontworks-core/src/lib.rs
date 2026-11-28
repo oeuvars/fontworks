@@ -173,6 +173,17 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
         PathBuf::from(String::from_utf8_lossy(&out).into_owned())
     });
     let path = url.as_deref().unwrap_or(path.as_ref());
+    // A zip archive: FontForge opens the first font inside it.
+    if path.is_file() && std::fs::File::open(path).ok().and_then(|mut f| {
+        let mut m = [0u8; 4];
+        std::io::Read::read_exact(&mut f, &mut m).ok().map(|_| m == *b"PK\x03\x04")
+    }) == Some(true) {
+        let dir = std::env::temp_dir().join(format!("fontworks-zip-{}-{}", std::process::id(), path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())));
+        let first = sfnt::unzip(&std::fs::read(path)?, &dir).map_err(|e| LoadError::Io(std::io::Error::other(e)))?;
+        let mut font = open(&first)?;
+        font.path = path.to_path_buf();
+        return Ok(font);
+    }
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext == "glyphs" || ext == "glyphspackage" {
         legacy::load_glyphs(path)
@@ -192,6 +203,8 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
         legacy::load_bdf(path)
     } else if ["pfb", "pfa", "t1", "pf3", "gsf", "pt3", "ps", "t42", "cid"].contains(&ext.as_str()) {
         ps_read::load(path)
+    } else if path.is_dir() && path.join("font.props").exists() {
+        sfd::load_dir(path)
     } else if path.is_dir() {
         ufo::load(path)
     } else if ext == "sfd" || ext == "sfd~" {

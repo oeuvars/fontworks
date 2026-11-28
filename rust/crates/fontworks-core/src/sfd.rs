@@ -499,6 +499,9 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
             }
         }
     });
+    // Bitmap strikes: BitmapFont sections of BDFChar entries, each a
+    // base-85 run of rows, top row first, a bit a pixel.
+    read_strikes(&lines, &mut font);
     // The encoding, the font comment and the font's pickled data.
     let attr = |k: &str| format!("{}{k}", crate::ufo::ATTR_PREFIX);
     if let Some(r) = header.get("sfntRevision").and_then(|v| u32::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok()) {
@@ -939,4 +942,100 @@ fn pickle_in(text: &str) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// A font as FontForge's SFD directory (`.sfdir`): `font.props` with the
+/// font-wide part, one `.glyph` file per glyph.
+pub fn write_dir(font: &Font, dir: &Path) -> std::io::Result<()> {
+    let text = write(font);
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir)?;
+    let (head, rest) = text.split_once("BeginChars:").unwrap_or((&text, ""));
+    std::fs::write(dir.join("font.props"), head.trim_end().to_string() + "\nEndSplineFont\n")?;
+    rest.split("\nStartChar: ").skip(1).try_for_each(|block| {
+        let body = block.split("\nEndChar").next().unwrap_or("");
+        let name = body.lines().next().unwrap_or("glyph").trim();
+        let file: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c } else { '_' }).collect();
+        std::fs::write(dir.join(format!("{file}.glyph")), format!("StartChar: {body}\nEndChar\n"))
+    })
+}
+
+/// Reads an SFD directory back as one SFD.
+pub fn load_dir(dir: &Path) -> Result<Font, LoadError> {
+    let props = read_text(&dir.join("font.props"))?;
+    let head = props.trim_end().trim_end_matches("EndSplineFont").trim_end().to_string();
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "glyph")).collect();
+    files.sort();
+    let glyphs = files.iter().map(|p| read_text(p)).collect::<std::io::Result<Vec<_>>>()?;
+    let text = format!("{head}\nBeginChars: {n} {n}\n\n{}\nEndChars\nEndSplineFont\n", glyphs.join("\n"), n = glyphs.len());
+    parse(&text, dir)
+}
+
+fn read_strikes(lines: &[&str], font: &mut Font) {
+    let slot_key = format!("{}slot", crate::ufo::ATTR_PREFIX);
+    let by_slot: HashMap<i64, String> = font.glyphs.iter().filter_map(|g| Some((g.lib.get(&slot_key)?.as_signed_integer()?, g.name.clone()))).collect();
+    let mut k = 0;
+    while k < lines.len() {
+        let Some(head) = lines[k].strip_prefix("BitmapFont: ") else {
+            k += 1;
+            continue;
+        };
+        let ppem = head.split_whitespace().next().and_then(|v| v.parse::<u16>().ok()).unwrap_or(0);
+        let mut strike = BTreeMap::new();
+        k += 1;
+        while k < lines.len() && !lines[k].starts_with("EndBitmapFont") {
+            let Some(rest) = lines[k].strip_prefix("BDFChar: ") else {
+                k += 1;
+                continue;
+            };
+            let v: Vec<i64> = rest.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+            // New form: orig enc width xmin xmax ymin ymax [vwidth]; old: enc width xmin xmax ymin ymax.
+            let (name, width, xmin, xmax, ymin, ymax) = if v.len() >= 7 {
+                (font.glyphs.get(v[0] as usize).map(|g| g.name.clone()), v[2], v[3], v[4], v[5], v[6])
+            } else if v.len() == 6 {
+                (by_slot.get(&v[0]).cloned().or_else(|| font.glyphs.get(v[0] as usize).map(|g| g.name.clone())), v[1], v[2], v[3], v[4], v[5])
+            } else {
+                k += 1;
+                continue;
+            };
+            // The data runs until the next keyword line.
+            let mut data = String::new();
+            k += 1;
+            while k < lines.len() && !lines[k].starts_with("BDFChar:") && !lines[k].starts_with("EndBitmapFont") && !lines[k].starts_with("BDFRefChar") {
+                data.push_str(lines[k].trim());
+                k += 1;
+            }
+            let bytes = decode85(&data);
+            let (w, h) = ((xmax - xmin + 1).max(0) as usize, (ymax - ymin + 1).max(0) as usize);
+            let per_line = w / 8 + 1;
+            let rows = (0..h).map(|r| (0..w).map(|c| bytes.get(r * per_line + c / 8).is_some_and(|b| b >> (7 - c % 8) & 1 == 1)).collect()).collect();
+            if let Some(n) = name {
+                strike.insert(n, crate::bitmaps::Bitmap { left: xmin as i32, top: ymax as i32 + 1, advance: width.max(0) as u32, rows });
+            }
+        }
+        if ppem > 0 {
+            font.strikes.insert(ppem, strike);
+        }
+        k += 1;
+    }
+}
+
+/// FontForge's SFD base 85: `z` is four zero bytes, else five characters
+/// from `!` make four bytes, high byte first.
+fn decode85(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let chars: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == b'z' {
+            out.extend([0; 4]);
+            i += 1;
+            continue;
+        }
+        let v = chars[i..(i + 5).min(chars.len())].iter().fold(0u64, |acc, c| acc * 85 + c.saturating_sub(b'!') as u64);
+        let v = (0..5usize.saturating_sub(chars.len() - i)).fold(v, |acc, _| acc * 85) as u32;
+        out.extend(v.to_be_bytes());
+        i += 5;
+    }
+    out
 }

@@ -29,6 +29,7 @@ pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), St
     let ttf = || ufo().and_then(|(u, _g)| crate::export::compile_hinted(&u));
     let bytes: Vec<u8> = match ext.as_str() {
         "sfd" => crate::sfd::write(font).into_bytes(),
+        "sfdir" => return crate::sfd::write_dir(font, path).map_err(|e| e.to_string()),
         "ufo" | "ufo3" => return crate::save_ufo(font, path).map_err(|e| e.to_string()),
         "ufo2" => return crate::save_ufo2(font, path).map_err(|e| e.to_string()),
         "ttf" if name.ends_with(".strikes.ttf") => crate::ebdt::embed(&ttf()?, &strikes(), false, false)?,
