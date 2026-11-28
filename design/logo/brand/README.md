@@ -20,7 +20,7 @@ Colours are the Risograph colourway: two inks on paper. The nib is the blue prin
 | `svg/mark-paper.svg` | The logo on its paper square, for avatars and social images. |
 | `svg/mark-blue.svg`, `mark-black.svg`, `mark-white.svg` | The line drawing alone in one colour, for stamps, embossing, single-colour print, and white on photos or on the blue. |
 | `svg/app-icon.svg`, `png/app-icon-<size>.png`, `AppIcon.icns` | The macOS app icon on Apple's 824 px tile grid. |
-| `Ductelle.icon` | The Liquid Glass app icon for macOS 26 and later, editable in Icon Composer. Built to Apple's app icon guidance: glass on three filled shapes (hand, nib, cuff overlapping the wrist), the woodcut line on top as flat ink with glass off, on the blue at a 15% screen (deep blue in dark appearance). |
+| `Ductelle.icon` | The Liquid Glass app icon for macOS 26 and later, editable in Icon Composer. The pink cuff is the glass centrepiece: each feather is its own translucent glass piece with no ink over it. The hand and nib are glass shapes under the woodcut line, which is flat ink with glass off. The background is the blue at a 15% screen (deep blue in dark appearance). |
 | `png/glass-<appearance>.png`, `glass-sheet.png` | Apple's own renders of it (ictool) in Default, Dark, Clear and Tinted, light and dark. |
 | `favicon.ico` | 16, 32 and 48 px, from the logo on paper. |
 | `svg/wordmark-<ink>.svg`, `png/wordmark-blue.png` | "ductelle" in Fraunces 600. Ink is `blue`, `black` or `white`. |

@@ -5,8 +5,9 @@
 Follows Apple's app icon guidance (HIG, "App icons"): glass goes on a few large filled shapes, never on
 thin lines, and shapes overlap. Three groups, back to front:
   hand   the hand as one filled shape, grown to the outer edge of its outline, plus the nib
-  cuff   the pink cuff as one filled shape, overlapping the wrist, slightly translucent
-  ink    the woodcut line drawing, glass off: flat ink printed on the glass
+  cuff   the pink cuff as separate glass feathers (the fills between the woodcut lines), translucent,
+         lit one by one, with no ink over them: the cuff is the glass centrepiece
+  ink    the woodcut line drawing of the hand, glass off: flat ink printed on the glass
 """
 import json, os, re, shutil
 
@@ -75,7 +76,38 @@ line = paths("line")
 # The line is ~10 px wide here; growing a fill by 4.5 px carries it to the line's outer edge.
 edge = 4.5
 hand = grow(paths("hand"), edge)
-cuff = grow(paths("cuff"), edge)
+# The feathers stay as the separate fill pieces between the lines, so each one is its own piece of glass.
+# The fills were dilated under the line when traced; shrinking them back opens a clear gap between feathers.
+feathers = paths("cuff")
+q = pathops.Path()
+feathers.draw(q.getPen())
+q.stroke(2 * 1.5, pathops.LineCap.ROUND_CAP, pathops.LineJoin.ROUND_JOIN, 4)
+q.convertConicsToQuads()
+cuff = pathops.op(feathers, q, pathops.PathOp.DIFFERENCE)
+# No ink over the cuff: drop the line work inside the cuff's outer edge.
+# Close the gaps between feathers (grow 40, shrink 26) so the cuff's outline and top bar fall inside too.
+def shrink(p, r):
+    q = pathops.Path()
+    p.draw(q.getPen())
+    q.stroke(2 * r, pathops.LineCap.ROUND_CAP, pathops.LineJoin.ROUND_JOIN, 4)
+    q.convertConicsToQuads()
+    return pathops.op(p, q, pathops.PathOp.DIFFERENCE)
+
+
+line = pathops.op(line, shrink(grow(feathers, 40.0), 26.0), pathops.PathOp.DIFFERENCE)
+# The cuff's top bar runs above the feathers; nothing of the hand reaches that high.
+fx0, fy0, fx1, fy1 = feathers.bounds
+band = pathops.Path()
+pen = band.getPen()
+pen.moveTo((0, 0)); pen.lineTo((1024, 0)); pen.lineTo((1024, fy0 + 20)); pen.lineTo((0, fy0 + 20)); pen.closePath()
+line = pathops.op(line, band, pathops.PathOp.DIFFERENCE)
+# Drop specks the masking leaves behind (contours under ~6 px across).
+kept = pathops.Path()
+for c in line.contours:
+    x0, y0, x1, y1 = c.bounds
+    if max(x1 - x0, y1 - y0) > 6:
+        c.draw(kept.getPen())
+line = pathops.op(kept, pathops.Path(), pathops.PathOp.UNION, fix_winding=True)
 nib = grow(paths("nib"), edge)
 hand = pathops.op(hand, nib, pathops.PathOp.DIFFERENCE)
 
@@ -95,8 +127,8 @@ doc = {
     ],
     "groups": [   # first group is frontmost
         {"name": "ink", "layers": [lay("4-ink.svg", False)], "specular": False, "shadow": {"kind": "none", "opacity": 0}},
-        {"name": "cuff", "layers": [lay("3-cuff.svg")], "lighting": "combined", "specular": True,
-         "shadow": {"kind": "layer-color", "opacity": 0.5}, "translucency": {"enabled": True, "value": 0.3}, "blur-material": 0.3},
+        {"name": "cuff", "layers": [lay("3-cuff.svg")], "lighting": "individual", "specular": True,
+         "shadow": {"kind": "layer-color", "opacity": 0.6}, "translucency": {"enabled": True, "value": 0.5}, "blur-material": 0.5},
         {"name": "hand", "layers": [lay("2-nib.svg"), lay("1-hand.svg")], "lighting": "individual", "specular": True,
          "shadow": {"kind": "neutral", "opacity": 0.5}, "translucency": {"enabled": True, "value": 0.1}},
     ],

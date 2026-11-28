@@ -37,17 +37,17 @@
           "glass": true
         }
       ],
-      "lighting": "combined",
+      "lighting": "individual",
       "specular": true,
       "shadow": {
         "kind": "layer-color",
-        "opacity": 0.5
+        "opacity": 0.6
       },
       "translucency": {
         "enabled": true,
-        "value": 0.3
+        "value": 0.5
       },
-      "blur-material": 0.3
+      "blur-material": 0.5
     },
     {
       "name": "hand",
