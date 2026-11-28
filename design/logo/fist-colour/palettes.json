@@ -1,6 +1,74 @@
 [
- {"key":"rubric","name":"Rubric","bg":"#f1e8d4","hand":"#f8f3e7","cuff":"#c23b22","line":"#1d1a17","nib":"#c23b22"},
- {"key":"lapis","name":"Lapis and gold","bg":"#f2ead8","hand":"#faf6ec","cuff":"#c9a24a","line":"#22367a","nib":"#c9a24a"},
- {"key":"temper","name":"Tempered punch","bg":"#e6e6e2","hand":"#f6f5f1","cuff":"#7d93b2","line":"#1e3657","nib":"#d9b25f"},
- {"key":"matrix","name":"Copper matrix","bg":"#1d1916","hand":"#4a3a2f","cuff":"#b8693d","line":"#e7c2a0","nib":"#e39a63"}
+ {
+  "key": "rubric",
+  "name": "Rubric",
+  "bg": "#f1e8d4",
+  "hand": "#f8f3e7",
+  "cuff": "#c23b22",
+  "line": "#1d1a17",
+  "nib": "#c23b22"
+ },
+ {
+  "key": "lapis",
+  "name": "Lapis and gold",
+  "bg": "#f2ead8",
+  "hand": "#faf6ec",
+  "cuff": "#c9a24a",
+  "line": "#22367a",
+  "nib": "#c9a24a"
+ },
+ {
+  "key": "temper",
+  "name": "Tempered punch",
+  "bg": "#e6e6e2",
+  "hand": "#f6f5f1",
+  "cuff": "#7d93b2",
+  "line": "#1e3657",
+  "nib": "#d9b25f"
+ },
+ {
+  "key": "matrix",
+  "name": "Copper matrix",
+  "bg": "#1d1916",
+  "hand": "#4a3a2f",
+  "cuff": "#b8693d",
+  "line": "#e7c2a0",
+  "nib": "#e39a63"
+ },
+ {
+  "key": "riso",
+  "name": "Risograph",
+  "bg": "#f4f1ea",
+  "hand": "#fbf9f4",
+  "cuff": "#ff48b0",
+  "line": "#0078bf",
+  "nib": "#ffe800"
+ },
+ {
+  "key": "binding",
+  "name": "Oxblood binding",
+  "bg": "#4a1a1a",
+  "hand": "#5e2522",
+  "cuff": "#c9a45a",
+  "line": "#e3c78a",
+  "nib": "#f3e6c4"
+ },
+ {
+  "key": "cyanotype",
+  "name": "Cyanotype",
+  "bg": "#1c3f6e",
+  "hand": "#2a5387",
+  "cuff": "#8fb3dc",
+  "line": "#f2f5f8",
+  "nib": "#f2f5f8"
+ },
+ {
+  "key": "galley",
+  "name": "Galley proof",
+  "bg": "#e9e4d4",
+  "hand": "#f7f4ea",
+  "cuff": "#a4dded",
+  "line": "#2e2e2e",
+  "nib": "#f2cf2e"
+ }
 ]

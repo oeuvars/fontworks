@@ -1,8 +1,8 @@
-import re, sys, io, json
+import re, sys, io, json, os
 import resvg_py
 from PIL import Image, ImageDraw, ImageFont
-SRC = "/tmp/fistpal/fist-tonal.svg"
-OUT = "/Users/oeuvars/Documents/fontworks/design/logo/fist-colour"
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "template.svg")
+OUT = os.path.dirname(SRC)
 # fill order in the template: bg, hand, cuff, line, nib
 PALS = json.load(open(sys.argv[1]))
 tpl = open(SRC).read()
@@ -38,16 +38,19 @@ for p in PALS:
     print(p["key"], m)
     tiles.append((p, Image.open(io.BytesIO(png)).convert("RGB"), sm, m))
 W = 560
-sheet = Image.new("RGB", (W * len(tiles), W + 150), "#ffffff")
+COLS = 4
+H = W + 150
+sheet = Image.new("RGB", (W * COLS, H * ((len(tiles) + COLS - 1) // COLS)), "#ffffff")
 d = ImageDraw.Draw(sheet)
 fnt = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 22)
 sml = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 15)
-for i, (p, big, sm, m) in enumerate(tiles):
-    sheet.paste(big.resize((W, W), Image.LANCZOS), (i * W, 0))
-    sheet.paste(sm.resize((96, 96), Image.NEAREST), (i * W + W - 110, W - 110))
-    d.text((i * W + 20, W + 14), p["name"], fill="#111", font=fnt)
+for n, (p, big, sm, m) in enumerate(tiles):
+    i, oy = n % COLS, (n // COLS) * H
+    sheet.paste(big.resize((W, W), Image.LANCZOS), (i * W, oy))
+    sheet.paste(sm.resize((96, 96), Image.NEAREST), (i * W + W - 110, oy + W - 110))
+    d.text((i * W + 20, oy + W + 14), p["name"], fill="#111", font=fnt)
     for j, k in enumerate(("bg", "hand", "cuff", "line", "nib")):
-        d.rectangle([i * W + 20 + j * 104, W + 50, i * W + 114 + j * 104, W + 90], fill=p[k], outline="#999")
-        d.text((i * W + 20 + j * 104, W + 96), f"{k} {p[k]}", fill="#444", font=sml)
-    d.text((i * W + 20, W + 120), f"line/bg {m['line_bg']}:1   nib vs cuff dE {m['nib_cuff_dE']}", fill="#444", font=sml)
+        d.rectangle([i * W + 20 + j * 104, oy + W + 50, i * W + 114 + j * 104, oy + W + 90], fill=p[k], outline="#999")
+        d.text((i * W + 20 + j * 104, oy + W + 96), f"{k} {p[k]}", fill="#444", font=sml)
+    d.text((i * W + 20, oy + W + 120), f"line/bg {m['line_bg']}:1   nib vs cuff dE {m['nib_cuff_dE']}", fill="#444", font=sml)
 sheet.save(f"{OUT}/fist-colour-sheet.png")
