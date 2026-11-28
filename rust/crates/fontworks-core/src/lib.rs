@@ -31,6 +31,7 @@ mod font;
 mod outline;
 pub mod palm;
 pub mod pcf;
+pub mod print;
 pub mod sfd;
 pub mod sfnt;
 pub mod svgfont;

@@ -80,9 +80,10 @@ enum ArgKind {
     Italic,
     HStem,
     VStem,
+    Print,
 }
 
-const ARG_COMMANDS: [(&str, ArgKind); 21] = [
+const ARG_COMMANDS: [(&str, ArgKind); 22] = [
     ("scale", ArgKind::Scale),
     ("rotate", ArgKind::Rotate),
     ("slant", ArgKind::Slant),
@@ -104,6 +105,7 @@ const ARG_COMMANDS: [(&str, ArgKind); 21] = [
     ("italic", ArgKind::Italic),
     ("hstem", ArgKind::HStem),
     ("vstem", ArgKind::VStem),
+    ("print", ArgKind::Print),
 ];
 
 const COLORS: [(&str, &str); 7] =
@@ -138,6 +140,12 @@ fn arg_command(query: &str) -> Option<(ArgKind, String, String)> {
             None => format!("Reencode to {}", if arg.is_empty() { "Mac Roman, 1250, 8859-5, KOI8-R…" } else { &arg }),
         },
         ArgKind::Face => format!("Open face {} of the collection", if arg.is_empty() { "…" } else { &arg }),
+        ArgKind::Print => match arg.split_whitespace().next().unwrap_or("") {
+            "glyph" => "Print the glyph, one page".to_string(),
+            "sizes" => "Print the glyph at 24 sizes".to_string(),
+            "sample" => format!("Print sample text: {}", arg.split_once(' ').map_or("…", |s| s.1)),
+            _ => "Print every glyph (print display, glyph, sizes or sample TEXT)".to_string(),
+        },
         ArgKind::HStem => format!("Add horizontal stem hint {}", if arg.is_empty() { "bottom height…" } else { &arg }),
         ArgKind::VStem => format!("Add vertical stem hint {}", if arg.is_empty() { "left width…" } else { &arg }),
         ArgKind::Italic => format!("Make the font italic at {}°", if arg.is_empty() { "…" } else { &arg }),
@@ -628,6 +636,26 @@ impl Workbench {
                     }),
                     None => self.message = Some((format!("Colors are {}", COLORS.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")), true)),
                 }
+            }
+            ArgKind::Print => {
+                use fontworks_core::print::Sheet;
+                let (font_name, sheet) = {
+                    let font = &self.doc.read(cx).font;
+                    let name = font.glyphs[current].name.clone();
+                    let sheet = match arg.split_whitespace().next().unwrap_or("") {
+                        "glyph" => Sheet::Glyphs(vec![name]),
+                        "sizes" => Sheet::MultiSize(vec![name]),
+                        "sample" => Sheet::Sample { text: arg.split_once(' ').map_or("The quick brown fox jumps over the lazy dog.", |s| s.1).to_string(), sizes: vec![36.0, 24.0, 18.0, 12.0, 9.0] },
+                        _ => Sheet::FontDisplay { size: 18.0 },
+                    };
+                    (format!("{} {}", font.info.family, font.info.style), sheet)
+                };
+                let pdf = fontworks_core::print::pdf(&self.doc.read(cx).font, &sheet);
+                let file = std::env::temp_dir().join(format!("{font_name} proof.pdf"));
+                self.message = Some(match std::fs::write(&file, pdf).and_then(|_| std::process::Command::new("open").arg(&file).status().map(|_| ())) {
+                    Ok(()) => (format!("Opened {} for printing", file.display()), false),
+                    Err(e) => (e.to_string(), true),
+                });
             }
             ArgKind::HStem | ArgKind::VStem => {
                 let v: Vec<f32> = arg.replace('−', "-").split_whitespace().filter_map(|t| t.parse().ok()).collect();
