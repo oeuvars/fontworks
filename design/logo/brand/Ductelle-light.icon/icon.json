@@ -1,0 +1,98 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "automatic-gradient": "srgb:0.81176,0.87451,0.89412,1.00000"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "automatic-gradient": "srgb:0.04314,0.20784,0.32549,1.00000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "ink",
+      "layers": [
+        {
+          "image-name": "4-ink.svg",
+          "name": "ink",
+          "glass": false
+        }
+      ],
+      "specular": false,
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      }
+    },
+    {
+      "name": "cuff",
+      "layers": [
+        {
+          "image-name": "3-cuff.svg",
+          "name": "cuff",
+          "glass": true
+        }
+      ],
+      "lighting": "individual",
+      "specular": true,
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.6
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.5
+      },
+      "blur-material": 0.5
+    },
+    {
+      "name": "under",
+      "layers": [
+        {
+          "image-name": "2b-cuff-ink.svg",
+          "name": "cuff-ink",
+          "glass": false
+        }
+      ],
+      "specular": false,
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      }
+    },
+    {
+      "name": "hand",
+      "layers": [
+        {
+          "image-name": "2-nib.svg",
+          "name": "nib",
+          "glass": true
+        },
+        {
+          "image-name": "1-hand.svg",
+          "name": "hand",
+          "glass": true
+        }
+      ],
+      "lighting": "individual",
+      "specular": true,
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.1
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

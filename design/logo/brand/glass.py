@@ -115,55 +115,64 @@ cuff_ink = pathops.op(line_all, line, pathops.PathOp.DIFFERENCE)
 nib = grow(paths("nib"), edge)
 hand = pathops.op(hand, nib, pathops.PathOp.DIFFERENCE)
 
-if os.path.exists(ICON):
-    shutil.rmtree(ICON)
-os.makedirs(os.path.join(ICON, "Assets"))
-for name, p, colour in (("1-hand.svg", hand, PAL["hand"]), ("2-nib.svg", nib, PAL["nib"]),
-                        ("3-cuff.svg", cuff, PAL["cuff"]), ("4-ink.svg", line, PAL["line"]),
-                        ("2b-cuff-ink.svg", cuff_ink, PAL["line"])):
-    open(os.path.join(ICON, "Assets", name), "w").write(svg(p, colour))
-
-lay = lambda n, glass=True: {"image-name": n, "name": n.split("-", 1)[1][:-4], "glass": glass}
-doc = {
-    # Riso blue at a 15% screen; in dark appearance a deep blue, since the HIG advises against black.
-    "fill-specializations": [
-        {"value": {"automatic-gradient": srgb(screen(PAL["line"], 0.15))}},
-        {"appearance": "dark", "value": {"automatic-gradient": "srgb:0.04314,0.20784,0.32549,1.00000"}},
-    ],
-    "groups": [   # first group is frontmost
-        {"name": "ink", "layers": [lay("4-ink.svg", False)], "specular": False, "shadow": {"kind": "none", "opacity": 0}},
-        {"name": "cuff", "layers": [lay("3-cuff.svg")], "lighting": "individual", "specular": True,
-         "shadow": {"kind": "layer-color", "opacity": 0.6}, "translucency": {"enabled": True, "value": 0.5}, "blur-material": 0.5},
-        {"name": "under", "layers": [lay("2b-cuff-ink.svg", False)], "specular": False, "shadow": {"kind": "none", "opacity": 0}},
-        {"name": "hand", "layers": [lay("2-nib.svg"), lay("1-hand.svg")], "lighting": "individual", "specular": True,
-         "shadow": {"kind": "neutral", "opacity": 0.5}, "translucency": {"enabled": True, "value": 0.1}},
-    ],
-    "supported-platforms": {"squares": ["macOS"]},
+DEEP = "srgb:0.04314,0.20784,0.32549,1.00000"     # deep Riso blue; the HIG advises against black
+PALE = srgb(screen(PAL["line"], 0.15))              # Riso blue at a 15% screen
+# Ductelle.icon is the deep-blue icon in every appearance; Ductelle-light.icon keeps the pale-blue
+# icon for light appearance, with the deep blue for dark.
+VARIANTS = {
+    # The dark entry is needed: without it macOS swaps in its own black and dims the hand.
+    "Ductelle": ("glass", [{"value": {"automatic-gradient": DEEP}},
+                           {"appearance": "dark", "value": {"automatic-gradient": DEEP}}]),
+    "Ductelle-light": ("glass-light", [{"value": {"automatic-gradient": PALE}},
+                                       {"appearance": "dark", "value": {"automatic-gradient": DEEP}}]),
 }
-json.dump(doc, open(os.path.join(ICON, "icon.json"), "w"), indent=2)
-print(ICON)
+lay = lambda n, glass=True: {"image-name": n, "name": n.split("-", 1)[1][:-4], "glass": glass}
+GROUPS = [   # first group is frontmost
+    {"name": "ink", "layers": [lay("4-ink.svg", False)], "specular": False, "shadow": {"kind": "none", "opacity": 0}},
+    {"name": "cuff", "layers": [lay("3-cuff.svg")], "lighting": "individual", "specular": True,
+     "shadow": {"kind": "layer-color", "opacity": 0.6}, "translucency": {"enabled": True, "value": 0.5}, "blur-material": 0.5},
+    {"name": "under", "layers": [lay("2b-cuff-ink.svg", False)], "specular": False, "shadow": {"kind": "none", "opacity": 0}},
+    {"name": "hand", "layers": [lay("2-nib.svg"), lay("1-hand.svg")], "lighting": "individual", "specular": True,
+     "shadow": {"kind": "neutral", "opacity": 0.5}, "translucency": {"enabled": True, "value": 0.1}},
+]
 
-# Previews from Apple's own renderer, and the compiled icon a bundled .app carries (Assets.car with
-# CFBundleIconName "Ductelle", plus a flat Ductelle.icns for macOS before 26).
+# Previews come from Apple's own renderer.
 import subprocess, tempfile
 from PIL import Image
 
 IC = "/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool"
 RENDITIONS = ("Default", "Dark", "ClearLight", "ClearDark", "TintedLight", "TintedDark")
 os.makedirs(os.path.join(HERE, "png"), exist_ok=True)
-tiles = []
-for r in RENDITIONS:
-    out = os.path.join(HERE, "png", f"glass-{r.lower()}.png")
-    subprocess.run([IC, ICON, "--export-image", "--output-file", out, "--platform", "macOS", "--rendition", r,
-                    "--width", "512", "--height", "512", "--scale", "2"], check=True, capture_output=True)
-    tiles.append(Image.open(out).convert("RGBA"))
-sheet = Image.new("RGB", (len(tiles) * 420, 420))
-for i, im in enumerate(tiles):
-    t = Image.new("RGBA", (420, 420), "#e9e9ec" if i % 2 == 0 else "#1e1e22")
-    t.alpha_composite(im.resize((400, 400), Image.LANCZOS), (10, 10))
-    sheet.paste(t.convert("RGB"), (i * 420, 0))
-sheet.save(os.path.join(HERE, "glass-sheet.png"))
 
+for stem, (prefix, fills) in VARIANTS.items():
+    icon = os.path.join(HERE, f"{stem}.icon")
+    if os.path.exists(icon):
+        shutil.rmtree(icon)
+    os.makedirs(os.path.join(icon, "Assets"))
+    for name, p, colour in (("1-hand.svg", hand, PAL["hand"]), ("2-nib.svg", nib, PAL["nib"]),
+                            ("3-cuff.svg", cuff, PAL["cuff"]), ("4-ink.svg", line, PAL["line"]),
+                            ("2b-cuff-ink.svg", cuff_ink, PAL["line"])):
+        open(os.path.join(icon, "Assets", name), "w").write(svg(p, colour))
+    doc = {"fill-specializations": fills, "groups": GROUPS, "supported-platforms": {"squares": ["macOS"]}}
+    json.dump(doc, open(os.path.join(icon, "icon.json"), "w"), indent=2)
+    tiles = []
+    for r in RENDITIONS:
+        out = os.path.join(HERE, "png", f"{prefix}-{r.lower()}.png")
+        subprocess.run([IC, icon, "--export-image", "--output-file", out, "--platform", "macOS", "--rendition", r,
+                        "--width", "512", "--height", "512", "--scale", "2"], check=True, capture_output=True)
+        tiles.append(Image.open(out).convert("RGBA"))
+    sheet = Image.new("RGB", (len(tiles) * 420, 420))
+    for i, im in enumerate(tiles):
+        t = Image.new("RGBA", (420, 420), "#e9e9ec" if i % 2 == 0 else "#1e1e22")
+        t.alpha_composite(im.resize((400, 400), Image.LANCZOS), (10, 10))
+        sheet.paste(t.convert("RGB"), (i * 420, 0))
+    sheet.save(os.path.join(HERE, f"{prefix}-sheet.png"))
+    print(icon)
+
+ICON = os.path.join(HERE, "Ductelle.icon")
+# The compiled icon a bundled .app carries (Assets.car with CFBundleIconName "Ductelle", plus a flat
+# Ductelle.icns for macOS before 26), and the Dock icon the app sets at launch: the default render
+# on Apple's 824 px tile grid.
 APP_GLASS = os.path.normpath(os.path.join(HERE, "../../../rust/crates/fontworks-app/assets/icon/glass"))
 with tempfile.TemporaryDirectory() as t:
     subprocess.run(["xcrun", "actool", ICON, "--compile", t, "--platform", "macosx", "--minimum-deployment-target", "26.0",
@@ -172,3 +181,10 @@ with tempfile.TemporaryDirectory() as t:
     os.makedirs(APP_GLASS, exist_ok=True)
     for f in ("Assets.car", "Ductelle.icns"):
         shutil.copy(os.path.join(t, f), APP_GLASS)
+
+dock = Image.open(os.path.join(HERE, "png", "glass-default.png")).convert("RGBA")
+box = dock.getbbox()
+dock = dock.crop(box).resize((824, 824), Image.LANCZOS)
+canvas = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+canvas.alpha_composite(dock, (100, 100))
+canvas.save(os.path.join(APP_GLASS, "dock.png"))

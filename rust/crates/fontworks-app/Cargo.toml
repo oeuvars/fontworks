@@ -20,5 +20,5 @@ objc = "0.2"
 [package.metadata.bundle]
 name = "Ductelle"
 identifier = "com.ductelle.Ductelle"
-icon = ["assets/icon/AppIcon.icns", "assets/icon/app-icon.png"]
+icon = ["assets/icon/glass/Ductelle.icns", "assets/icon/glass/dock.png"]
 category = "public.app-category.graphics-design"

@@ -127,7 +127,7 @@ fn set_dock_icon() {
     use cocoa::base::nil;
     use cocoa::foundation::NSData;
 
-    let png = include_bytes!("../assets/icon/app-icon.png");
+    let png = include_bytes!("../assets/icon/glass/dock.png");
     // SAFETY: called on the main thread inside the running application, with a
     // byte buffer that NSData copies before returning.
     unsafe {
