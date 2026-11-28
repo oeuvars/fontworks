@@ -2124,6 +2124,7 @@ dependencies = [
  "plist",
  "read-fonts 0.47.0",
  "rhai",
+ "roxmltree",
  "skrifa 0.50.0",
  "ttf2woff2",
  "write-fonts 0.56.0",

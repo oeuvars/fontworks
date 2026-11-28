@@ -26,6 +26,7 @@ mod font;
 mod outline;
 pub mod sfd;
 pub mod sfnt;
+pub mod svgfont;
 pub mod tables;
 mod type1;
 mod ufo;
@@ -138,6 +139,8 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext == "glyphs" || ext == "glyphspackage" {
         legacy::load_glyphs(path)
+    } else if ext == "svg" {
+        svgfont::load(path)
     } else if ext == "bdf" {
         legacy::load_bdf(path)
     } else if ext == "pfb" || ext == "pfa" || ext == "t1" {

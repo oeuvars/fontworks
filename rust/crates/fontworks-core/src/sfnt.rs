@@ -6,7 +6,7 @@
 use std::io::{Read, Write};
 
 use read_fonts::types::Tag;
-use read_fonts::{FontRef, TableProvider};
+use read_fonts::FontRef;
 
 fn be16(b: &[u8], at: usize) -> Result<u16, String> {
     b.get(at..at + 2).map(|s| u16::from_be_bytes([s[0], s[1]])).ok_or_else(|| "truncated font".to_string())
@@ -493,6 +493,7 @@ pub fn unwrap(data: Vec<u8>) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use read_fonts::TableProvider;
 
     #[test]
     fn woff_woff2_collections_and_symbol_round_trip() {

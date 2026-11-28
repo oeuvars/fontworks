@@ -18,6 +18,7 @@ norad = "0.19"
 plist = "1"
 read-fonts = "0.47"
 rhai = "1.27.0"
+roxmltree = "0.20"
 skrifa = "0.50"
 ttf2woff2 = { version = "0.14", default-features = false }
 write-fonts = "0.56"

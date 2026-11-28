@@ -1150,6 +1150,7 @@ impl Render for Workbench {
             Format::Sfd => match font.path.extension().map(|e| e.to_string_lossy().to_lowercase()).as_deref() {
                 Some("pfb" | "pfa" | "t1") => "Type 1, saves as UFO",
                 Some("bdf") => "BDF, saves as UFO",
+                Some("svg") => "SVG font, saves as UFO",
                 Some("glyphs" | "glyphspackage") => "Glyphs, saves as UFO",
                 _ => "FontForge SFD, saves as UFO",
             },

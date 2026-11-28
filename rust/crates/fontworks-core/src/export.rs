@@ -23,11 +23,12 @@ pub enum Format {
     VariableTtf,
     Ufo,
     Ufo2,
+    SvgFont,
     Bdf,
 }
 
 impl Format {
-    pub const ALL: [Format; 11] = [Format::Ttf, Format::Otf, Format::SymbolTtf, Format::Cff, Format::Ttc, Format::Woff, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Ufo2, Format::Bdf];
+    pub const ALL: [Format; 12] = [Format::Ttf, Format::Otf, Format::SymbolTtf, Format::Cff, Format::Ttc, Format::Woff, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Ufo2, Format::SvgFont, Format::Bdf];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -41,6 +42,7 @@ impl Format {
             Format::VariableTtf => "Variable TrueType",
             Format::Ufo => "UFO 3",
             Format::Ufo2 => "UFO 2",
+            Format::SvgFont => "SVG font",
             Format::Bdf => "Bitmap strikes (.bdf)",
         }
     }
@@ -107,6 +109,7 @@ pub fn planned_files(job: &Job) -> Vec<PathBuf> {
             Format::Otf => job.masters.iter().map(|m| file_name(&job.family, &m.style, "otf")).collect(),
             Format::SymbolTtf => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ttf").replace(".ttf", "-Symbol.ttf")).collect(),
             Format::Cff => job.masters.iter().map(|m| file_name(&job.family, &m.style, "cff")).collect(),
+            Format::SvgFont => job.masters.iter().map(|m| file_name(&job.family, &m.style, "svg")).collect(),
             Format::Woff => job.masters.iter().map(|m| file_name(&job.family, &m.style, "woff")).collect(),
             Format::Ufo2 => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ufo").replace(".ufo", "-UFO2.ufo")).collect(),
             Format::Ttc => vec![format!("{}.ttc", job.family.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>())],
@@ -168,6 +171,10 @@ pub fn run(job: &Job) -> Vec<Outcome> {
                     let woff = ttf.and_then(|b| ttf2woff2::encode(&b, ttf2woff2::BrotliQuality::default()).map_err(|e| e.to_string()));
                     v.push(write(job.folder.join(file_name(&job.family, &m.style, "woff2")), woff));
                 }
+            }
+            if wants(Format::SvgFont) {
+                let svg = crate::open(&m.ufo).map(|f| crate::svgfont::save(&f).into_bytes()).map_err(|e| e.to_string());
+                v.push(write(job.folder.join(file_name(&job.family, &m.style, "svg")), svg));
             }
             if wants(Format::Cff) {
                 v.push(write(job.folder.join(file_name(&job.family, &m.style, "cff")), crate::cff_write::bare(&m.ufo)));
@@ -254,7 +261,7 @@ mod tests {
         assert!(woff.len() < ttf.len());
         // Every other format opens again with the same glyphs.
         let count = doc.font.glyphs.len();
-        ["Georgia-Regular.woff", "Georgia-Regular.otf", "Georgia-Regular-Symbol.ttf", "Georgia.ttc", "Georgia-Regular-UFO2.ufo"].iter().for_each(|f| {
+        ["Georgia-Regular.woff", "Georgia-Regular.otf", "Georgia-Regular-Symbol.ttf", "Georgia.ttc", "Georgia-Regular-UFO2.ufo", "Georgia-Regular.svg"].iter().for_each(|f| {
             let back = crate::open(dir.join("out").join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
             assert_eq!(back.glyphs.len(), count, "{f}");
         });
