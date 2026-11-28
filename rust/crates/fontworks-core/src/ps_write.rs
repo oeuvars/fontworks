@@ -157,7 +157,7 @@ fn encoding_text(enc: &[String]) -> String {
 
 fn comments(font: &Font, kind: &str) -> String {
     let i = &font.info;
-    let mut out = format!("{kind}: {} {}\n%%Title: {}\n%Version: {}\n%%Creator: Fontworks\n", ps_name(font), i.version, ps_name(font), i.version);
+    let mut out = format!("{kind}: {} {}\n%%Title: {}\n%Version: {}\n%%Creator: Ductelle\n", ps_name(font), i.version, ps_name(font), i.version);
     if !i.copyright.is_empty() {
         out += &format!("% {}\n", i.copyright.replace('\n', "\n% "));
     }

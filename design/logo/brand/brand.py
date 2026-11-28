@@ -3,11 +3,12 @@
     python -I brand.py
 
 svg/  mark (colour, transparent), mark-paper, mark-blue / mark-black / mark-white (the line drawing alone, one colour),
-      app-icon (macOS tile)
+      app-icon (macOS tile), wordmark-<ink>, lockup-<ink>, lockup-stacked-<ink> (ink: blue, black, white)
 png/  mark-<n>.png and app-icon-<n>.png at 16 to 1024
 AppIcon.icns, favicon.ico, palette.json, and the app's own copies in rust/crates/fontworks-app/assets/icon/.
 """
 import io, json, os, re, shutil, subprocess, tempfile
+import sys
 import numpy as np
 import resvg_py
 from PIL import Image
@@ -89,6 +90,50 @@ with tempfile.TemporaryDirectory() as t:
 # The favicon uses the plain mark on paper: the macOS tile's margin wastes a third of a 16 px icon.
 render(svgs["mark-paper"], 256).save(os.path.join(HERE, "favicon.ico"), sizes=[(16, 16), (32, 32), (48, 48)])
 json.dump(PAL, open(os.path.join(HERE, "palette.json"), "w"), indent=1)
+
+# Wordmark: "ductelle" in Fraunces 600, a soft serif with broad-pen stress (ductus is the pen's stroke order).
+sys.path.insert(0, os.path.join(HERE, "../drawn"))
+from kit import text, d_of  # noqa: E402
+word = text("ductelle", "Fraunces", 600, 0, 0, 100, anchor="start")
+wx0, wy0, wx1, wy1 = word.bounds
+wd = d_of(word)
+os.makedirs(os.path.join(HERE, "LICENSES"), exist_ok=True)
+shutil.copy(os.path.expanduser("~/.cache/make-logo/fonts/fraunces/OFL.txt"), os.path.join(HERE, "LICENSES", "Fraunces-OFL.txt"))
+
+
+def mark_g(h, x, y, ink):
+    """The mark scaled to height h with its top-left at (x, y); one-colour inks use the line drawing."""
+    k = h / side
+    body = colour if ink == "colour" else line_only(ink)
+    return f'<g transform="translate({x:.1f},{y:.1f}) scale({k:.4f}) translate({-(cx - side / 2):.1f},{-(cy - side / 2):.1f})">{body}</g>'
+
+
+def word_g(cap, x, base, ink):
+    k = cap / 100
+    return f'<g transform="translate({x - wx0 * k:.1f},{base:.1f}) scale({k:.4f})"><path fill="{ink}" d="{wd}"/></g>'
+
+
+wordw, wordh = wx1 - wx0, wy1 - wy0
+for name, ink in (("blue", PAL["line"]), ("black", "#000000"), ("white", "#ffffff")):
+    mk = "colour" if name == "blue" else ink
+    m = 10
+    open(os.path.join(HERE, "svg", f"wordmark-{name}.svg"), "w").write(
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {wordw + 2 * m:.1f} {wordh + 2 * m:.1f}">{word_g(100, m, m - wy0, ink)}</svg>\n')
+    # Horizontal lockup: the word's ascender height is 30% of the mark, its baseline at 52%, so it centres on the hand.
+    H = 240
+    k = 0.30 * H / (-wy0)            # ascender (top of d and l) to baseline = 30% of the mark
+    base = 0.52 * H
+    gap = 0.08 * H
+    W = H + gap + wordw * k
+    open(os.path.join(HERE, "svg", f"lockup-{name}.svg"), "w").write(
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12 -12 {W + 24:.1f} {H + 24:.1f}">{mark_g(H, 0, 0, mk)}{word_g(100 * k, H + gap, base, ink)}</svg>\n')
+    # Stacked: the word centred under the mark, 85% of its width.
+    ks = 0.85 * H / wordw
+    Hs = H + 0.10 * H + wordh * ks
+    open(os.path.join(HERE, "svg", f"lockup-stacked-{name}.svg"), "w").write(
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12 -12 {H + 24:.1f} {Hs + 24:.1f}">{mark_g(H, 0, 0, mk)}{word_g(100 * ks, 0.075 * H, H + 0.10 * H - wy0 * ks, ink)}</svg>\n')
+for f in ("wordmark-blue", "lockup-blue", "lockup-stacked-blue"):
+    render(open(os.path.join(HERE, "svg", f"{f}.svg")).read(), 1200).save(os.path.join(HERE, "png", f"{f}.png"))
 
 os.makedirs(APP, exist_ok=True)
 shutil.copy(os.path.join(HERE, "AppIcon.icns"), APP)

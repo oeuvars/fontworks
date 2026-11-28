@@ -155,7 +155,7 @@ impl Render for Start {
                     .gap(px(12.0))
                     .pb(px(30.0))
                     .child(img(self.mark.clone()).size(px(48.0)).flex_none())
-                    .child(div().text_size(px(34.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Fontworks")),
+                    .child(div().text_size(px(34.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Ductelle")),
             )
             .child(
                 div()
@@ -266,7 +266,7 @@ impl Render for Start {
             .font_family(theme::UI_FONT)
             .text_size(px(13.0))
             .text_color(theme::graphite())
-            .child(div().h(px(36.0)).flex_none().flex().items_center().pl(px(92.0)).border_b_1().border_color(theme::rule()).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Fontworks"))
+            .child(div().h(px(36.0)).flex_none().flex().items_center().pl(px(92.0)).border_b_1().border_color(theme::rule()).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Ductelle"))
             .child(div().flex().flex_1().min_h_0().child(left).child(right))
             .child(
                 div()

@@ -21,9 +21,12 @@ impl Default for Prefs {
 
 const MAX_RECENT: usize = 6;
 
+fn support() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join("Library/Application Support")
+}
+
 fn file() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    home.join("Library/Application Support/Fontworks/prefs.txt")
+    support().join("Ductelle/prefs.txt")
 }
 
 fn parse(text: &str) -> Prefs {
@@ -48,7 +51,11 @@ fn format(p: &Prefs) -> String {
 
 fn store() -> &'static Mutex<Prefs> {
     static PREFS: OnceLock<Mutex<Prefs>> = OnceLock::new();
-    PREFS.get_or_init(|| Mutex::new(std::fs::read_to_string(file()).map(|t| parse(&t)).unwrap_or_default()))
+    PREFS.get_or_init(|| {
+        // The app was called Fontworks before; its prefs are read until the first save writes the new file.
+        let text = std::fs::read_to_string(file()).or_else(|_| std::fs::read_to_string(support().join("Fontworks/prefs.txt")));
+        Mutex::new(text.map(|t| parse(&t)).unwrap_or_default())
+    })
 }
 
 pub fn get() -> Prefs {

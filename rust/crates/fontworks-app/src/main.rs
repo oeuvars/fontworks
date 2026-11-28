@@ -1,4 +1,4 @@
-//! Fontworks desktop app.
+//! Ductelle, the desktop app.
 //!
 //! Usage: `fontworks-app [FONT] [GLYPH]`. FONT is a `.ttf`, `.otf`, `.ufo`,
 //! `.sfd` or `.designspace`;
@@ -25,13 +25,13 @@ use crate::workbench::{CloseTab, CopyGlyph, CutGlyph, Export, NewFont, Open, Ope
 
 actions!(fontworks, [Quit]);
 
-/// Every Fontworks window: 1440 by 900, centred, with the title bar drawn
+/// Every Ductelle window: 1440 by 900, centred, with the title bar drawn
 /// by the app.
 pub fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1440.0), px(900.0)), cx))),
         titlebar: Some(TitlebarOptions {
-            title: Some("Fontworks".into()),
+            title: Some("Ductelle".into()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(14.0), px(12.0))),
         }),
@@ -96,7 +96,7 @@ fn main() {
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
-            Menu { name: "Fontworks".into(), items: vec![MenuItem::action("Settings…", Settings), MenuItem::separator(), MenuItem::action("Quit Fontworks", Quit)] },
+            Menu { name: "Ductelle".into(), items: vec![MenuItem::action("Settings…", Settings), MenuItem::separator(), MenuItem::action("Quit Ductelle", Quit)] },
             Menu {
                 name: "File".into(),
                 items: vec![MenuItem::action("New Font", NewFont), MenuItem::action("Open…", Open), MenuItem::action("Save", Save), MenuItem::action("Save as UFO", SaveAsUfo), MenuItem::action("Export…", Export), MenuItem::separator(), MenuItem::action("Close Glyph", CloseTab)],

@@ -1,4 +1,4 @@
-# Fontworks logo: the printer's fist
+# Ductelle logo: the printer's fist
 
 A pointing hand with a winged cuff whose finger is a pen. It draws on the printer's manicule, the hand that marks a passage, and its finger ends in the nib that draws the curve.
 
@@ -21,7 +21,10 @@ Colours are the Risograph colourway: two inks on paper. The nib is the blue prin
 | `svg/mark-blue.svg`, `mark-black.svg`, `mark-white.svg` | The line drawing alone in one colour, for stamps, embossing, single-colour print, and white on photos or on the blue. |
 | `svg/app-icon.svg`, `png/app-icon-<size>.png`, `AppIcon.icns` | The macOS app icon on Apple's 824 px tile grid. |
 | `favicon.ico` | 16, 32 and 48 px, from the logo on paper. |
+| `svg/wordmark-<ink>.svg`, `png/wordmark-blue.png` | "ductelle" in Fraunces 600. Ink is `blue`, `black` or `white`. |
+| `svg/lockup-<ink>.svg`, `svg/lockup-stacked-<ink>.svg` | The mark with the word beside it, or below it. The blue lockups use the colour mark; black and white use the line drawing. |
 | `palette.json` | The five colours above. |
+| `LICENSES/Fraunces-OFL.txt` | Fraunces is under the SIL Open Font License; the wordmark outlines may ship in any product. |
 
 The app's own copies are in `rust/crates/fontworks-app/assets/icon/`: the Dock icon set at launch, the Start screen logo and the bundle's `AppIcon.icns`.
 
@@ -36,4 +39,7 @@ The app's own copies are in `rust/crates/fontworks-app/assets/icon/`: the Dock i
 
 `python -I brand.py` regenerates everything here and the app's copies from `../fist-colour/template.svg`. The nib drawing is in `../fist-colour/nib.py`.
 
-The name is not final, so there is no wordmark or lockup yet.
+## Name
+
+Ductelle, from *ductus*: the order, direction and speed of the strokes that make a letter. The wordmark is set in Fraunces, a soft serif with broad-pen stress, in lowercase so its strokes read as written.
+ductelle.com was unregistered on 2026-11-28 (Porkbun, $11.81 a year) and has not been bought. No trademark search has been run.

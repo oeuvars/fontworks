@@ -18,7 +18,7 @@ cocoa = "0.26"
 objc = "0.2"
 
 [package.metadata.bundle]
-name = "Fontworks"
-identifier = "org.fontworks.Fontworks"
+name = "Ductelle"
+identifier = "com.ductelle.Ductelle"
 icon = ["assets/icon/AppIcon.icns", "assets/icon/app-icon.png"]
 category = "public.app-category.graphics-design"

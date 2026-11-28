@@ -215,7 +215,7 @@ pub fn pdf(font: &Font, sheet: &Sheet) -> Vec<u8> {
 /// The sheet as PostScript (DSC-conforming pages).
 pub fn postscript(font: &Font, sheet: &Sheet) -> Vec<u8> {
     let pages = pages(font, sheet);
-    let mut out = format!("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 {} {}\n%%Creator: Fontworks\n%%Title: {} {}\n%%Pages: {}\n%%DocumentNeededResources: font Helvetica\n%%EndComments\n", PAGE.0, PAGE.1, ps_text(&font.info.family), ps_text(&font.info.style), pages.len());
+    let mut out = format!("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 {} {}\n%%Creator: Ductelle\n%%Title: {} {}\n%%Pages: {}\n%%DocumentNeededResources: font Helvetica\n%%EndComments\n", PAGE.0, PAGE.1, ps_text(&font.info.family), ps_text(&font.info.style), pages.len());
     pages.iter().enumerate().for_each(|(k, ops)| {
         out += &format!("%%Page: {} {}\nsave\n", k + 1, k + 1);
         ops.iter().for_each(|op| match op {

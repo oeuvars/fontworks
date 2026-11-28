@@ -74,3 +74,7 @@ registrable at the standard price, $11.81 a year (a taken name, for comparison, 
 | maniculo.com, manuova.com | manicule, the printer's pointing hand; manus, hand |
 | fistnib.com | the mark itself |
 | puncora.com | punch |
+
+## Decision (2026-11-28)
+
+The app is called **Ductelle**. The domain ductelle.com was still unregistered on 2026-11-28 (Verisign RDAP 404) and is not yet bought; register it and run a trademark search in Nice classes 9 and 42 before launch.
