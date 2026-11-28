@@ -16,7 +16,10 @@ pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), St
     let strikes = || sizes.iter().map(|&p| Strike::from_font(font, p)).collect::<Vec<_>>();
     // A scratch UFO for the formats fontc compiles.
     let ufo = || -> Result<(PathBuf, tempdir::Guard), String> {
-        let dir = std::env::temp_dir().join(format!("fontworks-generate-{}-{}", std::process::id(), name.replace('.', "_")));
+        // Unique per call: two generations in one process must not share it.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("fontworks-generate-{}-{n}-{}", std::process::id(), name.replace('.', "_")));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let ufo = dir.join("font.ufo");
@@ -36,6 +39,13 @@ pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), St
         "woff2" => ttf2woff2::encode(&ttf()?, ttf2woff2::BrotliQuality::default()).map_err(|e| e.to_string())?,
         "cff" => ufo().and_then(|(u, _g)| crate::cff_write::bare(&u))?,
         "svg" => crate::svgfont::save(font).into_bytes(),
+        // A Multiple Master font writes its masters.
+        "pfa" | "pfb" if font.mm.is_some() => {
+            let mm = font.mm.as_ref().unwrap();
+            let mut set = crate::ps_write::MultipleMaster::from_family(&mm.family, &mm.masters)?;
+            set.weights = mm.weights(&mm.blend);
+            crate::ps_write::multiple_master(&set, ext == "pfb")?
+        }
         "pfa" => crate::ps_write::type1(font, false),
         "pfb" => crate::ps_write::type1(font, true),
         "pt3" | "pf3" => crate::ps_write::type3(font),

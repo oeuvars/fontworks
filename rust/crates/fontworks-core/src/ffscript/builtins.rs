@@ -124,7 +124,7 @@ pub fn set_font_variable(session: &mut Session, name: &str, v: Value) -> Result<
 fn open_font(session: &mut Session, path: &str) -> R {
     let font = crate::open(path).map_err(|e| format!("{path}: {e}"))?;
     let n = font.glyphs.len();
-    session.fonts.push(Open { font, selected: vec![false; n], changed: false, vars: Default::default() });
+    session.fonts.push(Open { font, selected: vec![false; n], changed: false, vars: Default::default(), mm_normal: None });
     session.current = Some(session.fonts.len() - 1);
     Ok(Value::Void)
 }
@@ -267,7 +267,14 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             }
             None => Err(format!("{name} needs an argument")),
         },
-        "LoadPrefs" | "SavePrefs" | "DefaultOtherSubrs" | "ReadOtherSubrsFile" | "LoadNamelist" | "LoadNamelistDir" | "PreloadCidmap" | "PrintSetup" | "DefaultUseMyMetrics" | "DefaultRoundToGrid" | "ControlAfmLigatureOutput" | "LookupStoreLigatureInAfm" | "ClearSpecialData" => Ok(Value::Void),
+        "LoadPrefs" | "SavePrefs" | "DefaultOtherSubrs" | "ReadOtherSubrsFile" | "LoadNamelist" | "LoadNamelistDir" | "PreloadCidmap" | "PrintSetup" | "DefaultUseMyMetrics" | "DefaultRoundToGrid" | "ControlAfmLigatureOutput" => Ok(Value::Void),
+        "ClearSpecialData" => {
+            let open = session.font()?;
+            open.font.extra.tables.clear();
+            open.font.extra.lib.clear();
+            open.font.glyphs.iter_mut().for_each(|g| g.lib.clear());
+            Ok(Value::Void)
+        }
         "GetPref" => Ok(session.globals.get(&format!("_pref_{}", arg(0).map(s).unwrap_or_default())).cloned().unwrap_or(Value::Int(0))),
         "SetPref" | "SetPrefs" => {
             session.globals.insert(format!("_pref_{}", arg(0).map(s).unwrap_or_default()), arg(1).cloned().unwrap_or(Value::Void));
@@ -344,7 +351,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             let n = session.fonts.len() + 1;
             let font = Font::blank(std::path::PathBuf::from(format!("Untitled{n}.sfd")));
             let len = font.glyphs.len();
-            session.fonts.push(Open { font, selected: vec![false; len], changed: false, vars: Default::default() });
+            session.fonts.push(Open { font, selected: vec![false; len], changed: false, vars: Default::default(), mm_normal: None });
             session.current = Some(session.fonts.len() - 1);
             Ok(Value::Void)
         }
@@ -517,7 +524,65 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             open.changed = true;
             Ok(Value::Void)
         }
-        "MultipleEncodingsToReferences" | "Join" => each(session, |_, _, _| Ok(())),
+        "MultipleEncodingsToReferences" => {
+            // Each extra code point gets a glyph of its own referring to this one.
+            let open = session.font()?;
+            for i in selected(open) {
+                let g = open.font.glyphs[i].clone();
+                for &c in g.unicodes.iter().skip(1) {
+                    let new = crate::encoding::name_for(c, crate::encoding::Names::Friendly);
+                    let new = if open.font.index_of(&new).is_some() { format!("uni{:04X}", c as u32) } else { new };
+                    if open.font.add_glyph(&new, None, g.advance).is_ok() {
+                        let j = open.font.index_of(&new).unwrap();
+                        let ng = &mut open.font.glyphs[j];
+                        ng.unicodes = vec![c];
+                        ng.components = vec![crate::font::Component { base: g.name.clone(), transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }];
+                        ng.edited = true;
+                    }
+                }
+                open.font.glyphs[i].unicodes.truncate(1);
+            }
+            open.font.reindex();
+            open.selected.resize(open.font.glyphs.len(), false);
+            open.changed = true;
+            Ok(Value::Void)
+        }
+        "Join" => {
+            // Open contours whose ends meet (within `fudge`) become one.
+            let fudge = n(arg(0), 0.0).max(0.01) as f32;
+            each(session, move |_, g, _| {
+                use crate::outline::PointType;
+                let near = |a: &crate::outline::Point, b: &crate::outline::Point| (a.x - b.x).abs() <= fudge && (a.y - b.y).abs() <= fudge;
+                loop {
+                    let open_ix: Vec<usize> = (0..g.contours.len()).filter(|&i| !g.contours[i].is_closed() && !g.contours[i].points.is_empty()).collect();
+                    let mut joined = false;
+                    'outer: for &i in &open_ix {
+                        let last = *g.contours[i].points.last().unwrap();
+                        // A contour whose end meets its own start closes.
+                        if g.contours[i].points.len() > 2 && near(&last, &g.contours[i].points[0]) {
+                            let c = &mut g.contours[i];
+                            let end = c.points.pop().unwrap();
+                            c.points[0].typ = if end.typ == PointType::Move { PointType::Line } else { end.typ };
+                            joined = true;
+                            break;
+                        }
+                        for &j in &open_ix {
+                            if i != j && near(&last, &g.contours[j].points[0]) {
+                                let mut tail = g.contours[j].points.clone();
+                                tail.remove(0);
+                                g.contours[i].points.extend(tail);
+                                g.contours.remove(j);
+                                joined = true;
+                                break 'outer;
+                            }
+                        }
+                    }
+                    if !joined {
+                        return Ok(());
+                    }
+                }
+            })
+        }
         "Clear" => each(session, |_, g, _| {
             g.contours.clear();
             g.components.clear();
@@ -639,25 +704,23 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "LoadTableFromFile" | "SaveTableToFile" | "RemovePreservedTable" | "HasPreservedTable" => {
+            // Preserved tables go into sfnt output as they are.
             let tag = arg(0).map(s).unwrap_or_default();
-            let key = format!("@table_{tag}");
             let open = session.font()?;
             match name {
                 "LoadTableFromFile" => {
                     let data = std::fs::read(arg(1).map(s).unwrap_or_default()).map_err(|e| e.to_string())?;
-                    open.vars.insert(key, Value::Arr(data.into_iter().map(|b| Value::Int(b as i64)).collect()));
+                    open.font.extra.tables.insert(tag, data);
+                    open.changed = true;
                     Ok(Value::Void)
                 }
                 "SaveTableToFile" => {
-                    let data: Vec<u8> = match open.vars.get(&key) {
-                        Some(Value::Arr(v)) => v.iter().filter_map(|b| b.as_i64().map(|x| x as u8)).collect(),
-                        _ => return Err(format!("no preserved table {tag}")),
-                    };
+                    let data = open.font.extra.tables.get(&tag).ok_or_else(|| format!("no preserved table {tag}"))?;
                     std::fs::write(arg(1).map(s).unwrap_or_default(), data).map_err(|e| e.to_string())?;
                     Ok(Value::Void)
                 }
-                "RemovePreservedTable" => Ok(Value::Int(open.vars.remove(&key).is_some() as i64)),
-                _ => Ok(Value::Int(open.vars.contains_key(&key) as i64)),
+                "RemovePreservedTable" => Ok(Value::Int(open.font.extra.tables.remove(&tag).is_some() as i64)),
+                _ => Ok(Value::Int(open.font.extra.tables.contains_key(&tag) as i64)),
             }
         }
         "LoadEncodingFile" => Ok(Value::Void),
@@ -709,13 +772,27 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                     _ => None,
                 }
             }
+            // Other IDs and languages are name records in the font info.
+            let lang = n(arg(0), 0x409 as f64) as i64;
+            let mut records = crate::fontinfo::get(&open.font, "openTypeNameRecords").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+            let is = |r: &plist::Value| r.as_dictionary().is_some_and(|d| d.get("nameID").and_then(plist::Value::as_signed_integer) == Some(id) && d.get("languageID").and_then(plist::Value::as_signed_integer) == Some(lang));
+            let mapped = lang == 0x409 && slot(&mut info, id).is_some();
             if name == "GetTTFName" {
-                return Ok(Value::Str(slot(&mut info, id).cloned().or_else(|| open.vars.get(&format!("@name_{id}")).map(s)).unwrap_or_default()));
+                let other = records.iter().find(|r| is(r)).and_then(|r| r.as_dictionary()?.get("string")?.as_string().map(str::to_string));
+                return Ok(Value::Str(if mapped { slot(&mut info, id).cloned() } else { other }.unwrap_or_default()));
             }
             let value = arg(2).map(s).unwrap_or_default();
-            match slot(&mut info, id) {
-                Some(field) => *field = value,
-                None => drop(open.vars.insert(format!("@name_{id}"), Value::Str(value))),
+            if mapped {
+                *slot(&mut info, id).unwrap() = value;
+            } else {
+                records.retain(|r| !is(r));
+                if !value.is_empty() {
+                    let mut d = plist::Dictionary::new();
+                    [("nameID", id), ("platformID", 3), ("encodingID", 1), ("languageID", lang)].iter().for_each(|(k, v)| drop(d.insert((*k).into(), plist::Value::Integer((*v).into()))));
+                    d.insert("string".into(), plist::Value::String(value));
+                    records.push(plist::Value::Dictionary(d));
+                }
+                crate::fontinfo::set(&mut open.font, "openTypeNameRecords", Some(plist::Value::Array(records)));
             }
             open.font.set_info(info);
             open.changed = true;
@@ -730,23 +807,67 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
         "SetMacStyle" | "SetPanose" | "SetUniqueID" | "SetGasp" | "SetTeXParams" | "SetMaxpValue" | "SetOS2Value" | "SetFontOrder" | "SetFontHasVerticalMetrics" => {
             let open = session.font()?;
+            let int = |v: i64| plist::Value::Integer(v.into());
             match name {
-                "SetOS2Value" if s(arg(0).unwrap_or(&Value::Void)).eq_ignore_ascii_case("Weight") => {
+                "SetOS2Value" => set_os2(&mut open.font, &arg(0).map(s).unwrap_or_default(), arg(1).cloned().unwrap_or(Value::Int(0)))?,
+                "SetPanose" => {
+                    let mut p: Vec<i64> = match crate::fontinfo::get(&open.font, "openTypeOS2Panose") {
+                        Some(plist::Value::Array(v)) => v.iter().filter_map(plist::Value::as_signed_integer).collect(),
+                        _ => vec![0; 10],
+                    };
+                    p.resize(10, 0);
+                    match arg(0) {
+                        Some(Value::Arr(v)) => v.iter().take(10).enumerate().for_each(|(k, x)| p[k] = x.as_i64().unwrap_or(0)),
+                        _ => p[(n(arg(0), 0.0) as usize).min(9)] = n(arg(1), 0.0) as i64,
+                    }
+                    crate::fontinfo::set(&mut open.font, "openTypeOS2Panose", Some(plist::Value::Array(p.into_iter().map(int).collect())));
+                }
+                "SetUniqueID" => crate::fontinfo::set(&mut open.font, "postscriptUniqueID", Some(int(n(arg(0), 0.0) as i64))),
+                "SetGasp" => {
+                    // Pairs of ppem and FontForge's gasp flag bits, or one array of them.
+                    let flat: Vec<i64> = match arg(0) {
+                        Some(Value::Arr(v)) => v.iter().filter_map(Value::as_i64).collect(),
+                        _ => a.iter().filter_map(Value::as_i64).collect(),
+                    };
+                    let records = flat
+                        .chunks(2)
+                        .filter(|c| c.len() == 2)
+                        .map(|c| {
+                            let mut d = plist::Dictionary::new();
+                            d.insert("rangeMaxPPEM".into(), int(c[0]));
+                            d.insert("rangeGaspBehavior".into(), plist::Value::Array((0..4).filter(|b| c[1] >> b & 1 == 1).map(int).collect()));
+                            plist::Value::Dictionary(d)
+                        })
+                        .collect();
+                    crate::fontinfo::set(&mut open.font, "openTypeGaspRangeRecords", Some(plist::Value::Array(records)));
+                }
+                "SetMaxpValue" => {
+                    let k = maxp_index(&arg(0).map(s).unwrap_or_default()).ok_or("unknown maxp value")?;
+                    open.font.programs.get_or_insert_with(Default::default).limits[k] = n(arg(1), 0.0) as u16;
+                }
+                "SetMacStyle" | "SetTeXParams" => {
+                    let v = plist::Value::Array(a.iter().map(|x| match x {
+                        Value::Str(t) => plist::Value::String(t.clone()),
+                        Value::Real(r) => plist::Value::Real(*r),
+                        other => int(other.as_i64().unwrap_or(0)),
+                    }).collect());
+                    let k = if name == "SetMacStyle" { "macstyle" } else { "texparameters" };
+                    open.font.extra.lib.insert(format!("{}{k}", crate::ufo::ATTR_PREFIX), v);
+                }
+                "SetFontHasVerticalMetrics" => {
                     let mut info = open.font.info.clone();
-                    info.weight_class = f(arg(1))? as f32;
+                    if n(arg(0), 0.0) != 0.0 {
+                        let upm = info.units_per_em;
+                        info.vhea = Some(info.vhea.unwrap_or([upm / 2.0, -upm / 2.0, 0.0]));
+                        open.font.glyphs.iter_mut().for_each(|g| g.height = Some(g.height.unwrap_or(upm)));
+                    } else {
+                        info.vhea = None;
+                    }
                     open.font.set_info(info);
                 }
-                "SetFontHasVerticalMetrics" if n(arg(0), 0.0) != 0.0 => {
-                    let upm = open.font.info.units_per_em;
-                    open.font.glyphs.iter_mut().for_each(|g| g.height = Some(g.height.unwrap_or(upm)));
-                }
-                "SetFontOrder" => {
+                _ => {
                     let cubic = n(arg(0), 3.0) == 3.0;
                     open.font.glyphs.iter_mut().for_each(|g| crate::ops::match_curve_type(g, !cubic));
-                }
-                _ => {
-                    let key = format!("@{name}_{}", arg(0).map(s).unwrap_or_default());
-                    open.vars.insert(key, Value::Arr(a.clone()));
                 }
             }
             open.changed = true;
@@ -755,17 +876,19 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         "GetOS2Value" | "GetMaxpValue" | "GetTeXParam" => {
             let key = arg(0).map(s).unwrap_or_default();
             let open = session.font()?;
-            if name == "GetOS2Value" && key.eq_ignore_ascii_case("Weight") {
-                return Ok(Value::Int(open.font.info.weight_class as i64));
+            match name {
+                "GetOS2Value" => get_os2(&open.font, &key),
+                "GetMaxpValue" if key.eq_ignore_ascii_case("numGlyphs") => Ok(Value::Int(open.font.glyphs.len() as i64)),
+                "GetMaxpValue" => {
+                    let k = maxp_index(&key).ok_or("unknown maxp value")?;
+                    Ok(Value::Int(open.font.programs.as_ref().map_or(if k == 0 { 2 } else { 0 }, |p| p.limits[k]) as i64))
+                }
+                _ => {
+                    let params = open.font.extra.lib.get(&format!("{}texparameters", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_array).cloned().unwrap_or_default();
+                    let k = n(arg(0), 0.0) as usize;
+                    Ok(params.get(k + 1).map_or(Value::Int(0), |v| v.as_signed_integer().map_or_else(|| Value::Real(v.as_real().unwrap_or(0.0)), Value::Int)))
+                }
             }
-            if name == "GetMaxpValue" && key.eq_ignore_ascii_case("numGlyphs") {
-                return Ok(Value::Int(open.font.glyphs.len() as i64));
-            }
-            let stored = open.vars.get(&format!("@{}_{key}", name.replacen("Get", "Set", 1)));
-            Ok(match stored {
-                Some(Value::Arr(v)) => v.get(1).cloned().unwrap_or(Value::Int(0)),
-                _ => Value::Int(0),
-            })
         }
         "GetFontBoundingBox" => {
             let font = &session.font()?.font;
@@ -794,15 +917,72 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                 Ok(())
             })
         }
-        "SetGlyphClass" | "SetGlyphComment" | "SetCharComment" | "SetGlyphTeX" | "SetGlyphChanged" | "ApplySubstitution" => {
+        "SetGlyphClass" | "SetGlyphComment" | "SetCharComment" | "SetGlyphTeX" | "SetGlyphChanged" => {
             let open = session.font()?;
-            selected(open).iter().for_each(|&i| {
-                let key = format!("@{name}_{}", open.font.glyphs[i].name);
-                open.vars.insert(key, Value::Arr(a.clone()));
-                if name == "SetGlyphChanged" {
-                    open.font.glyphs[i].edited = n(a.first(), 1.0) != 0.0;
+            let attr = |k: &str| format!("{}{k}", crate::ufo::ATTR_PREFIX);
+            for i in selected(open) {
+                let gname = open.font.glyphs[i].name.clone();
+                match name {
+                    "SetGlyphClass" => {
+                        // FontForge's classes as UFO categories (GDEF).
+                        let class = arg(0).map(s).unwrap_or_default();
+                        let ufo = match class.as_str() {
+                            "automatic" => None,
+                            "none" | "noclass" => Some("unassigned"),
+                            "base" | "baseglyph" => Some("base"),
+                            "ligature" | "baseligature" => Some("ligature"),
+                            "mark" => Some("mark"),
+                            "component" => Some("component"),
+                            other => return Err(format!("unknown glyph class {other}")),
+                        };
+                        let entry = open.font.extra.lib.entry("public.openTypeCategories".into()).or_insert_with(|| plist::Value::Dictionary(Default::default()));
+                        if let Some(d) = entry.as_dictionary_mut() {
+                            match ufo {
+                                Some(u) => drop(d.insert(gname, plist::Value::String(u.into()))),
+                                None => drop(d.remove(&gname)),
+                            }
+                        }
+                    }
+                    "SetGlyphComment" | "SetCharComment" => {
+                        let c = arg(0).map(s).unwrap_or_default();
+                        let g = &mut open.font.glyphs[i];
+                        if c.is_empty() {
+                            g.lib.remove(&attr("comment"));
+                        } else {
+                            g.lib.insert(attr("comment"), plist::Value::String(c));
+                        }
+                        g.edited = true;
+                    }
+                    "SetGlyphTeX" => {
+                        let g = &mut open.font.glyphs[i];
+                        g.lib.insert(attr("texheight"), plist::Value::Integer((n(arg(0), 0.0) as i64).into()));
+                        g.lib.insert(attr("texdepth"), plist::Value::Integer((n(arg(1), 0.0) as i64).into()));
+                        g.edited = true;
+                    }
+                    _ => open.font.glyphs[i].edited = n(a.first(), 1.0) != 0.0,
                 }
-            });
+            }
+            open.changed = true;
+            Ok(Value::Void)
+        }
+        "ApplySubstitution" => {
+            // Each selected glyph takes the outline its single substitution
+            // under the feature tag gives.
+            let tag = arg(2).map(s).unwrap_or_default();
+            let open = session.font()?;
+            let snapshot = open.font.clone();
+            for i in selected(open) {
+                let gname = snapshot.glyphs[i].name.clone();
+                let by = snapshot.lookups.iter().filter(|l| l.features.iter().any(|(t, _)| t.trim() == tag.trim())).flat_map(|l| l.subtables.iter().flat_map(|t| t.rules.iter())).find_map(|r| match r {
+                    crate::lookups::Rule::Single { glyph, by } if *glyph == gname => Some(by.clone()),
+                    _ => None,
+                });
+                if let Some(src) = by.and_then(|b| snapshot.glyph(&b).cloned()) {
+                    let g = &mut open.font.glyphs[i];
+                    (g.contours, g.components, g.advance, g.edited) = (src.contours, src.components, src.advance, true);
+                }
+            }
+            open.changed = true;
             Ok(Value::Void)
         }
         "BitmapsAvail" | "BitmapsRegen" => {
@@ -926,16 +1106,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
         "NonLinearTransform" => {
             let (xe, ye) = (arg(0).map(s).unwrap_or_else(|| "x".into()), arg(1).map(s).unwrap_or_else(|| "y".into()));
-            each(session, move |_, g, _| {
-                for c in &mut g.contours {
-                    for p in &mut c.points {
-                        let (x, y) = (p.x as f64, p.y as f64);
-                        p.x = nl_eval(&xe, x, y)? as f32;
-                        p.y = nl_eval(&ye, x, y)? as f32;
-                    }
-                }
-                Ok(())
-            })
+            each(session, move |_, g, _| crate::geometry::nonlinear(&mut g.contours, &xe, &ye))
         }
         "ExpandStroke" => {
             let w = n(arg(0), 20.0) as f32;
@@ -970,18 +1141,65 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             });
             Ok(())
         }),
-        "Simplify" | "NearlyHvCps" | "NearlyHvLines" | "NearlyLines" | "Balance" | "Harmonize" => each(session, |_, g, _| {
+        "Simplify" => each(session, |_, g, _| {
             crate::ops::simplify(g);
             Ok(())
         }),
-        "AddExtrema" | "AddInflections" => each(session, |_, g, _| {
+        "NearlyHvCps" | "NearlyHvLines" | "NearlyLines" => {
+            // Handles (or lines) within `bound` of horizontal or vertical become so.
+            let bound = n(arg(0), 0.1).abs() as f32;
+            let lines = name != "NearlyHvCps";
+            each(session, move |_, g, _| {
+                g.contours.iter_mut().for_each(|c| {
+                    let k = c.points.len();
+                    (0..k).for_each(|i| {
+                        let j = (i + 1) % k;
+                        let (p, q) = (c.points[i], c.points[j]);
+                        let pair = if lines { p.on_curve() && q.on_curve() } else { p.on_curve() != q.on_curve() };
+                        if !pair || (!c.is_closed() && j == 0) {
+                            return;
+                        }
+                        let (dx, dy) = (q.x - p.x, q.y - p.y);
+                        let moving = if q.on_curve() && !lines { i } else { j };
+                        if dx.abs() > 0.0 && dy.abs() / dx.abs() <= bound {
+                            c.points[moving].y = if moving == j { p.y } else { q.y };
+                        } else if dy.abs() > 0.0 && dx.abs() / dy.abs() <= bound {
+                            c.points[moving].x = if moving == j { p.x } else { q.x };
+                        }
+                    });
+                });
+                Ok(())
+            })
+        }
+        "Balance" => each(session, |_, g, _| {
+            g.contours.iter_mut().for_each(crate::geometry::balance);
+            Ok(())
+        }),
+        "Harmonize" => each(session, |_, g, _| {
+            g.contours.iter_mut().for_each(crate::geometry::harmonize);
+            Ok(())
+        }),
+        "AddExtrema" => each(session, |_, g, _| {
             crate::ops::add_extrema(g);
             Ok(())
         }),
-        "RoundToInt" | "RoundToCluster" => each(session, |_, g, _| {
+        "AddInflections" => each(session, |_, g, _| {
+            g.contours.iter_mut().for_each(|c| {
+                crate::geometry::add_inflections(c);
+            });
+            Ok(())
+        }),
+        "RoundToInt" => each(session, |_, g, _| {
             crate::ops::round(g);
             Ok(())
         }),
+        "RoundToCluster" => {
+            let (within, max) = (n(arg(0), 0.1), n(arg(1), 0.5));
+            each(session, move |_, g, _| {
+                crate::geometry::cluster(&mut g.contours, within, max);
+                Ok(())
+            })
+        }
         "Autotrace" | "AutoTrace" => each(session, |_, g, q| {
             if let Some(img) = &g.image {
                 g.contours.extend(crate::autotrace::trace(img, q)?);
@@ -992,74 +1210,244 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             crate::ops::correct_direction(g, q);
             Ok(())
         }),
-        "MakeLine" => each(session, |_, _, _| Ok(())),
+        "MakeLine" => each(session, |_, g, _| {
+            // Every curve becomes a line between its ends (the whole glyph is selected).
+            g.contours.iter_mut().for_each(|c| {
+                c.points.retain(|p| p.on_curve());
+                c.points.iter_mut().filter(|p| p.typ != crate::outline::PointType::Move).for_each(|p| p.typ = crate::outline::PointType::Line);
+            });
+            Ok(())
+        }),
 
         // ---- lookups, on the feature code ----
         "GetLookups" => {
-            let fea = session.font()?.font.features.clone();
-            let names: Vec<Value> = fea.split("lookup ").skip(1).filter_map(|r| r.split_whitespace().next()).filter(|n| !n.ends_with(';')).map(|n| Value::Str(n.to_string())).collect();
-            Ok(Value::Arr(names))
+            let gpos = arg(0).map(s).unwrap_or_default().eq_ignore_ascii_case("GPOS");
+            let font = &session.font()?.font;
+            let names = font.lookups.iter().filter(|l| l.is_gpos() == gpos).map(|l| l.name.clone()).chain(crate::lookups::fea_lookups(&font.features, gpos));
+            Ok(Value::Arr(names.map(Value::Str).collect()))
         }
-        "GetLookupSubtables" => Ok(Value::Arr(vec![arg(0).cloned().unwrap_or(Value::Void)])),
-        "GetLookupOfSubtable" | "GetSubtableOfAnchorClass" => Ok(arg(0).cloned().unwrap_or(Value::Void)),
+        "GetLookupSubtables" => {
+            let lookup = arg(0).map(s).unwrap_or_default();
+            let font = &session.font()?.font;
+            let lk = font.lookups.iter().find(|l| l.name == lookup).ok_or_else(|| format!("no lookup named {lookup}"))?;
+            Ok(Value::Arr(lk.subtables.iter().map(|t| Value::Str(t.name.clone())).collect()))
+        }
+        "GetLookupOfSubtable" => {
+            let sub = arg(0).map(s).unwrap_or_default();
+            let font = &session.font()?.font;
+            let (l, _) = crate::lookups::find_subtable(&font.lookups, &sub).ok_or_else(|| format!("no subtable named {sub}"))?;
+            Ok(Value::Str(font.lookups[l].name.clone()))
+        }
+        "GetSubtableOfAnchorClass" => {
+            let class = arg(0).map(s).unwrap_or_default();
+            let font = &session.font()?.font;
+            let (l, t) = crate::lookups::anchor_subtable(&font.lookups, &class).ok_or_else(|| format!("no anchor class named {class}"))?;
+            Ok(Value::Str(font.lookups[l].subtables[t].name.clone()))
+        }
         "GetLookupInfo" => {
             let lookup = arg(0).map(s).unwrap_or_default();
-            let fea = session.font()?.font.features.clone();
-            let kind = if fea.split(&format!("lookup {lookup}")).nth(1).is_some_and(|b| b.split('}').next().unwrap_or("").contains("pos ")) { "gpos_pair" } else { "gsub_single" };
-            Ok(Value::Arr(vec![Value::Str(kind.into()), Value::Arr(Vec::new()), Value::Arr(Vec::new())]))
+            let font = &session.font()?.font;
+            let lk = font.lookups.iter().find(|l| l.name == lookup).ok_or_else(|| format!("no lookup named {lookup}"))?;
+            let fsl = lk.features.iter().map(|(t, sc)| Value::Arr(vec![Value::Str(t.clone()), Value::Arr(sc.iter().map(|(s, ls)| Value::Arr(vec![Value::Str(s.clone()), Value::Arr(ls.iter().cloned().map(Value::Str).collect())])).collect())])).collect();
+            Ok(Value::Arr(vec![Value::Str(lk.kind.clone()), Value::Arr(lk.flags.iter().cloned().map(Value::Str).collect()), Value::Arr(fsl)]))
         }
         "AddLookup" => {
             let (lookup, kind) = (arg(0).map(s).unwrap_or_default(), arg(1).map(s).unwrap_or_default());
-            let feature = match arg(4) {
-                Some(Value::Arr(v)) => v.first().and_then(|f| if let Value::Arr(p) = f { p.first().map(s) } else { None }),
-                _ => None,
-            };
-            let open = session.font()?;
-            open.font.features += &format!("\n# {kind}\nlookup {lookup} {{\n}} {lookup};\n");
-            if let Some(tag) = feature {
-                open.font.features += &format!("feature {tag} {{\n    lookup {lookup};\n}} {tag};\n");
+            if !crate::lookups::KINDS.contains(&kind.as_str()) {
+                return Err(format!("unknown lookup type {kind}"));
             }
+            let flags = lookup_flags(arg(2));
+            let features = fsl_arg(arg(3));
+            let after = arg(4).map(s);
+            let open = session.font()?;
+            if open.font.lookups.iter().any(|l| l.name == lookup) {
+                return Err(format!("a lookup named {lookup} already exists"));
+            }
+            let at = after.and_then(|a| open.font.lookups.iter().position(|l| l.name == a)).map_or(open.font.lookups.len(), |i| i + 1);
+            open.font.lookups.insert(at, crate::lookups::Lookup { name: lookup, kind, flags, features, ..Default::default() });
+            crate::lookups::sync(&mut open.font);
             open.changed = true;
             Ok(Value::Void)
         }
-        "AddLookupSubtable" | "MergeLookupSubtables" | "RemoveLookupSubtable" | "MergeLookups" | "SetFeatureList" | "AddAnchorClass" | "RemoveAnchorClass" | "AddSizeFeature" | "AddATT" | "DefaultATT" | "RemoveATT" => Ok(Value::Void),
+        "AddLookupSubtable" => {
+            let (lookup, sub, after) = (arg(0).map(s).unwrap_or_default(), arg(1).map(s).unwrap_or_default(), arg(2).map(s));
+            let open = session.font()?;
+            if crate::lookups::find_subtable(&open.font.lookups, &sub).is_some() {
+                return Err(format!("a subtable named {sub} already exists"));
+            }
+            let lk = open.font.lookups.iter_mut().find(|l| l.name == lookup).ok_or_else(|| format!("no lookup named {lookup}"))?;
+            let at = after.and_then(|a| lk.subtables.iter().position(|t| t.name == a)).map_or(lk.subtables.len(), |i| i + 1);
+            lk.subtables.insert(at, crate::lookups::Subtable { name: sub, ..Default::default() });
+            open.changed = true;
+            Ok(Value::Void)
+        }
+        "RemoveLookupSubtable" => {
+            let sub = arg(0).map(s).unwrap_or_default();
+            let open = session.font()?;
+            let (l, t) = crate::lookups::find_subtable(&open.font.lookups, &sub).ok_or_else(|| format!("no subtable named {sub}"))?;
+            open.font.lookups[l].subtables.remove(t);
+            crate::lookups::sync(&mut open.font);
+            Ok(Value::Void)
+        }
+        "MergeLookupSubtables" => {
+            let (into, from) = (arg(0).map(s).unwrap_or_default(), arg(1).map(s).unwrap_or_default());
+            let open = session.font()?;
+            let ls = &mut open.font.lookups;
+            let (fl, ft) = crate::lookups::find_subtable(ls, &from).ok_or_else(|| format!("no subtable named {from}"))?;
+            let (il, _) = crate::lookups::find_subtable(ls, &into).ok_or_else(|| format!("no subtable named {into}"))?;
+            if fl != il {
+                return Err("the subtables are in different lookups".into());
+            }
+            let moved = ls[fl].subtables.remove(ft);
+            let (_, it) = crate::lookups::find_subtable(ls, &into).unwrap();
+            ls[il].subtables[it].rules.extend(moved.rules);
+            ls[il].subtables[it].anchor_classes.extend(moved.anchor_classes);
+            crate::lookups::sync(&mut open.font);
+            Ok(Value::Void)
+        }
+        "MergeLookups" => {
+            let (into, from) = (arg(0).map(s).unwrap_or_default(), arg(1).map(s).unwrap_or_default());
+            let open = session.font()?;
+            let ls = &mut open.font.lookups;
+            let j = ls.iter().position(|l| l.name == from).ok_or_else(|| format!("no lookup named {from}"))?;
+            let i = ls.iter().position(|l| l.name == into).ok_or_else(|| format!("no lookup named {into}"))?;
+            if ls[i].kind != ls[j].kind {
+                return Err("the lookups have different types".into());
+            }
+            let moved = ls.remove(j);
+            let i = ls.iter().position(|l| l.name == into).unwrap();
+            ls[i].subtables.extend(moved.subtables);
+            crate::lookups::sync(&mut open.font);
+            Ok(Value::Void)
+        }
+        "SetFeatureList" => {
+            let lookup = arg(0).map(s).unwrap_or_default();
+            let features = fsl_arg(arg(1));
+            let open = session.font()?;
+            open.font.lookups.iter_mut().find(|l| l.name == lookup).ok_or_else(|| format!("no lookup named {lookup}"))?.features = features;
+            crate::lookups::sync(&mut open.font);
+            Ok(Value::Void)
+        }
+        "LookupStoreLigatureInAfm" => {
+            let (lookup, store) = (arg(0).map(s).unwrap_or_default(), n(arg(1), 0.0) != 0.0);
+            let open = session.font()?;
+            open.font.lookups.iter_mut().find(|l| l.name == lookup).ok_or_else(|| format!("no lookup named {lookup}"))?.store_in_afm = store;
+            Ok(Value::Void)
+        }
+        "AddAnchorClass" => {
+            let (class, sub) = (arg(0).map(s).unwrap_or_default(), arg(1).map(s).unwrap_or_default());
+            let open = session.font()?;
+            let (l, t) = crate::lookups::find_subtable(&open.font.lookups, &sub).ok_or_else(|| format!("no subtable named {sub}"))?;
+            open.font.lookups[l].subtables[t].anchor_classes.push(class);
+            Ok(Value::Void)
+        }
+        "RemoveAnchorClass" => {
+            let class = arg(0).map(s).unwrap_or_default();
+            let open = session.font()?;
+            open.font.lookups.iter_mut().flat_map(|l| l.subtables.iter_mut()).for_each(|t| t.anchor_classes.retain(|a| *a != class));
+            open.font.glyphs.iter_mut().for_each(|g| g.anchors.retain(|a| a.name.trim_start_matches('_') != class));
+            Ok(Value::Void)
+        }
+        "AddSizeFeature" => {
+            // Design size in points, then optionally the range, style id and menu names.
+            let open = session.font()?;
+            let v = plist::Value::Array(a.iter().map(|x| match x {
+                Value::Arr(names) => plist::Value::Array(names.iter().map(|e| match e {
+                    Value::Arr(p) => plist::Value::Array(p.iter().map(|q| match q {
+                        Value::Str(t) => plist::Value::String(t.clone()),
+                        other => plist::Value::Integer(other.as_i64().unwrap_or(0).into()),
+                    }).collect()),
+                    other => plist::Value::String(other.text()),
+                }).collect()),
+                other => plist::Value::Real(other.as_f64().unwrap_or(0.0)),
+            }).collect());
+            open.font.extra.lib.insert(format!("{}size_feature", crate::ufo::ATTR_PREFIX), v);
+            crate::lookups::sync(&mut open.font);
+            Ok(Value::Void)
+        }
+        "AddATT" => Err("This scripting function no longer works, replaced by AddPosSub.".into()),
+        "DefaultATT" => Err("This scripting function no longer works.".into()),
+        "RemoveATT" => Err("This scripting function no longer works. Try RemoveLookupSubtable or RemovePosSub.".into()),
         "CheckForAnchorClass" => {
             let class = arg(0).map(s).unwrap_or_default();
-            Ok(Value::Int(session.font()?.font.glyphs.iter().any(|g| g.anchors.iter().any(|a| a.name.trim_start_matches('_') == class)) as i64))
+            let font = &session.font()?.font;
+            Ok(Value::Int((crate::lookups::anchor_subtable(&font.lookups, &class).is_some() || font.glyphs.iter().any(|g| g.anchors.iter().any(|a| a.name.trim_start_matches('_') == class))) as i64))
         }
         "RemoveLookup" => {
             let lookup = arg(0).map(s).unwrap_or_default();
             let open = session.font()?;
-            let fea = &open.font.features;
-            if let (Some(start), Some(end)) = (fea.find(&format!("lookup {lookup} {{")), fea.find(&format!("}} {lookup};"))) {
-                let end = end + lookup.len() + 3;
-                open.font.features = format!("{}{}", &fea[..start], &fea[end.min(fea.len())..]);
+            let before = open.font.lookups.len();
+            open.font.lookups.retain(|l| l.name != lookup);
+            if open.font.lookups.len() == before {
+                let fea = &open.font.features;
+                match (fea.find(&format!("lookup {lookup} {{")), fea.find(&format!("}} {lookup};"))) {
+                    (Some(start), Some(end)) => {
+                        let end = end + lookup.len() + 3;
+                        open.font.features = format!("{}{}", &fea[..start], &fea[end.min(fea.len())..]);
+                    }
+                    _ => return Err(format!("no lookup named {lookup}")),
+                }
             }
+            crate::lookups::sync(&mut open.font);
             Ok(Value::Void)
         }
         "AddPosSub" => {
-            // A single substitution: the selected glyph by the given one.
-            let (lookup, with) = (arg(0).map(s).unwrap_or_default(), arg(1).map(s).unwrap_or_default());
+            let sub = arg(0).map(s).unwrap_or_default();
             let (open, i) = one(session)?;
-            let rule = format!("    sub {} by {with};\n", open.font.glyphs[i].name);
-            let close = format!("}} {lookup};");
-            match open.font.features.find(&close) {
-                Some(at) => open.font.features.insert_str(at, &rule),
-                None => open.font.features += &format!("lookup {lookup} {{\n{rule}}} {lookup};\n"),
-            }
+            let me = open.font.glyphs[i].name.clone();
+            let (l, t) = crate::lookups::find_subtable(&open.font.lookups, &sub).ok_or_else(|| format!("no subtable named {sub}"))?;
+            let names = |k: usize| -> Vec<String> { a.iter().skip(k).flat_map(|v| s(v).split_whitespace().map(str::to_string).collect::<Vec<_>>()).collect() };
+            let nums = |k: usize| -> [i32; 4] { [0, 1, 2, 3].map(|j| a.get(k + j).and_then(Value::as_f64).unwrap_or(0.0) as i32) };
+            use crate::lookups::Rule;
+            let rule = match open.font.lookups[l].kind.as_str() {
+                "gsub_single" => Rule::Single { glyph: me, by: names(1).into_iter().next().ok_or("a replacement glyph is needed")? },
+                "gsub_multiple" => Rule::Multiple { glyph: me, by: names(1) },
+                "gsub_alternate" => Rule::Alternate { glyph: me, alternates: names(1) },
+                "gsub_ligature" => Rule::Ligature { glyph: me, parts: names(1) },
+                "gpos_single" => Rule::Position { glyph: me, value: nums(1) },
+                "gpos_pair" => Rule::Pair { glyph: me, other: arg(1).map(s).unwrap_or_default(), first: nums(2), second: nums(6) },
+                other => return Err(format!("{other} lookups do not take glyph entries")),
+            };
+            open.font.lookups[l].subtables[t].rules.push(rule);
+            crate::lookups::sync(&mut open.font);
             open.changed = true;
             Ok(Value::Void)
         }
         "RemovePosSub" => {
+            let sub = arg(0).map(s).unwrap_or_default();
             let (open, i) = one(session)?;
-            let glyph = open.font.glyphs[i].name.clone();
-            open.font.features = open.font.features.lines().filter(|l| !l.trim_start().starts_with(&format!("sub {glyph} "))).map(|l| format!("{l}\n")).collect();
+            let me = open.font.glyphs[i].name.clone();
+            open.font.lookups.iter_mut().flat_map(|l| l.subtables.iter_mut()).filter(|t| sub == "*" || t.name == sub).for_each(|t| t.rules.retain(|r| r.glyph() != me));
+            crate::lookups::sync(&mut open.font);
             Ok(Value::Void)
         }
         "GetPosSub" => {
+            use crate::lookups::Rule;
+            let sub = arg(0).map(s).unwrap_or_default();
             let (open, i) = one(session)?;
-            let glyph = open.font.glyphs[i].name.clone();
-            Ok(Value::Arr(open.font.features.lines().filter(|l| l.trim_start().starts_with(&format!("sub {glyph} "))).map(|l| Value::Str(l.trim().to_string())).collect()))
+            let me = open.font.glyphs[i].name.clone();
+            let out = open
+                .font
+                .lookups
+                .iter()
+                .flat_map(|l| l.subtables.iter())
+                .filter(|t| sub == "*" || t.name == sub)
+                .flat_map(|t| t.rules.iter().filter(|r| r.glyph() == me).map(move |r| (t.name.clone(), r)))
+                .map(|(name, r)| {
+                    let mut v = vec![Value::Str(name)];
+                    let strs = |x: &[String]| x.iter().cloned().map(Value::Str).collect::<Vec<_>>();
+                    match r {
+                        Rule::Single { by, .. } => v.extend([Value::Str("Substitution".into()), Value::Str(by.clone())]),
+                        Rule::Multiple { by, .. } => v.extend(std::iter::once(Value::Str("MultSubs".into())).chain(strs(by))),
+                        Rule::Alternate { alternates, .. } => v.extend(std::iter::once(Value::Str("AltSubs".into())).chain(strs(alternates))),
+                        Rule::Ligature { parts, .. } => v.extend(std::iter::once(Value::Str("Ligature".into())).chain(strs(parts))),
+                        Rule::Position { value, .. } => v.extend(std::iter::once(Value::Str("Position".into())).chain(value.iter().map(|x| Value::Int(*x as i64)))),
+                        Rule::Pair { other, first, second, .. } => v.extend([Value::Str("Pair".into()), Value::Str(other.clone())].into_iter().chain(first.iter().chain(second).map(|x| Value::Int(*x as i64)))),
+                    }
+                    Value::Arr(v)
+                })
+                .collect();
+            Ok(Value::Arr(out))
         }
         "AddAnchorPoint" => {
             let (class, kind, x, y) = (arg(0).map(s).unwrap_or_default(), arg(1).map(s).unwrap_or_default(), n(arg(2), 0.0) as f32, n(arg(3), 0.0) as f32);
@@ -1088,7 +1476,32 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             open.changed = true;
             Ok(Value::Void)
         }
-        "BuildDuplicate" => each(session, |_, _, _| Ok(())),
+        "BuildDuplicate" => {
+            // A glyph whose character is a canonical duplicate of another
+            // (Ohm of Omega, Angstrom of Aring) becomes a reference to it.
+            let open = session.font()?;
+            let snapshot = open.font.clone();
+            let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+            for i in selected(open) {
+                let Some(c) = snapshot.glyphs[i].unicode() else { continue };
+                let decomposed = nfd.normalize(&c.to_string()).into_owned();
+                let recomposed = icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&decomposed).into_owned();
+                let mut chars = recomposed.chars();
+                let (Some(d), None) = (chars.next(), chars.next()) else { continue };
+                if d == c {
+                    continue;
+                }
+                if let Some(j) = snapshot.index_of_char(d) {
+                    let g = &mut open.font.glyphs[i];
+                    g.contours.clear();
+                    g.components = vec![crate::font::Component { base: snapshot.glyphs[j].name.clone(), transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }];
+                    g.advance = snapshot.glyphs[j].advance;
+                    g.edited = true;
+                }
+            }
+            open.changed = true;
+            Ok(Value::Void)
+        }
         "ReplaceWithReference" => {
             // Glyphs whose outlines equal another's become references to it.
             let open = session.font()?;
@@ -1111,7 +1524,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             let other = crate::open(arg(1).map(s).ok_or("InterpolateFonts needs a file")?).map_err(|e| e.to_string())?;
             let (made, _) = crate::compare::interpolate(&session.font()?.font, &other, t);
             let len = made.glyphs.len();
-            session.fonts.push(Open { font: made, selected: vec![false; len], changed: true, vars: Default::default() });
+            session.fonts.push(Open { font: made, selected: vec![false; len], changed: true, vars: Default::default(), mm_normal: None });
             session.current = Some(session.fonts.len() - 1);
             Ok(Value::Void)
         }
@@ -1134,7 +1547,31 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             }
             Ok(Value::Void)
         }
-        "DontAutoHint" | "bDontAutoHint" | "ClearGlyphCounterMasks" | "SetGlyphCounterMask" | "ReplaceGlyphCounterMasks" | "ClearCharCounterMasks" | "SetCharCounterMask" | "ReplaceCharCounterMasks" => Ok(Value::Void),
+        "DontAutoHint" | "bDontAutoHint" | "ClearGlyphCounterMasks" | "SetGlyphCounterMask" | "ReplaceGlyphCounterMasks" | "ClearCharCounterMasks" | "SetCharCounterMask" | "ReplaceCharCounterMasks" => {
+            // Hint settings FontForge keeps per glyph, in the glyph lib.
+            let key = |k: &str| format!("{}{k}", crate::ufo::ATTR_PREFIX);
+            let args: Vec<plist::Value> = a.iter().map(|v| match v {
+                Value::Arr(x) => plist::Value::Array(x.iter().map(|y| plist::Value::Integer(y.as_i64().unwrap_or(0).into())).collect()),
+                other => plist::Value::Integer(other.as_i64().unwrap_or(0).into()),
+            }).collect();
+            let name = name.to_string();
+            each(session, move |_, g, _| {
+                match name.as_str() {
+                    "DontAutoHint" | "bDontAutoHint" => drop(g.lib.insert(key("manualHints"), plist::Value::Boolean(true))),
+                    n if n.starts_with("Clear") => drop(g.lib.remove(&key("counterMasks"))),
+                    n if n.starts_with("Replace") => drop(g.lib.insert(key("counterMasks"), plist::Value::Array(args.clone()))),
+                    _ => {
+                        // SetGlyphCounterMask(index, hint numbers...)
+                        let mut masks = g.lib.get(&key("counterMasks")).and_then(plist::Value::as_array).cloned().unwrap_or_default();
+                        let at = args.first().and_then(plist::Value::as_signed_integer).unwrap_or(0).max(0) as usize;
+                        masks.resize(masks.len().max(at + 1), plist::Value::Array(Vec::new()));
+                        masks[at] = plist::Value::Array(args[1..].to_vec());
+                        g.lib.insert(key("counterMasks"), plist::Value::Array(masks));
+                    }
+                }
+                Ok(())
+            })
+        }
         "AddHHint" | "AddVHint" | "AddDHint" => {
             let (at, w) = (n(arg(0), 0.0) as f32, n(arg(1), 0.0) as f32);
             let horizontal = name == "AddHHint";
@@ -1244,7 +1681,11 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
 
         // ---- metrics and kerning ----
-        "SelectBitmap" => Ok(Value::Void),
+        "SelectBitmap" => {
+            let size = n(arg(0), -1.0) as i64;
+            session.globals.insert("_bitmap".into(), Value::Int(size));
+            Ok(Value::Void)
+        }
         "SetWidth" | "SetVWidth" | "SetLBearing" | "SetRBearing" => {
             let (v, rel) = (n(arg(0), 0.0) as f32, n(arg(1), 0.0) != 0.0);
             each(session, move |f, g, _| {
@@ -1322,10 +1763,75 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
 
         // ---- Multiple Master and CID ----
-        "MMInstanceNames" | "MMAxisNames" => Ok(Value::Arr(Vec::new())),
-        "MMAxisBounds" => Ok(Value::Arr(vec![Value::Int(0), Value::Int(0), Value::Int(0)])),
-        "MMWeightedName" => Ok(Value::Str(session.font()?.font.info.postscript_name.clone())),
-        "MMChangeInstance" | "MMChangeWeight" | "MMBlendToNewFont" => Err("the current font is not a Multiple Master font".into()),
+        "MMInstanceNames" | "MMAxisNames" | "MMAxisBounds" | "MMWeightedName" | "MMChangeInstance" | "MMChangeWeight" | "MMBlendToNewFont" => {
+            let open = session.font()?;
+            // While a master is being edited, the MM set lives on the normal font.
+            let normal: &mut Font = match &mut open.mm_normal {
+                Some((n, _)) => n,
+                None => &mut open.font,
+            };
+            let mm = normal.mm.as_mut().ok_or("Not a multiple master font")?;
+            match name {
+                "MMInstanceNames" => Ok(Value::Arr(mm.masters.iter().map(|m| Value::Str(m.info.postscript_name.clone())).collect())),
+                "MMAxisNames" => Ok(Value::Arr(mm.family.axes.iter().map(|a| Value::Str(a.name.clone())).collect())),
+                "MMAxisBounds" => {
+                    let axis = n(arg(0), 0.0) as i64;
+                    if axis < 0 || axis as usize >= mm.family.axes.len() {
+                        return Err("Axis out of range".into());
+                    }
+                    let (lo, def, hi) = mm.axis_bounds(axis as usize);
+                    Ok(Value::Arr([lo, def, hi].iter().map(|v| Value::Int((*v as f64 * 65536.0).round() as i64)).collect()))
+                }
+                "MMWeightedName" => Ok(Value::Str(normal.info.postscript_name.clone())),
+                "MMChangeInstance" => {
+                    let target = match arg(0) {
+                        Some(Value::Str(t)) if *t == normal.info.postscript_name => -1,
+                        Some(Value::Str(t)) => mm.masters.iter().position(|m| m.info.postscript_name == *t).ok_or_else(|| format!("No instance named {t}"))? as i64,
+                        other => n(other, -1.0) as i64,
+                    };
+                    if target >= mm.masters.len() as i64 {
+                        return Err("Mutilple Master instance index out of bounds".into());
+                    }
+                    // Put back the master being edited, then take out the new one.
+                    if let Some((back, at)) = open.mm_normal.take() {
+                        let edited = std::mem::replace(&mut open.font, *back);
+                        open.font.mm.as_mut().unwrap().masters[at] = edited;
+                    }
+                    if target >= 0 {
+                        let master = open.font.mm.as_ref().unwrap().masters[target as usize].clone();
+                        let normal = std::mem::replace(&mut open.font, master);
+                        open.mm_normal = Some((Box::new(normal), target as usize));
+                    }
+                    open.selected = vec![false; open.font.glyphs.len()];
+                    Ok(Value::Void)
+                }
+                _ => {
+                    let design: Vec<f32> = match arg(0) {
+                        Some(Value::Arr(v)) => v.iter().map(|x| match x {
+                            Value::Int(i) => *i as f32 / 65536.0,
+                            other => other.as_f64().unwrap_or(0.0) as f32,
+                        }).collect(),
+                        _ => return Err("Bad argument type".into()),
+                    };
+                    let glyphs = mm.reblend(&design)?;
+                    let blended = normal.glyphs.len() == glyphs.len();
+                    if name == "MMBlendToNewFont" {
+                        let mut made = normal.clone();
+                        made.glyphs = glyphs;
+                        made.mm = None;
+                        made.reindex();
+                        let len = made.glyphs.len();
+                        session.fonts.push(Open { font: made, selected: vec![false; len], changed: true, vars: Default::default(), mm_normal: None });
+                        session.current = Some(session.fonts.len() - 1);
+                    } else if blended {
+                        normal.glyphs = glyphs;
+                        normal.reindex();
+                        open.changed = true;
+                    }
+                    Ok(Value::Void)
+                }
+            }
+        }
         "ConvertToCID" | "ConvertByCMap" => {
             let (registry, ordering, supplement) = (arg(0).map(s).unwrap_or_else(|| "Adobe".into()), arg(1).map(s).unwrap_or_else(|| "Identity".into()), n(arg(2), 0.0) as i32);
             let open = session.font()?;
@@ -1337,7 +1843,14 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             });
             Ok(Value::Void)
         }
-        "CIDChangeSubFont" => Ok(Value::Void),
+        "CIDChangeSubFont" => {
+            let sub = arg(0).map(s).unwrap_or_default();
+            let open = session.font()?;
+            let cid = open.font.cid.as_ref().ok_or("not a CID-keyed font")?;
+            let i = cid.fds.iter().position(|f| *f == sub).ok_or_else(|| format!("no subfont named {sub}"))?;
+            open.vars.insert("@cidsubfont".into(), Value::Int(i as i64));
+            Ok(Value::Void)
+        }
         "CIDFlatten" | "CIDFlattenByCMap" => {
             session.font()?.font.cid = None;
             Ok(Value::Void)
@@ -1430,84 +1943,149 @@ fn mirror(c: char) -> char {
     }
 }
 
-/// NonLinearTransform's expressions: x, y, numbers, + - * / ^, parentheses,
-/// and sin cos tan log exp sqrt abs.
-fn nl_eval(e: &str, x: f64, y: f64) -> Result<f64, String> {
-    let toks: Vec<String> = {
-        let mut v = Vec::new();
-        let mut cur = String::new();
-        e.chars().for_each(|c| {
-            if "+-*/^()".contains(c) || c.is_whitespace() {
-                if !cur.is_empty() {
-                    v.push(std::mem::take(&mut cur));
-                }
-                if !c.is_whitespace() {
-                    v.push(c.to_string());
-                }
-            } else {
-                cur.push(c);
-            }
-        });
-        if !cur.is_empty() {
-            v.push(cur);
+
+/// maxp limits by SetMaxpValue's names, as indices into `Programs::limits`.
+fn maxp_index(name: &str) -> Option<usize> {
+    ["Zones", "TwilightPntCnt", "StorageCnt", "FDEFs", "IDEFs", "MaxStackDepth"].iter().position(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// SetOS2Value's names: model fields, or fontinfo keys for the rest.
+const OS2_INFO: [(&str, &str); 13] = [
+    ("Width", "openTypeOS2WidthClass"),
+    ("VendorID", "openTypeOS2VendorID"),
+    ("SubXSize", "openTypeOS2SubscriptXSize"),
+    ("SubYSize", "openTypeOS2SubscriptYSize"),
+    ("SubXOffset", "openTypeOS2SubscriptXOffset"),
+    ("SubYOffset", "openTypeOS2SubscriptYOffset"),
+    ("SupXSize", "openTypeOS2SuperscriptXSize"),
+    ("SupYSize", "openTypeOS2SuperscriptYSize"),
+    ("SupXOffset", "openTypeOS2SuperscriptXOffset"),
+    ("SupYOffset", "openTypeOS2SuperscriptYOffset"),
+    ("StrikeOutSize", "openTypeOS2StrikeoutSize"),
+    ("StrikeOutPos", "openTypeOS2StrikeoutPosition"),
+    ("FSType", "openTypeOS2Type"),
+];
+
+fn set_os2(font: &mut Font, name: &str, v: Value) -> Result<(), String> {
+    let x = v.as_f64().unwrap_or(0.0) as f32;
+    let mut info = font.info.clone();
+    match name.to_ascii_lowercase().as_str() {
+        "weight" => info.weight_class = x,
+        "winascent" => info.win_ascent = x,
+        "windescent" => info.win_descent = x,
+        "typoascent" => info.typo_ascender = x,
+        "typodescent" => info.typo_descender = x,
+        "typolinegap" => info.typo_line_gap = x,
+        "hheadascent" => info.hhea_ascender = x,
+        "hheaddescent" => info.hhea_descender = x,
+        "hheadlinegap" => info.hhea_line_gap = x,
+        "vheadlinegap" => info.vhea = Some({
+            let mut h = info.vhea.unwrap_or([info.units_per_em / 2.0, -info.units_per_em / 2.0, 0.0]);
+            h[2] = x;
+            h
+        }),
+        "capheight" => info.cap_height = x,
+        "xheight" => info.x_height = x,
+        "usetypometrics" => info.use_typo_metrics = x != 0.0,
+        // Fontworks keeps absolute values; offsets were applied when read.
+        n if n.ends_with("isoffset") => {}
+        "ibmfamily" => {
+            let c = x as i64;
+            crate::fontinfo::set(font, "openTypeOS2FamilyClass", Some(plist::Value::Array(vec![plist::Value::Integer((c >> 8).into()), plist::Value::Integer((c & 255).into())])));
         }
-        v
-    };
-    fn expr(t: &[String], i: &mut usize, x: f64, y: f64) -> Result<f64, String> {
-        let mut v = term(t, i, x, y)?;
-        while *i < t.len() && (t[*i] == "+" || t[*i] == "-") {
-            let op = t[*i].clone();
-            *i += 1;
-            let r = term(t, i, x, y)?;
-            v = if op == "+" { v + r } else { v - r };
+        "panose" => {
+            let Value::Arr(p) = v else { return Err("Panose needs an array".into()) };
+            crate::fontinfo::set(font, "openTypeOS2Panose", Some(plist::Value::Array(p.iter().map(|x| plist::Value::Integer(x.as_i64().unwrap_or(0).into())).collect())));
         }
-        Ok(v)
+        n => {
+            let (_, key) = OS2_INFO.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).ok_or_else(|| format!("unknown OS/2 value {name}"))?;
+            let value = match (*key, &v) {
+                ("openTypeOS2VendorID", Value::Str(t)) => plist::Value::String(t.chars().take(4).collect()),
+                ("openTypeOS2Type", _) => plist::Value::Array((0..16).filter(|b| (x as i64) >> b & 1 == 1).map(|b| plist::Value::Integer(b.into())).collect()),
+                _ => plist::Value::Integer((x.round() as i64).into()),
+            };
+            crate::fontinfo::set(font, key, Some(value));
+            return Ok(());
+        }
     }
-    fn term(t: &[String], i: &mut usize, x: f64, y: f64) -> Result<f64, String> {
-        let mut v = power(t, i, x, y)?;
-        while *i < t.len() && (t[*i] == "*" || t[*i] == "/") {
-            let op = t[*i].clone();
-            *i += 1;
-            let r = power(t, i, x, y)?;
-            v = if op == "*" { v * r } else { v / r };
-        }
-        Ok(v)
-    }
-    fn power(t: &[String], i: &mut usize, x: f64, y: f64) -> Result<f64, String> {
-        let b = atom(t, i, x, y)?;
-        if *i < t.len() && t[*i] == "^" {
-            *i += 1;
-            return Ok(b.powf(power(t, i, x, y)?));
-        }
-        Ok(b)
-    }
-    fn atom(t: &[String], i: &mut usize, x: f64, y: f64) -> Result<f64, String> {
-        let tok = t.get(*i).ok_or("incomplete expression")?.clone();
-        *i += 1;
-        Ok(match tok.as_str() {
-            "x" => x,
-            "y" => y,
-            "-" => -atom(t, i, x, y)?,
-            "(" => {
-                let v = expr(t, i, x, y)?;
-                *i += 1;
-                v
+    font.set_info(info);
+    Ok(())
+}
+
+fn get_os2(font: &Font, name: &str) -> R {
+    let i = &font.info;
+    let num = |v: f32| Value::Int(v.round() as i64);
+    Ok(match name.to_ascii_lowercase().as_str() {
+        "weight" => num(i.weight_class),
+        "winascent" => num(i.win_ascent),
+        "windescent" => num(i.win_descent),
+        "typoascent" => num(i.typo_ascender),
+        "typodescent" => num(i.typo_descender),
+        "typolinegap" => num(i.typo_line_gap),
+        "hheadascent" => num(i.hhea_ascender),
+        "hheaddescent" => num(i.hhea_descender),
+        "hheadlinegap" => num(i.hhea_line_gap),
+        "vheadlinegap" => num(i.vhea.map_or(0.0, |v| v[2])),
+        "capheight" => num(i.cap_height),
+        "xheight" => num(i.x_height),
+        "usetypometrics" => Value::Int(i.use_typo_metrics as i64),
+        n if n.ends_with("isoffset") => Value::Int(0),
+        "ibmfamily" => match crate::fontinfo::get(font, "openTypeOS2FamilyClass") {
+            Some(plist::Value::Array(v)) => Value::Int(v.first().and_then(plist::Value::as_signed_integer).unwrap_or(0) << 8 | v.get(1).and_then(plist::Value::as_signed_integer).unwrap_or(0)),
+            _ => Value::Int(0),
+        },
+        "panose" => match crate::fontinfo::get(font, "openTypeOS2Panose") {
+            Some(plist::Value::Array(v)) => Value::Arr(v.iter().map(|x| Value::Int(x.as_signed_integer().unwrap_or(0))).collect()),
+            _ => Value::Arr(vec![Value::Int(0); 10]),
+        },
+        n => {
+            let (_, key) = OS2_INFO.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).ok_or_else(|| format!("unknown OS/2 value {name}"))?;
+            match crate::fontinfo::get(font, key) {
+                Some(plist::Value::String(t)) => Value::Str(t),
+                Some(plist::Value::Array(bits)) => Value::Int(bits.iter().filter_map(plist::Value::as_signed_integer).fold(0, |a, b| a | 1 << b)),
+                Some(v) => Value::Int(v.as_signed_integer().unwrap_or(0)),
+                None => Value::Int(if *key == "openTypeOS2Type" { 8 } else if *key == "openTypeOS2WidthClass" { 5 } else { 0 }),
             }
-            f @ ("sin" | "cos" | "tan" | "log" | "exp" | "sqrt" | "abs") => {
-                let v = atom(t, i, x, y)?;
-                match f {
-                    "sin" => v.sin(),
-                    "cos" => v.cos(),
-                    "tan" => v.tan(),
-                    "log" => v.ln(),
-                    "exp" => v.exp(),
-                    "sqrt" => v.sqrt(),
-                    _ => v.abs(),
-                }
-            }
-            n => n.parse().map_err(|_| format!("unknown term {n}"))?,
+        }
+    })
+}
+
+/// AddLookup's flags: FontForge's bits (1 right to left, 2 ignore bases,
+/// 4 ignore ligatures, 8 ignore marks) or an array of flag names.
+fn lookup_flags(v: Option<&Value>) -> Vec<String> {
+    match v {
+        Some(Value::Arr(a)) => a.iter().map(s).collect(),
+        Some(Value::Str(t)) if !t.is_empty() => vec![t.clone()],
+        Some(x) => {
+            let bits = x.as_i64().unwrap_or(0);
+            crate::lookups::FLAGS.iter().enumerate().filter(|(i, _)| bits >> i & 1 == 1).map(|(_, f)| f.to_string()).collect()
+        }
+        None => Vec::new(),
+    }
+}
+
+/// A feature-script-language array: [[tag, [[script, [langs]]...]]...].
+fn fsl_arg(v: Option<&Value>) -> Vec<(String, Vec<(String, Vec<String>)>)> {
+    let Some(Value::Arr(fs)) = v else { return Vec::new() };
+    fs.iter()
+        .filter_map(|f| {
+            let Value::Arr(f) = f else { return None };
+            let scripts = match f.get(1) {
+                Some(Value::Arr(sc)) => sc
+                    .iter()
+                    .filter_map(|x| {
+                        let Value::Arr(x) = x else { return None };
+                        let langs = match x.get(1) {
+                            Some(Value::Arr(l)) => l.iter().map(s).collect(),
+                            Some(other) => vec![s(other)],
+                            None => vec!["dflt".to_string()],
+                        };
+                        Some((s(x.first()?), langs))
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            Some((s(f.first()?), scripts))
         })
-    }
-    let mut i = 0;
-    expr(&toks, &mut i, x, y)
+        .collect()
 }

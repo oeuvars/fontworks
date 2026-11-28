@@ -225,6 +225,9 @@ pub struct Font {
     /// into `features` between markers by [`crate::lookups::sync`].
     pub lookups: Vec<crate::lookups::Lookup>,
     pub extra: Extra,
+    /// Masters and axes when the font is a Multiple Master; the glyphs
+    /// are then their blend.
+    pub mm: Option<Box<crate::mm::Mm>>,
     index: HashMap<String, usize>,
 }
 
@@ -247,7 +250,7 @@ impl Font {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(info: Info, features: String, glyphs: Vec<Glyph>, path: PathBuf, format: Format, source: Source, kerning: Kerning) -> Self {
         let index = glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-        Font { metrics: info.metrics(), info, features, glyphs, path, collection: None, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), cid: None, strikes: Default::default(), layers: Vec::new(), lookups: Vec::new(), extra: Extra::default(), index }
+        Font { metrics: info.metrics(), info, features, glyphs, path, collection: None, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), cid: None, strikes: Default::default(), layers: Vec::new(), lookups: Vec::new(), extra: Extra::default(), mm: None, index }
     }
 
     /// A new, empty font with the basic Latin letters, figures and space,

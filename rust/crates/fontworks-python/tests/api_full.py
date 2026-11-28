@@ -39,6 +39,7 @@ f.addLookupSubtable("marks", "marks-1")
 f.addAnchorClass("marks-1", "top")
 assert f.getSubtableOfAnchor("top") == "marks-1"
 f.buildOrReplaceAALTFeatures()
+f.size_feature = (10.0, 8.0, 14.0, 1, ((0x409, "Text"),))
 assert "aalt" in f.gsub_lookups
 
 f.generate(out + "/full.ttf")
@@ -49,7 +50,7 @@ assert back.os2_fstype == 4 and back.upos == -120 and back.os2_subxsize == 600, 
 assert back.gasp == ((8, ("antialias",)), (65535, ("gridfit", "antialias"))), back.gasp
 assert back.getTableData("TEST") == b"hello"
 gsub, gpos = back.getTableData("GSUB"), back.getTableData("GPOS")
-assert gsub is not None and b"liga" in gsub and b"smcp" in gsub and b"calt" in gsub and b"aalt" in gsub
+assert gsub is not None and b"liga" in gsub and b"smcp" in gsub and b"calt" in gsub and b"aalt" in gsub and b"size" in gpos
 assert gpos is not None and b"kern" in gpos
 
 # Attributes kept through a UFO save: comment, glyph class, persistent.

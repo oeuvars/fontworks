@@ -25,6 +25,7 @@ pub mod kerning;
 pub mod layout;
 pub mod legacy;
 pub mod lookups;
+pub mod mm;
 pub mod geometry;
 pub mod fontinfo;
 pub mod mac;

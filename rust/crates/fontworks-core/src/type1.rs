@@ -402,6 +402,7 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
         ..Default::default()
     };
     font.set_info(info);
+    font.mm = crate::mm::from_type1(&font, &data).map(Box::new);
     Ok(font)
 }
 

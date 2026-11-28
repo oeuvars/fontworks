@@ -313,13 +313,43 @@ pub fn strip(features: &str) -> String {
 pub fn sync(font: &mut Font) {
     let rest = strip(&font.features);
     let marks = mark_classes(font);
-    let text = to_fea(&font.lookups, &marks);
+    let text = to_fea(&font.lookups, &marks) + size_feature(font).as_str();
     font.features = if text.is_empty() {
         rest
     } else {
         let sep = if rest.is_empty() || rest.ends_with('\n') { "" } else { "\n" };
         format!("{rest}{sep}{BEGIN}\n{text}{END}\n")
     };
+}
+
+/// The `size` feature from the design size FontForge's AddSizeFeature
+/// and `font.size_feature` (or `design_size`) set: sizes in points,
+/// written in decipoints.
+fn size_feature(font: &Font) -> String {
+    let get = |k: &str| font.extra.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
+    let num = |v: Option<&plist::Value>| v.and_then(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64))).unwrap_or(0.0);
+    let (design, rest) = match get("size_feature").and_then(plist::Value::as_array) {
+        Some(a) if !a.is_empty() => (num(a.first()), a[1..].to_vec()),
+        _ => (num(get("design_size")), Vec::new()),
+    };
+    if design <= 0.0 {
+        return String::new();
+    }
+    let dp = |p: f64| (p * 10.0).round() as i64;
+    let mut out = String::from("feature size {\n");
+    if rest.len() >= 3 {
+        let (bottom, top, style) = (num(rest.first()), num(rest.get(1)), num(rest.get(2)) as i64);
+        out += &format!("    parameters {} {style} {} {};\n", dp(design), dp(bottom), dp(top));
+        rest.get(3).and_then(plist::Value::as_array).into_iter().flatten().filter_map(plist::Value::as_array).for_each(|e| {
+            let lang = e.first().and_then(|l| l.as_signed_integer()).unwrap_or(0x409);
+            if let Some(name) = e.get(1).and_then(plist::Value::as_string) {
+                out += &format!("    sizemenuname 3 1 {lang:#x} \"{}\";\n", name.replace('"', ""));
+            }
+        });
+    } else {
+        out += &format!("    parameters {} 0;\n", dp(design));
+    }
+    out + "} size;\n"
 }
 
 /// Mark classes as `font.markClasses` sets them (font lib).

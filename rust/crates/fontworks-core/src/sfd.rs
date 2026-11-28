@@ -96,7 +96,10 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
         return parse_cid(&header, &parts, path);
     }
     match mm_parts(&text) {
-        Some((_, parts)) => parse(parts.last().map_or("", String::as_str), path),
+        Some((_, parts)) => parse(parts.last().map_or("", String::as_str), path).map(|mut f| {
+            f.mm = crate::mm::from_sfd(path).map(Box::new);
+            f
+        }),
         None => parse(&text, path),
     }
 }

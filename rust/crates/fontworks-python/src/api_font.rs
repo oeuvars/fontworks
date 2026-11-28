@@ -543,7 +543,12 @@ impl PyFont {
                 let l: PyLayer = v.extract()?;
                 self.set_lib("guide", Some(crate::api_glyph::contours_to_plist(&l.to_core())));
             }
-            n if LIB_ATTRS.contains(&n) => self.set_lib(n, from_py(v)),
+            n if LIB_ATTRS.contains(&n) => {
+                self.set_lib(n, from_py(v));
+                if n == "design_size" || n == "size_feature" {
+                    lookups::sync(&mut self.f.lock().unwrap().font);
+                }
+            }
             "isnew" | "onlybitmaps" | "iscid" | "is_cid" | "cidsubfontcnt" | "cidsubfontnames" | "sfd_path" | "loadState" | "privateState" | "gsub_lookups" | "gpos_lookups" | "math" | "layers" | "private" => {
                 return Err(PyAttributeError::new_err(format!("{name} is read only")));
             }

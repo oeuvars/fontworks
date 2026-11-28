@@ -402,6 +402,9 @@ pub struct Open {
     pub selected: Vec<bool>,
     pub changed: bool,
     pub vars: HashMap<String, Value>,
+    /// While MMChangeInstance edits a master: the blended font and the
+    /// master's index, swapped back on MMChangeInstance(-1).
+    pub mm_normal: Option<(Box<Font>, usize)>,
 }
 
 /// Everything a running script can reach: open fonts, the current one,
