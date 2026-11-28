@@ -53,7 +53,7 @@ mod type1;
 mod ufo;
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use document::Document;
 pub use font::{Anchor, BACKGROUND, GlyphImage, Category, Cid, Component, Extra, Font, Format, Glyph, Metrics, Source};
@@ -156,7 +156,23 @@ impl From<write_fonts::error::Error> for SaveError {
 /// Opens a UFO directory, a TrueType/OpenType file (bare, WOFF or WOFF 2),
 /// or any of the other formats FontForge reads.
 pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
-    let path = path.as_ref();
+    // file:// URLs name local files, as FontForge accepts them.
+    let url = path.as_ref().to_string_lossy().strip_prefix("file://").map(|p| {
+        let b = p.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' && i + 2 < b.len() && let Ok(v) = u8::from_str_radix(&p[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        PathBuf::from(String::from_utf8_lossy(&out).into_owned())
+    });
+    let path = url.as_deref().unwrap_or(path.as_ref());
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext == "glyphs" || ext == "glyphspackage" {
         legacy::load_glyphs(path)

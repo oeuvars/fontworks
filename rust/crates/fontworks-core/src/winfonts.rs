@@ -136,7 +136,7 @@ pub fn read_fnt(b: &[u8]) -> Option<Strike> {
             Some((name, Some(ch), Bitmap { left: 0, top: ascent, advance: width as u32, rows }))
         })
         .collect();
-    Some(Strike { ppem: pixel_size, ascent, descent: height as i32 - ascent, family, glyphs })
+    Some(Strike { ppem: pixel_size, ascent, descent: height as i32 - ascent, family, glyphs, version: String::new() })
 }
 
 const MZ_HDR: [u8; 128] = [

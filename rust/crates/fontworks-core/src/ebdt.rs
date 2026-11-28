@@ -137,7 +137,7 @@ pub fn read(font: &FontRef, names: &[String], chars: &[Option<char>]) -> Vec<Str
                 .collect();
             let tops = glyphs.iter().map(|g| g.2.top).max().unwrap_or(ppem as i32);
             let bottoms = glyphs.iter().map(|g| g.2.top - g.2.height() as i32).min().unwrap_or(0);
-            Strike { ppem, ascent: tops, descent: -bottoms, family: family.clone(), glyphs }
+            Strike { ppem, ascent: tops, descent: -bottoms, family: family.clone(), glyphs, version: String::new() }
         })
         .collect()
 }

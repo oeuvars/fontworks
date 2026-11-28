@@ -17,6 +17,50 @@ fn err(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
+/// The font's encoding name: as set or read from an SFD, else what
+/// FontForge gives a font of its kind.
+fn encoding_name(f: &Font) -> String {
+    f.extra.lib.get(&format!("{}encoding", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_string).map(str::to_string).unwrap_or_else(|| {
+        if f.glyphs.iter().any(|g| g.unicodes.iter().any(|c| *c as u32 > 0xFFFF)) { "UnicodeFull".into() } else { "UnicodeBmp".into() }
+    })
+}
+
+/// Each glyph's slot in the font's encoding (FontForge's glyph.encoding):
+/// the glyph index for Custom and Original, the code point for Unicode,
+/// the code-page position for 8-bit encodings; glyphs the encoding has
+/// no slot for follow in glyph order.
+fn encoding_slots(f: &Font) -> Vec<i64> {
+    let name = encoding_name(f);
+    let low = name.to_lowercase();
+    let attr = format!("{}slot", fontworks_core::ATTR_PREFIX);
+    if low == "custom" || low == "original" || low.starts_with("compacted") {
+        // SFD slots when the file gave them, else glyph order.
+        let given: Vec<Option<i64>> = f.glyphs.iter().map(|g| g.lib.get(&attr).and_then(plist::Value::as_signed_integer).filter(|v| *v >= 0)).collect();
+        return if given.iter().all(Option::is_some) { given.into_iter().flatten().collect() } else { (0..f.glyphs.len() as i64).collect() };
+    }
+    let table: Option<Vec<char>> = (!low.starts_with("unicode") && !low.starts_with("iso10646")).then(|| fontworks_core::encoding::code_page(&name).map(|(_, e)| e.chars())).flatten();
+    let size = match &table {
+        Some(_) => 256,
+        None if low.contains("full") || low.contains("4") => 0x110000,
+        None => 0x10000,
+    };
+    let mut next = size;
+    f.glyphs
+        .iter()
+        .map(|g| {
+            let slot = match (&table, g.unicode()) {
+                (Some(t), Some(c)) => t.iter().position(|x| *x == c).map(|p| p as i64 + 0x20).filter(|_| (c as u32) >= 0x20),
+                (None, Some(c)) if (c as i64) < size => Some(c as i64),
+                _ => None,
+            };
+            slot.unwrap_or_else(|| {
+                next += 1;
+                next - 1
+            })
+        })
+        .collect()
+}
+
 /// An open font, its selection, and what the Python API keeps beside it.
 struct State {
     font: Font,
@@ -719,7 +763,8 @@ impl PyGlyph {
         self.with(|f, i| f.glyphs[i].anchors.iter().map(|a| (a.name.trim_start_matches('_').to_string(), if a.name.starts_with('_') { "mark" } else { "base" }.to_string(), a.x as f64, a.y as f64)).collect())
     }
     fn addAnchorPoint(&self, class: String, kind: String, x: f64, y: f64) -> PyResult<()> {
-        self.edit(|_, g, _| g.anchors.push(fontworks_core::Anchor { name: if kind == "mark" { format!("_{class}") } else { class }, x: x as f32, y: y as f32 }))
+        // FontForge puts a new anchor point first.
+        self.edit(|_, g, _| g.anchors.insert(0, fontworks_core::Anchor { name: if kind == "mark" { format!("_{class}") } else { class }, x: x as f32, y: y as f32 }))
     }
     #[getter]
     fn hhints(&self) -> PyResult<Vec<(f64, f64)>> {
@@ -767,8 +812,8 @@ impl PyGlyph {
         self.with(|f, i| f.glyphs[i].edited = v)
     }
     #[getter]
-    fn encoding(&self) -> PyResult<usize> {
-        self.with(|_, i| i)
+    fn encoding(&self) -> PyResult<i64> {
+        self.with(|f, i| encoding_slots(f)[i])
     }
     #[getter]
     fn originalgid(&self) -> PyResult<usize> {
@@ -1013,7 +1058,10 @@ impl PyFont {
         let i = if let Ok(name) = key.extract::<String>() {
             s.font.index_of(&name)
         } else {
-            key.extract::<u32>().ok().and_then(char::from_u32).and_then(|c| s.font.index_of_char(c))
+            // An integer is an encoding slot.
+            let slot: i64 = key.extract()?;
+            let slots = encoding_slots(&s.font);
+            slots.iter().position(|v| *v == slot)
         };
         let i = i.ok_or_else(|| PyKeyError::new_err(format!("no glyph {key}")))?;
         Ok(PyGlyph { f: self.f.clone(), name: s.font.glyphs[i].name.clone() })
@@ -1041,6 +1089,7 @@ impl PyFont {
         let mut font = Font::blank(PathBuf::from("Untitled1.sfd"));
         let names: Vec<String> = font.glyphs.iter().map(|g| g.name.clone()).collect();
         names.iter().for_each(|n| drop(font.remove_glyph(n)));
+        font.extra.lib.insert(format!("{}encoding", fontworks_core::ATTR_PREFIX), plist::Value::String("ISO8859-1".into()));
         let f = shared(font);
         f.lock().unwrap().new = true;
         api_module::call_hook("newFontHook", &f);
@@ -1286,18 +1335,15 @@ impl PyFont {
             .collect()
     }
     #[getter]
-    fn encoding(&self) -> &'static str {
-        "UnicodeBmp"
+    fn encoding(&self) -> String {
+        encoding_name(&self.f.lock().unwrap().font)
     }
+    /// Changes the encoding: the slots glyphs sit in, not the glyphs.
     #[setter]
     fn set_encoding(&self, e: String) {
         let mut s = self.f.lock().unwrap();
-        match fontworks_core::encoding::code_page(&e) {
-            Some((_, enc)) => drop(fontworks_core::encoding::reencode(&mut s.font, enc)),
-            None => fontworks_core::encoding::sort_by_unicode(&mut s.font),
-        }
-        let n = s.font.glyphs.len();
-        s.selected = vec![false; n];
+        s.font.extra.lib.insert(format!("{}encoding", fontworks_core::ATTR_PREFIX), plist::Value::String(e));
+        s.font.glyphs.iter_mut().for_each(|g| drop(g.lib.remove(&format!("{}slot", fontworks_core::ATTR_PREFIX))));
     }
     #[getter]
     fn selection(&self) -> PySelection {
@@ -1318,8 +1364,17 @@ impl PyFont {
     }
     #[pyo3(signature = (*args))]
     fn glyphs(&self, py: Python<'_>, args: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
-        let _ = args;
-        let names: Vec<String> = self.f.lock().unwrap().font.glyphs.iter().map(|g| g.name.clone()).collect();
+        // ("encoding") lists glyphs in slot order; the default is glyph order.
+        let by_encoding = args.get_item(0).ok().and_then(|a| a.extract::<String>().ok()).is_some_and(|a| a == "encoding");
+        let names: Vec<String> = {
+            let s = self.f.lock().unwrap();
+            let mut order: Vec<usize> = (0..s.font.glyphs.len()).collect();
+            if by_encoding {
+                let slots = encoding_slots(&s.font);
+                order.sort_by_key(|i| slots[*i]);
+            }
+            order.into_iter().map(|i| s.font.glyphs[i].name.clone()).collect()
+        };
         let glyphs = names.into_iter().map(|name| Py::new(py, PyGlyph { f: self.f.clone(), name })).collect::<PyResult<Vec<_>>>()?;
         Ok(pyo3::types::PyList::new(py, glyphs)?.call_method0("__iter__")?.unbind())
     }

@@ -277,7 +277,7 @@ impl PyGlyph {
             }
             "layers" => Py::new(py, PyLayerArray { f: self.f.clone(), name: self.name.clone() })?.into_any(),
             "layerrefs" => Py::new(py, PyRefArray { f: self.f.clone(), name: self.name.clone() })?.into_any(),
-            "comment" => lib("comment").and_then(|v| v.as_string().map(str::to_string)).map_or_else(|| Ok(py.None()), |c| obj(py, c))?,
+            "comment" => obj(py, lib("comment").and_then(|v| v.as_string().map(str::to_string)).unwrap_or_default())?,
             "user_decomp" => lib("user_decomp").and_then(|v| v.as_string().map(str::to_string)).map_or_else(|| Ok(py.None()), |c| obj(py, c))?,
             "glyphclass" => {
                 let cat = font.extra.lib.get("public.openTypeCategories").and_then(|v| v.as_dictionary()).and_then(|d| d.get(&self.name)).and_then(|v| v.as_string()).map(str::to_string);
@@ -502,10 +502,27 @@ impl PyGlyph {
         self.edit(|f, g, q| out = change.apply(f, g, q))?;
         out.map_err(err)
     }
-    fn nltransform(&self, xexpr: String, yexpr: String) -> PyResult<()> {
+    /// Applies the expressions to the outline and anchors, clamping to
+    /// FontForge's coordinate range; returns the glyph.
+    fn nltransform(slf: Bound<'_, Self>, xexpr: String, yexpr: String) -> PyResult<Bound<'_, Self>> {
         let mut out = Ok(());
-        self.edit(|_, g, _| out = geometry::nonlinear(&mut g.contours, &xexpr, &yexpr))?;
-        out.map_err(err)
+        slf.borrow().edit(|_, g, _| {
+            out = geometry::nonlinear(&mut g.contours, &xexpr, &yexpr).and_then(|_| {
+                g.anchors.iter_mut().try_for_each(|a| {
+                    let (x, y) = (a.x as f64, a.y as f64);
+                    let clamp = |v: f64| v.clamp(-32768.0, 32767.0) as f32;
+                    a.x = clamp(geometry::eval(&xexpr, x, y)?);
+                    a.y = clamp(geometry::eval(&yexpr, x, y)?);
+                    Ok::<_, String>(())
+                })
+            });
+            g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| {
+                p.x = p.x.clamp(-32768.0, 32767.0);
+                p.y = p.y.clamp(-32768.0, 32767.0);
+            });
+        })?;
+        out.map_err(err)?;
+        Ok(slf)
     }
     /// Removes the area of the glyph's background layer (or `layer`).
     #[pyo3(signature = (layer = None))]

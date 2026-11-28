@@ -192,7 +192,7 @@ fn read_multi(r: &[u8], family: &str) -> Vec<Strike> {
                     Some((name, Some(ch), Bitmap { left: 0, top: ascent as i32 * d as i32, advance: (x1 - x0) as u32, rows }))
                 })
                 .collect();
-            Strike { ppem: (height * d) as u16, ascent: ascent as i32 * d as i32, descent: (height as i32 - ascent as i32) * d as i32, family: family.to_string(), glyphs }
+            Strike { ppem: (height * d) as u16, ascent: ascent as i32 * d as i32, descent: (height as i32 - ascent as i32) * d as i32, family: family.to_string(), glyphs, version: String::new() }
         })
         .collect()
 }
@@ -214,7 +214,7 @@ mod tests {
         let s12 = Strike::from_font(&georgia, 12);
         // A double-density strike: every pixel of the 12 px strike doubled.
         let double = |b: &Bitmap| Bitmap { left: b.left * 2, top: b.top * 2, advance: b.advance * 2, rows: b.rows.iter().flat_map(|r| { let row: Vec<bool> = r.iter().flat_map(|p| [*p, *p]).collect(); [row.clone(), row] }).collect() };
-        let s24 = Strike { ppem: 24, ascent: s12.ascent * 2, descent: s12.descent * 2, family: s12.family.clone(), glyphs: s12.glyphs.iter().map(|(n, c, b)| (n.clone(), *c, double(b))).collect() };
+        let s24 = Strike { ppem: 24, ascent: s12.ascent * 2, descent: s12.descent * 2, family: s12.family.clone(), version: String::new(), glyphs: s12.glyphs.iter().map(|(n, c, b)| (n.clone(), *c, double(b))).collect() };
         let strikes = read(&write("Georgia", &[s12.clone(), s24.clone()]).unwrap(), "Georgia");
         assert_eq!(strikes.iter().map(|s| s.ppem).collect::<Vec<_>>(), [12, 24]);
         // Ink inside each advance, rows within the strike, survives.

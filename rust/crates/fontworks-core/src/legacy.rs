@@ -103,10 +103,11 @@ pub fn parse_bdf(text: &str, path: &Path) -> Result<Font, LoadError> {
     }
     let a = ascent as f32 * unit;
     let d = -(descent as f32) * unit;
+    let font_version = text.lines().find_map(|l| l.strip_prefix("FONT_VERSION")).map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty());
     let info = Info {
         family,
         style: "Regular".into(),
-        version: "1.000".into(),
+        version: font_version.unwrap_or_else(|| "1.000".into()),
         weight_class: 400.0,
         units_per_em: upm,
         typo_ascender: a,

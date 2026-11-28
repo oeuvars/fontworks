@@ -121,7 +121,7 @@ pub fn read_pk(b: &[u8], family: &str) -> Option<Strike> {
     }
     let ascent = glyphs.iter().map(|g| g.2.top).max().unwrap_or(ppem as i32);
     let descent = glyphs.iter().map(|g| g.2.height() as i32 - g.2.top).max().unwrap_or(0);
-    Some(Strike { ppem, ascent, descent, family: family.to_string(), glyphs })
+    Some(Strike { ppem, ascent, descent, family: family.to_string(), glyphs, version: String::new() })
 }
 
 /// A PK character's pixels: a plain bitmap (dyn_f 14) or packed runs.
@@ -246,7 +246,7 @@ pub fn read_gf(b: &[u8], family: &str) -> Option<Strike> {
     }
     let ascent = glyphs.iter().map(|g| g.2.top).max().unwrap_or(ppem as i32);
     let descent = glyphs.iter().map(|g| g.2.height() as i32 - g.2.top).max().unwrap_or(0);
-    Some(Strike { ppem, ascent, descent, family: family.to_string(), glyphs })
+    Some(Strike { ppem, ascent, descent, family: family.to_string(), glyphs, version: String::new() })
 }
 
 /// One GF character: paint, skip and new_row commands from its boc.

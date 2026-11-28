@@ -89,7 +89,7 @@ fn splines(lines: &[&str], quadratic: bool) -> Vec<Contour> {
 
 /// Reads an `.sfd` file.
 pub fn load(path: &Path) -> Result<Font, LoadError> {
-    let text = std::fs::read_to_string(path)?;
+    let text = read_text(path)?;
     // A Multiple Master file opened as one font is its blended instance,
     // the last subfont.
     if let Some((header, parts)) = sub_parts(&text, "BeginSubFonts:") {
@@ -175,7 +175,7 @@ fn sub_parts<'a>(text: &'a str, marker: &str) -> Option<(Vec<&'a str>, Vec<Strin
 /// named after their FontName, beside a designspace named after the file.
 pub fn load_mm(path: &Path) -> Result<Option<(crate::family::Family, Vec<Font>)>, LoadError> {
     use crate::family::{Axis, Family, Instance, Master};
-    let text = std::fs::read_to_string(path)?;
+    let text = read_text(path)?;
     let Some((header, parts)) = mm_parts(&text) else { return Ok(None) };
     let field = |k: &str| header.iter().find_map(|l| l.strip_prefix(k)).map(str::trim).unwrap_or("");
     let numbers = |s: &str| s.split_whitespace().filter_map(|t| t.parse::<f32>().ok()).collect::<Vec<_>>();
@@ -310,6 +310,9 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         let end = (i..lines.len()).find(|&j| lines[j] == "EndChar").unwrap_or(lines.len());
         let block = &lines[i + 1..end];
         let mut raw = Raw { glyph: Glyph { name: name.trim().to_string(), ..Default::default() }, enc: -1, ..Default::default() };
+        if let Some(d) = pickle_in(&block.join("\n")) {
+            raw.glyph.lib.insert(format!("{}persistent", crate::ufo::ATTR_PREFIX), plist::Value::Data(d));
+        }
         // The foreground: old files put splines right after `Fore`; newer
         // ones wrap them in SplineSet … EndSplineSet, possibly under `Layer: 1`.
         let mut fore: Vec<&str> = Vec::new();
@@ -318,9 +321,14 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         block.iter().for_each(|l| {
             let key = l.split(':').next().unwrap_or("");
             match key {
+                "Comment" => {
+                    let c = utf7_unquote(l[8..].trim());
+                    raw.glyph.lib.insert(format!("{}comment", crate::ufo::ATTR_PREFIX), plist::Value::String(c));
+                }
                 "Encoding" => {
                     let v = nums(&l[9..]);
                     raw.enc = v.first().map_or(-1, |e| *e as i64);
+                    raw.glyph.lib.insert(format!("{}slot", crate::ufo::ATTR_PREFIX), plist::Value::Integer(raw.enc.into()));
                     if let Some(u) = v.get(1).filter(|u| **u >= 0.0).and_then(|u| char::from_u32(*u as u32)) {
                         raw.glyph.unicodes.push(u);
                     }
@@ -462,6 +470,18 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     let glyphs: Vec<Glyph> = raws.into_iter().map(|r| r.glyph).collect();
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::new(pairs, BTreeMap::new()));
     font.vkerning = Kerning::new(vpairs, BTreeMap::new());
+    // The encoding, the font comment and the font's pickled data.
+    let attr = |k: &str| format!("{}{k}", crate::ufo::ATTR_PREFIX);
+    if let Some(e) = header.get("Encoding") {
+        font.extra.lib.insert(attr("encoding"), plist::Value::String(e.trim().to_string()));
+    }
+    if let Some(c) = header.get("UComments") {
+        crate::fontinfo::set(&mut font, "note", Some(plist::Value::String(utf7_unquote(c.trim()))));
+    }
+    let head_end = text.find("\nBeginChars:").unwrap_or(text.len());
+    if let Some(d) = pickle_in(&text[..head_end]) {
+        font.extra.lib.insert(attr("persistent"), plist::Value::Data(d));
+    }
     // Vertical metrics: glyphs without a VWidth take the em, and every
     // glyph's vertical origin is the font's VerticalOrigin (else the ascent).
     if num("HasVMetrics") == Some(1.0) || num("VerticalOrigin").is_some() || !font.vkerning.is_empty() {
@@ -669,7 +689,15 @@ pub fn write(font: &Font) -> String {
     if let Some(c) = &font.cid {
         o += &format!("CIDRegistry: {}\nCIDOrdering: {}\nCIDSupplement: {}\n", c.registry, c.ordering, c.supplement);
     }
-    o += "Encoding: Original\nUnicodeInterp: none\nNameList: AGL For New Fonts\nDisplaySize: -48\nAntiAlias: 1\nFitToEm: 0\n";
+    let attr = |k: &str| font.extra.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
+    if let Some(plist::Value::String(c)) = crate::fontinfo::get(font, "note") {
+        o += &format!("UComments: {}\n", utf7_quoted(&c));
+    }
+    if let Some(d) = attr("persistent").and_then(plist::Value::as_data) {
+        o += &pickled(d);
+    }
+    let encoding = attr("encoding").and_then(plist::Value::as_string).unwrap_or("Original");
+    o += &format!("Encoding: {encoding}\nUnicodeInterp: none\nNameList: AGL For New Fonts\nDisplaySize: -48\nAntiAlias: 1\nFitToEm: 0\n");
     let spline = |els: &[PathEl]| -> String {
         let mut s = String::new();
         els.iter().for_each(|e| match *e {
@@ -692,7 +720,15 @@ pub fn write(font: &Font) -> String {
     o += &format!("BeginChars: {} {}\n", font.glyphs.len(), font.glyphs.len());
     font.glyphs.iter().enumerate().for_each(|(gid, g)| {
         let uni = g.unicode().map_or(-1, |c| c as i64);
-        o += &format!("\nStartChar: {}\nEncoding: {gid} {uni} {gid}\nWidth: {}\n", g.name, fmt(g.advance));
+        let gattr = |k: &str| g.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
+        let slot = gattr("slot").and_then(plist::Value::as_signed_integer).unwrap_or(gid as i64);
+        o += &format!("\nStartChar: {}\nEncoding: {slot} {uni} {gid}\nWidth: {}\n", g.name, fmt(g.advance));
+        if let Some(c) = gattr("comment").and_then(plist::Value::as_string) {
+            o += &format!("Comment: {}\n", utf7_quoted(c));
+        }
+        if let Some(d) = gattr("persistent").and_then(plist::Value::as_data) {
+            o += &pickled(d);
+        }
         if let Some(h) = g.height {
             o += &format!("VWidth: {}\n", fmt(h));
         }
@@ -735,4 +771,137 @@ pub fn write(font: &Font) -> String {
     });
     o += "EndChars\nEndSplineFont\n";
     o
+}
+
+/// An SFD's text: UTF-8, or Latin-1 for files older FontForges wrote.
+fn read_text(path: &Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(e) => e.into_bytes().iter().map(|b| *b as char).collect(),
+    })
+}
+
+/// A string as FontForge's SFD writes it: quoted, with characters past
+/// ASCII (and +) in UTF-7 runs of base64 UTF-16.
+fn utf7_quoted(text: &str) -> String {
+    const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::from("\"");
+    let mut pending: Vec<u16> = Vec::new();
+    let flush = |pending: &mut Vec<u16>, out: &mut String| {
+        if pending.is_empty() {
+            return;
+        }
+        let bytes: Vec<u8> = pending.iter().flat_map(|u| u.to_be_bytes()).collect();
+        out.push('+');
+        bytes.chunks(3).for_each(|c| {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            let k = [4, 2, 3, 4][c.len()];
+            (0..k).for_each(|i| out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char));
+        });
+        out.push('-');
+        pending.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii() && c != '+' && c != '"' && c != '\\' && c != '\n' {
+            flush(&mut pending, &mut out);
+            out.push(c);
+        } else if c == '+' && pending.is_empty() {
+            out.push_str("+-");
+        } else {
+            let mut b = [0u16; 2];
+            pending.extend_from_slice(c.encode_utf16(&mut b));
+        }
+    }
+    flush(&mut pending, &mut out);
+    out.push('"');
+    out
+}
+
+/// Reads [`utf7_quoted`]'s form back (and plain quoted text).
+fn utf7_unquote(text: &str) -> String {
+    let inner = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let b = inner.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'+' {
+            let start = i + 1;
+            let mut j = start;
+            while j < b.len() && val(b[j]).is_some() {
+                j += 1;
+            }
+            if j == start {
+                out.push('+');
+            } else {
+                let bits: Vec<u32> = b[start..j].iter().filter_map(|c| val(*c)).collect();
+                let mut bytes = Vec::new();
+                let (mut acc, mut n) = (0u32, 0);
+                bits.iter().for_each(|v| {
+                    acc = acc << 6 | v;
+                    n += 6;
+                    if n >= 8 {
+                        n -= 8;
+                        bytes.push((acc >> n & 255) as u8);
+                    }
+                });
+                let units: Vec<u16> = bytes.chunks(2).filter(|c| c.len() == 2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                out.push_str(&String::from_utf16_lossy(&units));
+            }
+            i = if b.get(j) == Some(&b'-') { j + 1 } else { j };
+        } else {
+            out.push(b[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A `PickledData: "…"` line for pickle bytes (protocol 0, ASCII).
+fn pickled(data: &[u8]) -> String {
+    let mut out = String::from("PickledData: \"");
+    data.iter().for_each(|b| {
+        if *b == b'\\' || *b == b'"' {
+            out.push('\\');
+        }
+        out.push(*b as char);
+    });
+    out + "\"\n"
+}
+
+/// The pickle bytes in a `PickledData:` value.
+/// The pickle bytes of the first `PickledData: "…"` in `text`; the value
+/// runs to the closing unescaped quote, across lines.
+fn pickle_in(text: &str) -> Option<Vec<u8>> {
+    let at = text.lines().scan(0, |pos, l| {
+        let start = *pos;
+        *pos += l.len() + 1;
+        Some((start, l))
+    }).find(|(_, l)| l.starts_with("PickledData:") || l.starts_with("PickledDataWithLists:"))?.0;
+    let open = text[at..].find('"')? + at + 1;
+    let mut out = Vec::new();
+    let mut esc = false;
+    for c in text[open..].chars() {
+        if esc {
+            out.push(c as u8);
+            esc = false;
+        } else if c == '\\' {
+            esc = true;
+        } else if c == '"' {
+            return Some(out);
+        } else {
+            out.push(c as u8);
+        }
+    }
+    Some(out)
 }

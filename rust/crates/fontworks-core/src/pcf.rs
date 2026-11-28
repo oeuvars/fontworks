@@ -45,6 +45,7 @@ pub fn write(s: &Strike, font_name: &str) -> Vec<u8> {
     let mut props: Vec<(&str, Result<String, i32>)> = vec![
         ("FONT", Ok(font_name.to_string())),
         ("FAMILY_NAME", Ok(s.family.clone())),
+        ("FONT_VERSION", Ok(s.version.clone())),
         ("PIXEL_SIZE", Err(s.ppem as i32)),
         ("POINT_SIZE", Err(s.ppem as i32 * 10)),
         ("RESOLUTION_X", Err(75)),
@@ -178,7 +179,7 @@ pub fn read(b: &[u8]) -> Option<Strike> {
     let table = |kind: u32| toc.iter().find(|t| t.0 == kind).map(|t| (t.2, u32::from_le_bytes(b[t.2..t.2 + 4].try_into().unwrap())));
     let reader = |format: u32| R { b, msb: format & 4 != 0 };
     // Properties: names and values.
-    let (mut ascent, mut descent, mut ppem, mut family) = (0, 0, 0, String::new());
+    let (mut ascent, mut descent, mut ppem, mut family, mut version) = (0, 0, 0, String::new(), String::new());
     if let Some((at, f)) = table(PROPERTIES) {
         let r = reader(f);
         let count = r.i32(at + 4)? as usize;
@@ -192,6 +193,7 @@ pub fn read(b: &[u8]) -> Option<Strike> {
                 ("FONT_DESCENT", 0) => descent = value,
                 ("PIXEL_SIZE", 0) => ppem = value,
                 ("FAMILY_NAME", 1) => family = text(value),
+                ("FONT_VERSION", 1) => version = text(value),
                 _ => {}
             }
         });
@@ -262,7 +264,7 @@ pub fn read(b: &[u8]) -> Option<Strike> {
             Some((name, ch, Bitmap { left: lsb, top: asc, advance: width.max(0) as u32, rows }))
         })
         .collect();
-    Some(Strike { ppem: if ppem > 0 { ppem as u16 } else { (ascent + descent).max(1) as u16 }, ascent, descent, family, glyphs })
+    Some(Strike { ppem: if ppem > 0 { ppem as u16 } else { (ascent + descent).max(1) as u16 }, ascent, descent, family, glyphs, version })
 }
 
 pub fn load(path: &Path) -> Result<crate::Font, LoadError> {

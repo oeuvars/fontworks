@@ -288,6 +288,9 @@ impl Font {
 
     /// Renames a glyph and every component and kerning entry that names it.
     pub fn rename_glyph(&mut self, old: &str, new: &str) -> Result<(), String> {
+        if old == new && self.index_of(old).is_some() {
+            return Ok(());
+        }
         if new.is_empty() || new.chars().any(char::is_whitespace) {
             return Err("glyph names have no spaces".into());
         }

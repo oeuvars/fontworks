@@ -306,7 +306,7 @@ pub fn read_font_record(b: &[u8], family: &str, size: Option<u16>, decode: fn(u8
             Some((name, Some(ch), Bitmap { left: kern_max + (ow >> 8) as i32, top: ascent, advance: (ow & 0xff) as u32, rows }))
         })
         .collect();
-    Some(Strike { ppem, ascent, descent, family: family.to_string(), glyphs })
+    Some(Strike { ppem, ascent, descent, family: family.to_string(), glyphs, version: String::new() })
 }
 
 /// POST resources (ids 501 on) carrying a Type 1 font: text and binary

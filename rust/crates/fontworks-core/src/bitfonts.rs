@@ -16,6 +16,8 @@ pub struct Strike {
     pub ascent: i32,
     pub descent: i32,
     pub family: String,
+    /// FONT_VERSION, when the source gives one.
+    pub version: String,
     /// Glyph name, its character, and the bitmap.
     pub glyphs: Vec<(String, Option<char>, Bitmap)>,
 }
@@ -29,6 +31,7 @@ impl Strike {
             ascent: (font.metrics.ascender * scale).round() as i32,
             descent: (-font.metrics.descender * scale).round() as i32,
             family: font.info.family.clone(),
+            version: font.info.version.clone(),
             glyphs: (0..font.glyphs.len()).filter(|&i| font.glyphs[i].unicode().is_some()).map(|i| (font.glyphs[i].name.clone(), font.glyphs[i].unicode(), crate::bitmaps::bitmap(font, i, ppem).0)).collect(),
         }
     }
@@ -57,7 +60,7 @@ impl Strike {
 /// A strike as BDF text.
 pub fn to_bdf(s: &Strike) -> String {
     let mut out = format!(
-        "STARTFONT 2.1\nFONT -fontworks-{}-medium-r-normal--{}-{}-75-75-p-0-iso10646-1\nSIZE {} 75 75\nFONTBOUNDINGBOX {} {} 0 {}\nSTARTPROPERTIES 3\nFAMILY_NAME \"{}\"\nFONT_ASCENT {}\nFONT_DESCENT {}\nENDPROPERTIES\nCHARS {}\n",
+        "STARTFONT 2.1\nFONT -fontworks-{}-medium-r-normal--{}-{}-75-75-p-0-iso10646-1\nSIZE {} 75 75\nFONTBOUNDINGBOX {} {} 0 {}\nSTARTPROPERTIES {}\nFAMILY_NAME \"{}\"\nFONT_ASCENT {}\nFONT_DESCENT {}\n{}ENDPROPERTIES\nCHARS {}\n",
         s.family.replace(' ', ""),
         s.ppem,
         s.ppem as u32 * 10,
@@ -65,9 +68,11 @@ pub fn to_bdf(s: &Strike) -> String {
         s.ppem,
         s.ascent + s.descent,
         -s.descent,
+        3 + !s.version.is_empty() as usize,
         s.family,
         s.ascent,
         s.descent,
+        if s.version.is_empty() { String::new() } else { format!("FONT_VERSION \"{}\"\n", s.version) },
         s.glyphs.len()
     );
     s.glyphs.iter().for_each(|(name, c, b)| {

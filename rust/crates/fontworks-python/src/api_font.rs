@@ -560,10 +560,19 @@ impl PyFont {
     /// Pickles `persistent` into the lib before a save, as FontForge keeps
     /// it in the SFD.
     pub(crate) fn store_persistent(&self, py: Python<'_>) -> PyResult<()> {
+        // Protocol 0, ASCII, as FontForge pickles for the SFD.
+        let dumps = |o: &Py<PyAny>| -> PyResult<Vec<u8>> { py.import("pickle")?.call_method1("dumps", (o, 0))?.extract() };
         let o = self.f.lock().unwrap().objects.get("persistent").map(|o| o.clone_ref(py));
         if let Some(o) = o {
-            let data: Vec<u8> = py.import("pickle")?.call_method1("dumps", (o,))?.extract()?;
-            self.set_lib("persistent", Some(Value::Data(data)));
+            self.set_lib("persistent", Some(Value::Data(dumps(&o)?)));
+        }
+        let glyphs: Vec<(String, Py<PyAny>)> = self.f.lock().unwrap().glyph_objects.iter().filter(|((_, k), _)| k == "persistent").map(|((g, _), o)| (g.clone(), o.clone_ref(py))).collect();
+        for (g, o) in glyphs {
+            let d = dumps(&o)?;
+            let mut s = self.f.lock().unwrap();
+            if let Some(i) = s.font.index_of(&g) {
+                s.font.glyphs[i].lib.insert(key("persistent"), Value::Data(d));
+            }
         }
         Ok(())
     }
@@ -574,6 +583,12 @@ impl PyFont {
         if let Some(d) = data {
             if let Ok(o) = py.import("pickle").and_then(|p| p.call_method1("loads", (PyBytes::new(py, &d),))) {
                 self.f.lock().unwrap().objects.insert("persistent".into(), o.unbind());
+            }
+        }
+        let glyphs: Vec<(String, Vec<u8>)> = self.f.lock().unwrap().font.glyphs.iter().filter_map(|g| Some((g.name.clone(), g.lib.get(&key("persistent"))?.as_data()?.to_vec()))).collect();
+        for (g, d) in glyphs {
+            if let Ok(o) = py.import("pickle").and_then(|p| p.call_method1("loads", (PyBytes::new(py, &d),))) {
+                self.f.lock().unwrap().glyph_objects.insert((g, "persistent".into()), o.unbind());
             }
         }
     }
