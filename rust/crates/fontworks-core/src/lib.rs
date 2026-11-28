@@ -25,6 +25,7 @@ pub mod mac;
 pub mod ops;
 pub mod problems;
 pub mod ps_procs;
+pub mod ps_read;
 pub mod ps_write;
 pub mod pshints;
 pub mod script;
@@ -163,18 +164,56 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
         svgfont::load(path)
     } else if ext == "bdf" {
         legacy::load_bdf(path)
-    } else if ext == "pfb" || ext == "pfa" || ext == "t1" {
-        type1::load(path)
+    } else if ["pfb", "pfa", "t1", "pf3", "gsf", "pt3", "ps", "t42", "cid"].contains(&ext.as_str()) {
+        ps_read::load(path)
     } else if path.is_dir() {
         ufo::load(path)
-    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfd")) {
+    } else if ext == "sfd" || ext == "sfd~" {
         sfd::load(path)
+    } else if ext == "cff" {
+        ps_read::cff(path, &std::fs::read(path)?)
+    } else if ext == "pmf" || ext == "gz" && path.to_string_lossy().ends_with(".pmf.gz") {
+        pcf::load(path)
+    } else if !["ttf", "otf", "ttc", "otc", "gai", "otb", "woff", "woff2", ""].contains(&ext.as_str()) && let Some(kind) = sniff(path) {
+        open_sniffed(path, kind)
     } else {
         let data = sfnt::unwrap(std::fs::read(path)?).map_err(|e| LoadError::Io(std::io::Error::other(e)))?;
         if data.starts_with(b"ttcf") {
             return open_collection_face(path, &data, 0);
         }
         binary::load(path, data)
+    }
+}
+
+/// What a file holds, from its first bytes, as FontForge guesses when the
+/// extension does not say.
+fn sniff(path: &Path) -> Option<&'static str> {
+    let mut head = [0u8; 100];
+    let n = std::io::Read::read(&mut std::fs::File::open(path).ok()?, &mut head).ok()?;
+    let b = &head[..n];
+    Some(match b {
+        [0, 1, 0, 0, ..] | [b'O', b'T', b'T', b'O', ..] | [b't', b'r', b'u', b'e', ..] | [b't', b't', b'c', b'f', ..] | [b'w', b'O', b'F', b'F', ..] | [b'w', b'O', b'F', b'2', ..] => "sfnt",
+        [b'%', b'!', ..] | [0x80, 1, ..] => "ps",
+        [b'%', b'P', b'D', b'F', ..] => "pdf",
+        [1, 0, 4, ..] => "cff",
+        [b'<', b'?', b'x' | b'X', ..] | [0xef, 0xbb, 0xbf, b'<', ..] => "svg",
+        [b'S', b'p', b'l', b'i', ..] => "sfd",
+        [b'S', b'T', b'A', b'R', ..] => "bdf",
+        [1, b'f', b'c', b'p', ..] => "pcf",
+        _ if b.len() >= 100 && b[98] == b'I' && b[99] == b'K' && b[2] == 0 && b[3] == 55 => "ik",
+        _ => return None,
+    })
+}
+
+fn open_sniffed(path: &Path, kind: &str) -> Result<Font, LoadError> {
+    match kind {
+        "ps" => ps_read::load(path),
+        "cff" => ps_read::cff(path, &std::fs::read(path)?),
+        "svg" => svgfont::load(path),
+        "sfd" => sfd::load(path),
+        "bdf" => legacy::load_bdf(path),
+        "pcf" => pcf::load(path),
+        _ => binary::load(path, sfnt::unwrap(std::fs::read(path)?).map_err(|e| LoadError::Io(std::io::Error::other(e)))?),
     }
 }
 

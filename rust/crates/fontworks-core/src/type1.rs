@@ -271,10 +271,6 @@ impl Machine<'_> {
 }
 
 /// Reads a Type 1 font into cubic outlines.
-pub fn load(path: &Path) -> Result<Font, LoadError> {
-    load_data(path, &std::fs::read(path)?)
-}
-
 /// A Type 1 font from `.pfa`/`.pfb` bytes (also from Mac POST resources).
 pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
     let data = data.to_vec();
@@ -417,7 +413,7 @@ mod tests {
 
     #[test]
     fn type1_fonts_open_with_outlines() {
-        let font = load(Path::new(&format!("{FONTS}n019003l.pfb"))).unwrap();
+        let font = crate::open(Path::new(&format!("{FONTS}n019003l.pfb"))).unwrap();
         assert!(font.glyphs.len() > 300, "{} glyphs", font.glyphs.len());
         assert_eq!(font.info.units_per_em, 1000.0);
         let o = font.index_of_char('o').unwrap();
@@ -433,9 +429,9 @@ mod tests {
         assert!(aacute.contours.len() + aacute.components.len() >= 2);
         // Every font in the test set opens with outlines.
         // The test set's ecrm1000.pfb is damaged on purpose (a 0x81 marker).
-        assert!(load(Path::new(&format!("{FONTS}ecrm1000.pfb"))).is_err());
+        assert!(crate::open(Path::new(&format!("{FONTS}ecrm1000.pfb"))).is_err());
         ["cmbsy10.pfb", "feta20.pfb"].iter().for_each(|f| {
-            let font = load(Path::new(&format!("{FONTS}{f}"))).unwrap();
+            let font = crate::open(Path::new(&format!("{FONTS}{f}"))).unwrap();
             assert!(font.glyphs.iter().filter(|g| !g.contours.is_empty()).count() > 20, "{f}");
         });
     }
