@@ -20,6 +20,8 @@ Colours are the Risograph colourway: two inks on paper. The nib is the blue prin
 | `svg/mark-paper.svg` | The logo on its paper square, for avatars and social images. |
 | `svg/mark-blue.svg`, `mark-black.svg`, `mark-white.svg` | The line drawing alone in one colour, for stamps, embossing, single-colour print, and white on photos or on the blue. |
 | `svg/app-icon.svg`, `png/app-icon-<size>.png`, `AppIcon.icns` | The macOS app icon on Apple's 824 px tile grid. |
+| `Ductelle.icon` | The Liquid Glass app icon for macOS 26 and later, editable in Icon Composer. Four layers in two glass groups: the blue line work and the nib in front, the pink cuff and the hand behind, on the blue at a 15% screen. |
+| `png/glass-<appearance>.png`, `glass-sheet.png` | Apple's own renders of it (ictool) in Default, Dark, Clear and Tinted, light and dark. |
 | `favicon.ico` | 16, 32 and 48 px, from the logo on paper. |
 | `svg/wordmark-<ink>.svg`, `png/wordmark-blue.png` | "ductelle" in Fraunces 600. Ink is `blue`, `black` or `white`. |
 | `svg/lockup-<ink>.svg`, `svg/lockup-stacked-<ink>.svg` | The mark with the word beside it, or below it. The blue lockups use the colour mark; black and white use the line drawing. |
@@ -36,6 +38,8 @@ The app's own copies are in `rust/crates/fontworks-app/assets/icon/`: the Dock i
 - Do not recolour single parts. Each palette is a set of real inks, and a third hue breaks it.
 
 ## Rebuild
+
+`python -I glass.py` rebuilds `Ductelle.icon`, its previews, and the compiled `Assets.car` and `Ductelle.icns` in `rust/crates/fontworks-app/assets/icon/glass/`. A bundled .app puts both in `Contents/Resources` and sets `CFBundleIconName` and `CFBundleIconFile` to `Ductelle`. It needs Xcode 26 or later.
 
 `python -I brand.py` regenerates everything here and the app's copies from `../fist-colour/template.svg`. The nib drawing is in `../fist-colour/nib.py`.
 

@@ -1,0 +1,63 @@
+{
+  "fill": {
+    "automatic-gradient": "srgb:0.81176,0.87451,0.89412,1.00000"
+  },
+  "groups": [
+    {
+      "name": "front",
+      "layers": [
+        {
+          "image-name": "line.svg",
+          "name": "line",
+          "glass": true
+        },
+        {
+          "image-name": "nib.svg",
+          "name": "nib",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.0
+      },
+      "specular": true,
+      "lighting": "individual"
+    },
+    {
+      "name": "back",
+      "layers": [
+        {
+          "image-name": "cuff.svg",
+          "name": "cuff",
+          "glass": true
+        },
+        {
+          "image-name": "hand.svg",
+          "name": "hand",
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.4
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.1
+      },
+      "specular": true,
+      "blur-material": 0.4,
+      "lighting": "combined"
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}
