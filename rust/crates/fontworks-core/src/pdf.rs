@@ -499,3 +499,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The outlines a PDF page draws (FontForge's Import of a PDF into a
+/// glyph): the first page by default, its content streams run as paths.
+pub fn page_outline(path: &Path, page: usize) -> Result<Vec<crate::outline::Contour>, LoadError> {
+    let data = std::fs::read(path)?;
+    let objs = objects(&data);
+    let resolve = |o: &Obj| -> Obj {
+        match o {
+            Obj::Ref(r) => objs.get(r).map_or(Obj::Null, |x| x.0.clone()),
+            other => other.clone(),
+        }
+    };
+    // Pages in object order; a /Pages list repeating one page needs no walk.
+    let mut pages: Vec<&u32> = objs.iter().filter(|(_, (d, _))| d.get("Type").and_then(Obj::name) == Some("Page")).map(|(k, _)| k).collect();
+    pages.sort();
+    let num = **pages.get(page).ok_or_else(|| err("the PDF has no such page"))?;
+    let contents = objs[&num].0.get("Contents").cloned().unwrap_or(Obj::Null);
+    let refs: Vec<Obj> = match resolve(&contents) {
+        Obj::Arr(a) => a,
+        _ => vec![contents],
+    };
+    let mut code = Vec::new();
+    for r in refs {
+        if let Obj::Ref(n) = r {
+            if let Some((d, Some(raw))) = objs.get(&n) {
+                code.extend(decode(d, raw).map_err(err)?);
+                code.push(b'\n');
+            }
+        }
+    }
+    let (_, path) = run_content(&code);
+    Ok(crate::ops::from_kurbo(&path, false))
+}

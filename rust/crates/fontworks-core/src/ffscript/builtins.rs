@@ -456,8 +456,27 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         "Import" => {
             let path = arg(0).map(s).ok_or("Import needs a file name")?;
             let (open, i) = one(session)?;
-            let img = crate::autotrace::import(&open.font, std::path::Path::new(&path))?;
-            open.font.glyphs[i].image = Some(img);
+            let p = std::path::Path::new(&path);
+            let ext = p.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
+            // Drawings become outlines; images become the background image.
+            match ext.as_str() {
+                "pdf" => open.font.glyphs[i].contours.extend(crate::pdf::page_outline(p, 0).map_err(|e| e.to_string())?),
+                "eps" | "ps" | "art" => open.font.glyphs[i].contours.extend(crate::ps_read::eps_outline(&std::fs::read(p).map_err(|e| e.to_string())?)),
+                "svg" => {
+                    let text = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+                    let c = crate::svgfont::import_outlines(&text, open.font.info.typo_ascender, open.font.info.units_per_em).map_err(|e| e.to_string())?;
+                    open.font.glyphs[i].contours.extend(c);
+                }
+                "glif" => {
+                    let g = crate::from_glif(&std::fs::read_to_string(p).map_err(|e| e.to_string())?).ok_or("not a GLIF file")?;
+                    open.font.glyphs[i].contours.extend(g.contours);
+                }
+                _ => {
+                    let img = crate::autotrace::import(&open.font, p)?;
+                    open.font.glyphs[i].image = Some(img);
+                }
+            }
+            open.font.glyphs[i].edited = true;
             open.changed = true;
             Ok(Value::Void)
         }
