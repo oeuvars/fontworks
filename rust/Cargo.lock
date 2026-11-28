@@ -2111,8 +2111,10 @@ dependencies = [
 name = "fontworks-core"
 version = "0.1.0"
 dependencies = [
+ "brotli-decompressor",
  "encoding_rs",
  "fea-rs",
+ "flate2",
  "fontc",
  "harfrust",
  "icu_normalizer",

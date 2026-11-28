@@ -351,6 +351,21 @@ pub fn cff(font: &Font, order: &[String]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// The CFF table alone, as FontForge's "CFF (Bare)" output: glyphs in
+/// font order with `.notdef` first.
+pub fn bare(ufo: &Path) -> Result<Vec<u8>, String> {
+    let font = crate::open(ufo).map_err(|e| e.to_string())?;
+    let mut order: Vec<String> = font.glyphs.iter().map(|g| g.name.clone()).collect();
+    match order.iter().position(|n| n == ".notdef") {
+        Some(i) => {
+            let n = order.remove(i);
+            order.insert(0, n);
+        }
+        None => order.insert(0, ".notdef".into()),
+    }
+    cff(&font, &order)
+}
+
 /// An OpenType CFF font from a UFO: fontc builds every table, then the
 /// TrueType outlines are replaced with CFF from the source's own (cubic)
 /// outlines, `maxp` becomes version 0.5 and `post` version 3.

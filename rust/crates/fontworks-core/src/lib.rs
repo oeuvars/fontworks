@@ -25,6 +25,7 @@ pub mod script;
 mod font;
 mod outline;
 pub mod sfd;
+pub mod sfnt;
 pub mod tables;
 mod type1;
 mod ufo;
@@ -130,7 +131,8 @@ impl From<write_fonts::error::Error> for SaveError {
     }
 }
 
-/// Opens a UFO directory or a TrueType/OpenType file.
+/// Opens a UFO directory, a TrueType/OpenType file (bare, WOFF or WOFF 2),
+/// or any of the other formats FontForge reads.
 pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
     let path = path.as_ref();
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -145,7 +147,7 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
     } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sfd")) {
         sfd::load(path)
     } else {
-        let data = std::fs::read(path)?;
+        let data = sfnt::unwrap(std::fs::read(path)?).map_err(|e| LoadError::Io(std::io::Error::other(e)))?;
         if data.starts_with(b"ttcf") {
             return open_collection_face(path, &data, 0);
         }
@@ -185,6 +187,11 @@ pub use ufo::{from_glif, to_glif};
 /// Writes the font as a UFO at `path`.
 pub fn save_ufo(font: &Font, path: impl AsRef<Path>) -> Result<(), SaveError> {
     ufo::save(font, path.as_ref())
+}
+
+/// Saves a UFO 2 (FontForge's older UFO output).
+pub fn save_ufo2(font: &Font, path: impl AsRef<Path>) -> Result<(), SaveError> {
+    ufo::save_ufo2(font, path.as_ref())
 }
 
 /// Encodes a TrueType font with the edits applied.

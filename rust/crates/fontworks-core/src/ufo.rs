@@ -379,3 +379,91 @@ pub fn from_glif(text: &str) -> Option<Glyph> {
         ..Default::default()
     })
 }
+
+/// Writes a UFO 2, as FontForge's "UFO 2" output does: the UFO 3 is
+/// written, then taken down a version. Only the default layer is kept,
+/// glyphs become GLIF format 1 (anchors as one-point `move` contours, no
+/// identifiers, guidelines or images), kerning groups take the `@MMK_L_` /
+/// `@MMK_R_` names UFO 2 tools use, and UFO 3-only font info is dropped.
+pub fn save_ufo2(font: &Font, path: &Path) -> Result<(), SaveError> {
+    save(font, path)?;
+    let io = |e: std::io::Error| SaveError::Write(e.to_string());
+    let layers: Vec<String> = std::fs::read_dir(path).map_err(io)?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("glyphs.")).collect();
+    layers.iter().try_for_each(|l| std::fs::remove_dir_all(path.join(l))).map_err(io)?;
+    let _ = std::fs::remove_file(path.join("layercontents.plist"));
+    let _ = std::fs::remove_dir_all(path.join("images"));
+    let _ = std::fs::remove_dir_all(path.join("data"));
+    let set_plist = |name: &str, f: &dyn Fn(&mut plist::Dictionary)| -> Result<(), SaveError> {
+        let file = path.join(name);
+        if !file.exists() {
+            return Ok(());
+        }
+        let mut v = plist::Value::from_file(&file).map_err(|e| SaveError::Write(e.to_string()))?;
+        if let Some(d) = v.as_dictionary_mut() {
+            f(d);
+        }
+        v.to_file_xml(&file).map_err(|e| SaveError::Write(e.to_string()))
+    };
+    set_plist("metainfo.plist", &|d| drop(d.insert("formatVersion".into(), plist::Value::Integer(2.into()))))?;
+    set_plist("fontinfo.plist", &|d| {
+        let gone: Vec<String> = d.keys().filter(|k| k.starts_with("woff") || ["guidelines", "openTypeGaspRangeRecords", "openTypeNameRecords"].contains(&k.as_str())).cloned().collect();
+        gone.iter().for_each(|k| drop(d.remove(k)));
+    })?;
+    let rename = |n: &str| n.replacen("public.kern1.", "@MMK_L_", 1).replacen("public.kern2.", "@MMK_R_", 1);
+    set_plist("groups.plist", &|d| {
+        let renamed: plist::Dictionary = std::mem::take(d).into_iter().map(|(k, v)| (rename(&k), v)).collect();
+        *d = renamed;
+    })?;
+    set_plist("kerning.plist", &|d| {
+        let renamed: plist::Dictionary = std::mem::take(d)
+            .into_iter()
+            .map(|(k, v)| {
+                let v = match v {
+                    plist::Value::Dictionary(inner) => plist::Value::Dictionary(inner.into_iter().map(|(k, v)| (rename(&k), v)).collect()),
+                    other => other,
+                };
+                (rename(&k), v)
+            })
+            .collect();
+        *d = renamed;
+    })?;
+    let glyphs = path.join("glyphs");
+    std::fs::read_dir(&glyphs).map_err(io)?.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x == "glif")).try_for_each(|e| {
+        let text = std::fs::read_to_string(e.path())?;
+        std::fs::write(e.path(), glif_v1(&text))
+    }).map_err(io)?;
+    Ok(())
+}
+
+/// GLIF 2 text as GLIF 1.
+fn glif_v1(text: &str) -> String {
+    let attr = |line: &str, name: &str| line.split(&format!(" {name}=\"")).nth(1).and_then(|r| r.split('"').next()).map(str::to_string);
+    let strip_ids = |line: &str| match line.find(" identifier=\"") {
+        Some(i) => {
+            let rest = &line[i + 13..];
+            format!("{}{}", &line[..i], &rest[rest.find('"').map_or(0, |j| j + 1)..])
+        }
+        None => line.to_string(),
+    };
+    let mut anchors = Vec::new();
+    let mut out: Vec<String> = Vec::new();
+    text.lines().for_each(|l| {
+        let t = l.trim_start();
+        if t.starts_with("<anchor ") {
+            anchors.push(format!("    <contour>\n      <point x=\"{}\" y=\"{}\" type=\"move\" name=\"{}\"/>\n    </contour>", attr(t, "x").unwrap_or_default(), attr(t, "y").unwrap_or_default(), attr(t, "name").unwrap_or_default()));
+        } else if !t.starts_with("<guideline ") && !t.starts_with("<image ") {
+            out.push(strip_ids(&l.replacen("format=\"2\"", "format=\"1\"", 1)));
+        }
+    });
+    if !anchors.is_empty() {
+        match out.iter().position(|l| l.trim_start().starts_with("</outline>")) {
+            Some(i) => anchors.into_iter().rev().for_each(|a| out.insert(i, a)),
+            None => {
+                let at = out.iter().position(|l| l.trim_start().starts_with("</glyph>") || l.trim_start().starts_with("<lib>")).unwrap_or(out.len());
+                let block = std::iter::once("  <outline>".to_string()).chain(anchors).chain(["  </outline>".to_string()]);
+                out.splice(at..at, block);
+            }
+        }
+    }
+    out.join("\n") + "\n"
+}

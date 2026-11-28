@@ -12,22 +12,35 @@ pub enum Format {
     Ttf,
     /// CFF outlines, CID-keyed for CID fonts (`cff_write`).
     Otf,
+    /// TrueType with a (3,0) Symbol cmap at U+F000 plus the code.
+    SymbolTtf,
+    /// The bare CFF table as a file.
+    Cff,
+    /// Every master's TrueType in one collection.
+    Ttc,
+    Woff,
     Woff2,
     VariableTtf,
     Ufo,
+    Ufo2,
     Bdf,
 }
 
 impl Format {
-    pub const ALL: [Format; 6] = [Format::Ttf, Format::Otf, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Bdf];
+    pub const ALL: [Format; 11] = [Format::Ttf, Format::Otf, Format::SymbolTtf, Format::Cff, Format::Ttc, Format::Woff, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Ufo2, Format::Bdf];
 
     pub fn label(self) -> &'static str {
         match self {
             Format::Ttf => "TrueType (.ttf)",
             Format::Otf => "OpenType CFF (.otf)",
+            Format::SymbolTtf => "TrueType, Symbol encoding",
+            Format::Cff => "Bare CFF (.cff)",
+            Format::Ttc => "TrueType collection (.ttc)",
+            Format::Woff => "WOFF",
             Format::Woff2 => "WOFF2",
             Format::VariableTtf => "Variable TrueType",
             Format::Ufo => "UFO 3",
+            Format::Ufo2 => "UFO 2",
             Format::Bdf => "Bitmap strikes (.bdf)",
         }
     }
@@ -92,6 +105,11 @@ pub fn planned_files(job: &Job) -> Vec<PathBuf> {
         .flat_map(|f| match f {
             Format::Ttf => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ttf")).collect::<Vec<_>>(),
             Format::Otf => job.masters.iter().map(|m| file_name(&job.family, &m.style, "otf")).collect(),
+            Format::SymbolTtf => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ttf").replace(".ttf", "-Symbol.ttf")).collect(),
+            Format::Cff => job.masters.iter().map(|m| file_name(&job.family, &m.style, "cff")).collect(),
+            Format::Woff => job.masters.iter().map(|m| file_name(&job.family, &m.style, "woff")).collect(),
+            Format::Ufo2 => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ufo").replace(".ufo", "-UFO2.ufo")).collect(),
+            Format::Ttc => vec![format!("{}.ttc", job.family.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>())],
             Format::Woff2 => job.masters.iter().map(|m| file_name(&job.family, &m.style, "woff2")).collect(),
             Format::Ufo => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ufo")).collect(),
             Format::Bdf => job
@@ -134,8 +152,15 @@ pub fn run(job: &Job) -> Vec<Outcome> {
         .iter()
         .flat_map(|m| {
             let mut v = Vec::new();
-            if wants(Format::Ttf) || wants(Format::Woff2) {
+            if wants(Format::Ttf) || wants(Format::Woff2) || wants(Format::Woff) || wants(Format::SymbolTtf) {
                 let ttf = compile_hinted(&m.ufo);
+                if wants(Format::Woff) {
+                    v.push(write(job.folder.join(file_name(&job.family, &m.style, "woff")), ttf.clone().and_then(|b| crate::sfnt::woff(&b))));
+                }
+                if wants(Format::SymbolTtf) {
+                    let sym = ttf.clone().and_then(|b| crate::sfnt::symbol(&b, &crate::open(&m.ufo).map_err(|e| e.to_string())?));
+                    v.push(write(job.folder.join(file_name(&job.family, &m.style, "ttf").replace(".ttf", "-Symbol.ttf")), sym));
+                }
                 if wants(Format::Ttf) {
                     v.push(write(job.folder.join(file_name(&job.family, &m.style, "ttf")), ttf.clone()));
                 }
@@ -143,6 +168,14 @@ pub fn run(job: &Job) -> Vec<Outcome> {
                     let woff = ttf.and_then(|b| ttf2woff2::encode(&b, ttf2woff2::BrotliQuality::default()).map_err(|e| e.to_string()));
                     v.push(write(job.folder.join(file_name(&job.family, &m.style, "woff2")), woff));
                 }
+            }
+            if wants(Format::Cff) {
+                v.push(write(job.folder.join(file_name(&job.family, &m.style, "cff")), crate::cff_write::bare(&m.ufo)));
+            }
+            if wants(Format::Ufo2) {
+                let file = job.folder.join(file_name(&job.family, &m.style, "ufo").replace(".ufo", "-UFO2.ufo"));
+                let result = crate::open(&m.ufo).map_err(|e| e.to_string()).and_then(|f| crate::save_ufo2(&f, &file).map(|_| 0).map_err(|e| e.to_string()));
+                v.push(Outcome { file, result });
             }
             if wants(Format::Otf) {
                 v.push(write(job.folder.join(file_name(&job.family, &m.style, "otf")), crate::cff_write::otf(&m.ufo)));
@@ -165,6 +198,11 @@ pub fn run(job: &Job) -> Vec<Outcome> {
             v
         })
         .collect();
+    if wants(Format::Ttc) {
+        let file = planned_files(&Job { formats: vec![Format::Ttc], ..job.clone() }).remove(0);
+        let fonts = job.masters.iter().map(|m| compile_hinted(&m.ufo)).collect::<Result<Vec<_>, _>>();
+        out.push(write(file, fonts.and_then(|f| crate::sfnt::collection(&f))));
+    }
     if wants(Format::VariableTtf)
         && let Some(ds) = &job.designspace
     {
@@ -189,6 +227,8 @@ mod tests {
         let mut doc = crate::Document::new(crate::open(&ufo).unwrap());
         doc.set_features("languagesystem DFLT dflt;\nfeature liga {\n    sub f i by fi;\n} liga;\n".into());
         doc.set_kerning("T", "o", Some(-120.0));
+        let a = doc.font.index_of("A").unwrap();
+        doc.edit(a, |g| g.anchors.push(crate::Anchor { name: "top".into(), x: 700.0, y: 1500.0 }));
         doc.save().unwrap();
 
         let job = Job {
@@ -196,7 +236,7 @@ mod tests {
             masters: vec![Source { style: "Regular".into(), ufo: ufo.clone() }],
             designspace: None,
             axes: vec![],
-            formats: vec![Format::Ttf, Format::Woff2],
+            formats: Format::ALL.to_vec(),
             folder: dir.join("out"),
         };
         let outcomes = run(&job);
@@ -212,6 +252,24 @@ mod tests {
         let woff = std::fs::read(dir.join("out/Georgia-Regular.woff2")).unwrap();
         assert_eq!(&woff[..4], b"wOF2");
         assert!(woff.len() < ttf.len());
+        // Every other format opens again with the same glyphs.
+        let count = doc.font.glyphs.len();
+        ["Georgia-Regular.woff", "Georgia-Regular.otf", "Georgia-Regular-Symbol.ttf", "Georgia.ttc", "Georgia-Regular-UFO2.ufo"].iter().for_each(|f| {
+            let back = crate::open(dir.join("out").join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+            assert_eq!(back.glyphs.len(), count, "{f}");
+        });
+        let cff = std::fs::read(dir.join("out/Georgia-Regular.cff")).unwrap();
+        assert!(read_fonts::ps::cff::CffFontRef::new(&cff, 0, None).is_ok_and(|c| c.num_glyphs() as usize == count));
+        // UFO 2: format 1 glyphs with anchors as move points, UFO 2 groups.
+        let ufo2 = dir.join("out/Georgia-Regular-UFO2.ufo");
+        assert!(std::fs::read_to_string(ufo2.join("metainfo.plist")).unwrap().contains("<integer>2</integer>"));
+        let aacute = std::fs::read_to_string(ufo2.join("glyphs/A_acute.glif")).unwrap_or_default();
+        let a = std::fs::read_to_string(ufo2.join("glyphs/A_.glif")).unwrap();
+        assert!(a.contains("format=\"1\"") && !a.contains("<anchor") && !aacute.contains("<anchor"), "{a}");
+        assert!(!ufo2.join("layercontents.plist").exists());
+        let (before, after) = (doc.font.glyph("A").unwrap(), crate::open(&ufo2).unwrap());
+        assert!(!before.anchors.is_empty());
+        assert_eq!(after.glyph("A").unwrap().anchors, before.anchors);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

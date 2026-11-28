@@ -163,7 +163,7 @@ The list was built from the font view's menus in `fontforgeexe/fontview.c` (File
 
 **M8: the rest of FontForge, 1:1** (branch `m8-format-scripting-parity`, stacked on M7). Asked for on 28 Nov 2026 so the C/C++ tree can be deleted. The list comes from `fontforge/splinefont_enums.h` (`ff_*` outline and `bf_*` bitmap formats), the file openers, `python.cpp`, `scripting.cpp`, `print.cpp` and `autotrace.c`.
 
-- [ ] WOFF 1 read and write; TrueType collection (`.ttc`) write; bare CFF (`.cff`) write; symbol-encoded TrueType (cmap 3,0); UFO 2 write
+- [x] WOFF 1 read and write, WOFF 2 read (`src/sfnt.rs`: glyf, loca and hmtx transforms undone; Georgia through ttf2woff2 and back matches outline for outline); TrueType collection (`.ttc`) of every master; bare CFF (`.cff`); symbol-encoded TrueType (cmap 3,0 at U+F000 plus the code, and 1,0); UFO 2 (format 1 GLIFs with anchors as `move` points, `@MMK_L_`/`@MMK_R_` groups, default layer only). All on the Export sheet; each output reopens with every glyph (export test)
 - [ ] SVG fonts read and write
 - [ ] PostScript output: Type 1 (`.pfa`, `.pfb`), Type 3, Type 0 and CID PostScript, Type 42, Multiple Master `.pfa`/`.pfb`
 - [ ] Mac: `dfont` and MacBinary read and write (TrueType, OpenType, PostScript and NFNT resources)
