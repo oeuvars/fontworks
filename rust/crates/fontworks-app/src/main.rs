@@ -40,6 +40,11 @@ pub fn window_options(cx: &App) -> WindowOptions {
 }
 
 fn main() {
+    // Scripts run without a window, as `fontforge -script` does.
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = fontworks_core::ffscript::cli(&argv) {
+        std::process::exit(code);
+    }
     let mut args = std::env::args().skip(1);
     let path = args.next();
     let glyph_arg = args.next();

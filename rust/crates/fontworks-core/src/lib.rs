@@ -13,6 +13,7 @@ pub mod edit;
 pub mod encoding;
 pub mod export;
 pub mod family;
+pub mod ffscript;
 pub mod generate;
 pub mod hinting;
 pub mod info;
@@ -387,4 +388,23 @@ mod tests {
         assert!(ps.blue_values.len() >= 4 && ps.blue_values[1] == 0.0 && ps.blue_values[0] < 0.0, "{ps:?}");
         assert!(!ps.stem_snap_h.is_empty() && !ps.stem_snap_v.is_empty(), "{ps:?}");
     }
+}
+
+/// Runs a Python script for `fontforge -lang=py`: the system `python3`
+/// with Fontworks' `fontforge` and `psMat` modules on its path (from
+/// `FONTWORKS_PYTHONPATH`, else beside the executable).
+pub fn python_cli(file: &str, source: &str, args: &[String]) -> i32 {
+    let module_dir = std::env::var_os("FONTWORKS_PYTHONPATH").map(std::path::PathBuf::from).or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("python"))));
+    let mut cmd = std::process::Command::new(std::env::var_os("PYTHON").unwrap_or_else(|| "python3".into()));
+    if let Some(dir) = module_dir {
+        let path = std::env::var_os("PYTHONPATH").map_or(dir.clone().into_os_string(), |p| {
+            let mut v = dir.clone().into_os_string();
+            v.push(":");
+            v.push(p);
+            v
+        });
+        cmd.env("PYTHONPATH", path);
+    }
+    let status = if file == "-c" { cmd.arg("-c").arg(source).args(args).status() } else { cmd.arg(file).args(args).status() };
+    status.map_or(1, |s| s.code().unwrap_or(1))
 }
