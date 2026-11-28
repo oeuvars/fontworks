@@ -272,7 +272,12 @@ impl Machine<'_> {
 
 /// Reads a Type 1 font into cubic outlines.
 pub fn load(path: &Path) -> Result<Font, LoadError> {
-    let data = std::fs::read(path)?;
+    load_data(path, &std::fs::read(path)?)
+}
+
+/// A Type 1 font from `.pfa`/`.pfb` bytes (also from Mac POST resources).
+pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
+    let data = data.to_vec();
     let (text, encrypted) = segments(&data).ok_or_else(|| err("not a Type 1 font"))?;
     let text = String::from_utf8_lossy(&text).into_owned();
     if !text.starts_with("%!") {

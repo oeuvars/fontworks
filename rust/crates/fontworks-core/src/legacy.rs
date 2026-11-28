@@ -22,7 +22,11 @@ fn err(msg: impl Into<String>) -> LoadError {
 
 /// Reads a BDF font at its pixel size into outlines and a strike.
 pub fn load_bdf(path: &Path) -> Result<Font, LoadError> {
-    let text = std::fs::read_to_string(path)?;
+    parse_bdf(&std::fs::read_to_string(path)?, path)
+}
+
+/// [`load_bdf`] from BDF text; the other bitmap formats are read through it.
+pub fn parse_bdf(text: &str, path: &Path) -> Result<Font, LoadError> {
     if !text.starts_with("STARTFONT") {
         return Err(err("not a BDF file"));
     }

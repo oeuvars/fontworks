@@ -33,11 +33,17 @@ pub enum Format {
     Type42Cid,
     MmPfa,
     MmPfb,
+    TtfDfont,
+    OtfDfont,
+    TtfMacBinary,
+    PfbMacBinary,
+    NfntMacBinary,
+    NfntDfont,
     Bdf,
 }
 
 impl Format {
-    pub const ALL: [Format; 21] = [Format::Ttf, Format::Otf, Format::SymbolTtf, Format::Cff, Format::Ttc, Format::Woff, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Ufo2, Format::SvgFont, Format::Pfa, Format::Pfb, Format::Type3, Format::Type0, Format::CidPs, Format::Type42, Format::Type42Cid, Format::MmPfa, Format::MmPfb, Format::Bdf];
+    pub const ALL: [Format; 27] = [Format::Ttf, Format::Otf, Format::SymbolTtf, Format::Cff, Format::Ttc, Format::Woff, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Ufo2, Format::SvgFont, Format::Pfa, Format::Pfb, Format::Type3, Format::Type0, Format::CidPs, Format::Type42, Format::Type42Cid, Format::MmPfa, Format::MmPfb, Format::TtfDfont, Format::OtfDfont, Format::TtfMacBinary, Format::PfbMacBinary, Format::NfntMacBinary, Format::NfntDfont, Format::Bdf];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -61,6 +67,12 @@ impl Format {
             Format::Type42Cid => "PostScript Type 42, CID",
             Format::MmPfa => "Multiple Master (.pfa)",
             Format::MmPfb => "Multiple Master (.pfb)",
+            Format::TtfDfont => "Mac TrueType (.dfont)",
+            Format::OtfDfont => "Mac OpenType CFF (.dfont)",
+            Format::TtfMacBinary => "Mac TrueType suitcase (MacBinary)",
+            Format::PfbMacBinary => "Mac PostScript (MacBinary LWFN)",
+            Format::NfntMacBinary => "Mac bitmaps, NFNT (MacBinary)",
+            Format::NfntDfont => "Mac bitmaps, NFNT (.dfont)",
             Format::Bdf => "Bitmap strikes (.bdf)",
         }
     }
@@ -95,6 +107,19 @@ pub struct Outcome {
 fn file_name(family: &str, style: &str, ext: &str) -> String {
     let clean = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
     format!("{}-{}.{ext}", clean(family), clean(style))
+}
+
+/// File names for the Mac outputs (each a distinct name so they can sit
+/// in one folder).
+fn mac_extension(f: Format) -> &'static str {
+    match f {
+        Format::TtfDfont => "dfont",
+        Format::OtfDfont => "otf.dfont",
+        Format::TtfMacBinary => "ttf.bin",
+        Format::PfbMacBinary => "pfb.bin",
+        Format::NfntMacBinary => "nfnt.bin",
+        _ => "nfnt.dfont",
+    }
 }
 
 /// The file extension FontForge gives each PostScript output.
@@ -148,6 +173,9 @@ pub fn planned_files(job: &Job) -> Vec<PathBuf> {
                 vec![format!("{}MM.{}", job.family.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>(), if *f == Format::MmPfa { "pfa" } else { "pfb" })]
             }
             Format::MmPfa | Format::MmPfb => Vec::new(),
+            Format::TtfDfont | Format::OtfDfont | Format::TtfMacBinary | Format::PfbMacBinary | Format::NfntMacBinary | Format::NfntDfont => {
+                job.masters.iter().map(|m| file_name(&job.family, &m.style, mac_extension(*f))).collect()
+            }
             Format::Woff => job.masters.iter().map(|m| file_name(&job.family, &m.style, "woff")).collect(),
             Format::Ufo2 => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ufo").replace(".ufo", "-UFO2.ufo")).collect(),
             Format::Ttc => vec![format!("{}.ttc", job.family.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>())],
@@ -223,6 +251,18 @@ pub fn run(job: &Job) -> Vec<Outcome> {
             [Format::Type42, Format::Type42Cid].into_iter().filter(|f| wants(*f)).for_each(|f| {
                 let bytes = compile_hinted(&m.ufo).and_then(|ttf| crate::open(&m.ufo).map_err(|e| e.to_string()).and_then(|font| crate::ps_write::type42(&font, &ttf, f == Format::Type42Cid)));
                 v.push(write(job.folder.join(file_name(&job.family, &m.style, ps_extension(f))), bytes));
+            });
+            [Format::TtfDfont, Format::OtfDfont, Format::TtfMacBinary, Format::PfbMacBinary, Format::NfntMacBinary, Format::NfntDfont].into_iter().filter(|f| wants(*f)).for_each(|f| {
+                use crate::mac::MacOutput;
+                let bytes = crate::open(&m.ufo).map_err(|e| e.to_string()).and_then(|font| match f {
+                    Format::TtfDfont => crate::mac::write(&font, MacOutput::SfntDfont, Some(&compile_hinted(&m.ufo)?), &[]),
+                    Format::OtfDfont => crate::mac::write(&font, MacOutput::SfntDfont, Some(&crate::cff_write::otf(&m.ufo)?), &[]),
+                    Format::TtfMacBinary => crate::mac::write(&font, MacOutput::SfntMacBinary, Some(&compile_hinted(&m.ufo)?), &[]),
+                    Format::PfbMacBinary => crate::mac::write(&font, MacOutput::PostScriptMacBinary, None, &[]),
+                    Format::NfntMacBinary => crate::mac::write(&font, MacOutput::NfntMacBinary, None, &crate::bitmaps::STRIKES),
+                    _ => crate::mac::write(&font, MacOutput::NfntDfont, None, &crate::bitmaps::STRIKES),
+                });
+                v.push(write(job.folder.join(file_name(&job.family, &m.style, mac_extension(f))), bytes));
             });
             if wants(Format::SvgFont) {
                 let svg = crate::open(&m.ufo).map(|f| crate::svgfont::save(&f).into_bytes()).map_err(|e| e.to_string());
@@ -322,7 +362,7 @@ mod tests {
         assert!(woff.len() < ttf.len());
         // Every other format opens again with the same glyphs.
         let count = doc.font.glyphs.len();
-        ["Georgia-Regular.woff", "Georgia-Regular.otf", "Georgia-Regular-Symbol.ttf", "Georgia.ttc", "Georgia-Regular-UFO2.ufo", "Georgia-Regular.svg", "Georgia-Regular.pfa", "Georgia-Regular.pfb"].iter().for_each(|f| {
+        ["Georgia-Regular.woff", "Georgia-Regular.otf", "Georgia-Regular-Symbol.ttf", "Georgia.ttc", "Georgia-Regular-UFO2.ufo", "Georgia-Regular.svg", "Georgia-Regular.pfa", "Georgia-Regular.pfb", "Georgia-Regular.dfont", "Georgia-Regular.otf.dfont", "Georgia-Regular.ttf.bin", "Georgia-Regular.pfb.bin"].iter().for_each(|f| {
             let back = crate::open(dir.join("out").join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
             assert_eq!(back.glyphs.len(), count, "{f}");
         });

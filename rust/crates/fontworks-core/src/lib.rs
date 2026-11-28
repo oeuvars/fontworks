@@ -3,6 +3,7 @@
 mod binary;
 mod agl;
 pub mod autohint;
+pub mod bitfonts;
 pub mod bitmaps;
 mod document;
 pub mod compare;
@@ -18,6 +19,7 @@ pub mod jstf;
 pub mod kerning;
 pub mod layout;
 pub mod legacy;
+pub mod mac;
 pub mod ops;
 pub mod problems;
 pub mod ps_procs;
@@ -141,6 +143,8 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext == "glyphs" || ext == "glyphspackage" {
         legacy::load_glyphs(path)
+    } else if ext == "dfont" || ext == "bin" || ext == "suit" {
+        mac::load(path)
     } else if ext == "svg" {
         svgfont::load(path)
     } else if ext == "bdf" {
