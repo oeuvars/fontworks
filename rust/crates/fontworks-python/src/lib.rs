@@ -1,3 +1,4 @@
+#![allow(non_snake_case, dropping_copy_types, private_interfaces)]
 //! FontForge's Python API (`import fontforge`, `import psMat`) over the
 //! Fontworks core, after python.cpp. `font` and `glyph` objects refer to a
 //! shared open font; `layer`, `contour` and `point` are values, as in
@@ -10,16 +11,26 @@ use fontworks_core::outline::{Contour, Point, PointType};
 use fontworks_core::{Font, Glyph};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString, PyTuple};
 
 fn err(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
-/// An open font and its selection.
+/// An open font, its selection, and what the Python API keeps beside it.
 struct State {
     font: Font,
     selected: Vec<bool>,
+    /// `font.temporary`, `font.persistent` and `font.userdata`.
+    objects: std::collections::HashMap<String, Py<PyAny>>,
+    /// The same per glyph: (glyph, attribute).
+    glyph_objects: std::collections::HashMap<(String, String), Py<PyAny>>,
+    /// `glyph.preserveLayerAsUndo` snapshots: (glyph, layer) to outlines.
+    undo: std::collections::HashMap<(String, i64), Vec<Vec<Contour>>>,
+    active_layer: i64,
+    cid_subfont: usize,
+    /// Made with `fontforge.font()`, not opened.
+    new: bool,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -43,14 +54,19 @@ struct PyPoint {
     selected: bool,
     #[pyo3(get, set)]
     name: Option<String>,
+    /// FontForge's point type: 0 corner, 1 curve, 2 hv curve, 3 tangent.
+    #[pyo3(get, set, name = "type")]
+    kind: i64,
+    #[pyo3(get, set)]
+    interpolated: bool,
 }
 
 #[pymethods]
 impl PyPoint {
     #[new]
-    #[pyo3(signature = (x = 0.0, y = 0.0, on_curve = true, selected = false))]
-    fn new(x: f64, y: f64, on_curve: bool, selected: bool) -> Self {
-        PyPoint { x, y, on_curve, selected, name: None }
+    #[pyo3(signature = (x = 0.0, y = 0.0, on_curve = true, kind = 0, selected = false))]
+    fn new(x: f64, y: f64, on_curve: bool, kind: i64, selected: bool) -> Self {
+        PyPoint { x, y, on_curve, selected, name: None, kind, interpolated: false }
     }
     fn transform(&mut self, m: (f64, f64, f64, f64, f64, f64)) {
         let (x, y) = (self.x, self.y);
@@ -87,7 +103,7 @@ impl PyContour {
             pts.rotate_left(i);
         }
         PyContour {
-            points: pts.iter().map(|p| PyPoint { x: p.x as f64, y: p.y as f64, on_curve: p.typ != PointType::OffCurve, selected: false, name: None }).collect(),
+            points: pts.iter().map(|p| PyPoint { x: p.x as f64, y: p.y as f64, on_curve: p.typ != PointType::OffCurve, selected: false, name: None, kind: p.smooth as i64, interpolated: false }).collect(),
             closed: c.is_closed(),
             is_quadratic: quadratic,
             name: None,
@@ -145,19 +161,19 @@ impl PyContour {
         self.points.push(p);
     }
     fn moveTo(&mut self, x: f64, y: f64) {
-        self.points = vec![PyPoint::new(x, y, true, false)];
+        self.points = vec![PyPoint::new(x, y, true, 0, false)];
     }
     fn lineTo(&mut self, x: f64, y: f64) {
-        self.points.push(PyPoint::new(x, y, true, false));
+        self.points.push(PyPoint::new(x, y, true, 0, false));
     }
     fn cubicTo(&mut self, a: (f64, f64), b: (f64, f64), c: (f64, f64)) {
-        self.points.push(PyPoint::new(a.0, a.1, false, false));
-        self.points.push(PyPoint::new(b.0, b.1, false, false));
-        self.points.push(PyPoint::new(c.0, c.1, true, false));
+        self.points.push(PyPoint::new(a.0, a.1, false, 0, false));
+        self.points.push(PyPoint::new(b.0, b.1, false, 0, false));
+        self.points.push(PyPoint::new(c.0, c.1, true, 0, false));
     }
     fn quadraticTo(&mut self, a: (f64, f64), b: (f64, f64)) {
-        self.points.push(PyPoint::new(a.0, a.1, false, false));
-        self.points.push(PyPoint::new(b.0, b.1, true, false));
+        self.points.push(PyPoint::new(a.0, a.1, false, 0, false));
+        self.points.push(PyPoint::new(b.0, b.1, true, 0, false));
     }
     fn insertPoint(&mut self, p: PyPoint, at: usize) {
         self.points.insert(at.min(self.points.len()), p);
@@ -647,7 +663,9 @@ struct PyFont {
 
 fn shared(font: Font) -> Shared {
     let n = font.glyphs.len();
-    Arc::new(Mutex::new(State { font, selected: vec![false; n] }))
+    let f = Arc::new(Mutex::new(State { font, selected: vec![false; n], objects: Default::default(), glyph_objects: Default::default(), undo: Default::default(), active_layer: 1, cid_subfont: 0, new: false }));
+    api_module::register(&f);
+    f
 }
 
 impl PyFont {
@@ -680,7 +698,9 @@ impl PyFont {
 impl PyFont {
     #[new]
     fn new() -> Self {
-        PyFont { f: shared(Font::blank(PathBuf::from("Untitled1.sfd"))) }
+        let f = shared(Font::blank(PathBuf::from("Untitled1.sfd")));
+        f.lock().unwrap().new = true;
+        PyFont { f }
     }
     #[getter]
     fn fontname(&self) -> String {
@@ -902,6 +922,13 @@ impl PyFont {
             .iter()
             .filter(|(_, v)| !v.is_empty())
             .map(|(k, v)| ("English (US)".to_string(), k.to_string(), v.to_string()))
+            .chain(fontworks_core::fontinfo::get(&s.font, "openTypeNameRecords").and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(|r| {
+                let d = r.as_dictionary()?;
+                let id = d.get("nameID")?.as_signed_integer()?;
+                let lang = d.get("languageID")?.as_signed_integer()?;
+                let name = ["Copyright", "Family", "SubFamily", "UniqueID", "Fullname", "Version", "PostScriptName", "Trademark", "Manufacturer", "Designer", "Descriptor", "Vendor URL", "Designer URL", "License", "License URL", "", "Preferred Family", "Preferred Styles", "Compatible Full", "Sample Text", "CID findfont Name", "WWS Family", "WWS Subfamily"].get(id as usize).map_or(id.to_string(), |n| n.to_string());
+                Some((if lang == 0x409 { "English (US)".to_string() } else { format!("{lang:#x}") }, name, d.get("string")?.as_string()?.to_string()))
+            }))
             .collect()
     }
     #[getter]
@@ -917,29 +944,6 @@ impl PyFont {
         }
         let n = s.font.glyphs.len();
         s.selected = vec![false; n];
-    }
-    #[getter]
-    fn private(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        let s = self.f.lock().unwrap();
-        let d = PyDict::new(py);
-        let ps = &s.font.info.ps;
-        d.set_item("BlueValues", ps.blue_values.clone())?;
-        d.set_item("OtherBlues", ps.other_blues.clone())?;
-        d.set_item("StemSnapH", ps.stem_snap_h.clone())?;
-        d.set_item("StemSnapV", ps.stem_snap_v.clone())?;
-        Ok(d.unbind())
-    }
-    #[getter]
-    fn cvt(&self) -> Vec<i16> {
-        self.f.lock().unwrap().font.programs.as_ref().map_or_else(Vec::new, |p| p.cvt.clone())
-    }
-    #[getter]
-    fn gsub_lookups(&self) -> Vec<String> {
-        lookups(&self.f.lock().unwrap().font.features, "sub ")
-    }
-    #[getter]
-    fn gpos_lookups(&self) -> Vec<String> {
-        lookups(&self.f.lock().unwrap().font.features, "pos ")
     }
     #[getter]
     fn selection(&self) -> PySelection {
@@ -1003,12 +1007,15 @@ impl PyFont {
         fontworks_core::generate::generate(&s.font, &file, &sizes).map_err(err)
     }
     #[pyo3(signature = (file = None))]
-    fn save(&self, file: Option<PathBuf>) -> PyResult<()> {
+    fn save(&self, py: Python<'_>, file: Option<PathBuf>) -> PyResult<()> {
+        self.store_persistent(py)?;
         let s = self.f.lock().unwrap();
         let path = file.unwrap_or_else(|| s.font.path.with_extension("sfd"));
         fontworks_core::generate::generate(&s.font, &path, &[]).map_err(err)
     }
-    fn close(&self) {}
+    fn close(&self) {
+        api_module::unregister(&self.f);
+    }
     fn mergeFonts(&self, file: PathBuf) -> PyResult<()> {
         let other = fontworks_core::open(&file).map_err(err)?;
         let mut s = self.f.lock().unwrap();
@@ -1085,34 +1092,11 @@ impl PyFont {
         s.font.glyphs = glyphs;
         s.font.set_info(info);
     }
-    fn addLookup(&self, name: String, kind: String, flags: Bound<'_, PyAny>, features: Bound<'_, PyAny>) {
-        let _ = (flags, features);
-        self.f.lock().unwrap().font.features += &format!("\n# {kind}\nlookup {name} {{\n}} {name};\n");
-    }
-    fn addLookupSubtable(&self, lookup: String, subtable: String) {
-        let _ = (lookup, subtable);
-    }
-    fn removeLookup(&self, name: String) {
-        let mut s = self.f.lock().unwrap();
-        let fea = s.font.features.clone();
-        if let (Some(a), Some(b)) = (fea.find(&format!("lookup {name} {{")), fea.find(&format!("}} {name};"))) {
-            s.font.features = format!("{}{}", &fea[..a], &fea[(b + name.len() + 3).min(fea.len())..]);
-        }
-    }
     fn __repr__(&self) -> String {
         format!("<fontforge.font {}>", self.f.lock().unwrap().font.info.postscript_name)
     }
 }
 
-fn lookups(fea: &str, kind: &str) -> Vec<String> {
-    fea.split("lookup ")
-        .skip(1)
-        .filter_map(|r| {
-            let name = r.split_whitespace().next()?;
-            (!name.ends_with(';') && r.split('}').next().unwrap_or("").contains(kind)).then(|| name.to_string())
-        })
-        .collect()
-}
 
 // -------------------------------------------------------------- selection
 
@@ -1182,9 +1166,11 @@ impl PySelection {
 
 #[pyfunction]
 #[pyo3(signature = (path, flags = None))]
-fn open(path: PathBuf, flags: Option<i64>) -> PyResult<PyFont> {
+fn open(py: Python<'_>, path: PathBuf, flags: Option<i64>) -> PyResult<PyFont> {
     let _ = flags;
-    Ok(PyFont { f: shared(fontworks_core::open(&path).map_err(err)?) })
+    let font = PyFont { f: shared(fontworks_core::open(&path).map_err(err)?) };
+    font.load_persistent(py);
+    Ok(font)
 }
 
 #[pyfunction]
@@ -1244,6 +1230,11 @@ fn noop(args: &Bound<'_, PyTuple>) {
 
 // ---------------------------------------------------------------- psMat
 
+mod api_font;
+mod api_glyph;
+mod api_module;
+mod convert;
+
 mod ps_mat {
     use pyo3::prelude::*;
     type M = (f64, f64, f64, f64, f64, f64);
@@ -1301,10 +1292,11 @@ fn fontforge(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(logWarning, m)?)?;
     // Interface and preference calls that do nothing without a window.
     let noop = wrap_pyfunction!(noop, m)?;
-    for name in ["loadNamelist", "loadNamelistDir", "loadEncodingFile", "preloadCidmap", "printSetup", "loadPrefs", "savePrefs", "setPrefs", "defaultOtherSubrs", "readOtherSubrsFile", "registerMenuItem", "registerImportExport", "postNotice", "postError"] {
+    for name in ["loadNamelist", "loadNamelistDir", "loadEncodingFile", "preloadCidmap", "printSetup", "defaultOtherSubrs", "readOtherSubrsFile", "registerMenuItem", "registerImportExport", "postNotice", "postError"] {
         m.add(name, noop.clone())?;
     }
     m.add("activeGlyph", m.getattr("activeFont")?)?;
+    api_module::add_to(m)?;
     let ps = PyModule::new(m.py(), "psMat")?;
     ps.add_function(wrap_pyfunction!(ps_mat::identity, &ps)?)?;
     ps.add_function(wrap_pyfunction!(ps_mat::compose, &ps)?)?;

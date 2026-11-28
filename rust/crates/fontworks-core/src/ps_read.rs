@@ -638,3 +638,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The outline an EPS or PostScript drawing fills or strokes, in its own
+/// coordinates (FontForge's Import of EPS into a glyph).
+pub fn eps_outline(text: &[u8]) -> Vec<Contour> {
+    let mut at = 0;
+    let toks = tokens(text, &mut at, false);
+    let mut procs: HashMap<String, Vec<Tok>> = HashMap::new();
+    toks.windows(2).for_each(|w| {
+        if let (Tok::Lit(n), Tok::Proc(p)) = (&w[0], &w[1]) {
+            procs.insert(n.clone(), p.clone());
+        }
+    });
+    let mut m = Machine { stack: Vec::new(), ctm: kurbo::Affine::IDENTITY, saved: Vec::new(), path: kurbo::BezPath::new(), filled: kurbo::BezPath::new(), width: 0.0, procs, steps: 0 };
+    m.run(&toks, 0);
+    let rest = std::mem::take(&mut m.path);
+    m.filled.extend(rest.elements().iter().copied());
+    crate::ops::from_kurbo(&m.filled, false)
+}

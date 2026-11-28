@@ -22,5 +22,15 @@ fn the_python_api_runs() {
     assert!(out.status.success(), "{}{}", text, String::from_utf8_lossy(&out.stderr));
     assert!(text.starts_with("Ambrosia Ambrosia 1000.0 246 True\na 97 370.0 2"), "{text}");
     assert!(text.contains("700.0 True 45") && text.contains("193 A (2.0, 0.0, 0.0, 2.0, 1.0, 2.0)"), "{text}");
+    // The rest of the API: attributes reaching the output, lookups, helper
+    // objects, clipboard, geometry, pickling and module functions.
+    let full = std::process::Command::new("python3")
+        .env("PYTHONPATH", &dir)
+        .arg(manifest.join("tests/api_full.py"))
+        .arg(manifest.join("../../../tests/fonts/Ambrosia.sfd"))
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(full.status.success() && String::from_utf8_lossy(&full.stdout).trim_end().ends_with("ok"), "{}{}", String::from_utf8_lossy(&full.stdout), String::from_utf8_lossy(&full.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,0 +1,1503 @@
+//! `fontforge.font`: the attributes and methods beyond the basics in
+//! lib.rs, after python.cpp's `PyFF_Font_getset` and `PyFF_Font_methods`.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use fontworks_core::lookups::{self, Context, KernClass, Lookup, Rule, Subtable};
+use fontworks_core::{fontinfo, Font, Glyph, ATTR_PREFIX};
+use plist::Value;
+use pyo3::exceptions::{PyAttributeError, PyEnvironmentError, PyTypeError};
+use pyo3::types::{PyList, PyString};
+
+use super::*;
+use crate::convert::{bit_list, bits, from_py, int, real, to_py};
+
+/// The glyph clipboard `copy`, `cut` and `paste` share, as FontForge's is.
+pub(crate) static CLIPBOARD: Mutex<Vec<Glyph>> = Mutex::new(Vec::new());
+
+/// fontinfo integers with FontForge's defaults as fractions of the em.
+const INFO_INTS: [(&str, &str, f64); 14] = [
+    ("os2_subxsize", "openTypeOS2SubscriptXSize", 0.65),
+    ("os2_subysize", "openTypeOS2SubscriptYSize", 0.7),
+    ("os2_subxoff", "openTypeOS2SubscriptXOffset", 0.0),
+    ("os2_subyoff", "openTypeOS2SubscriptYOffset", 0.14),
+    ("os2_supxsize", "openTypeOS2SuperscriptXSize", 0.65),
+    ("os2_supysize", "openTypeOS2SuperscriptYSize", 0.7),
+    ("os2_supxoff", "openTypeOS2SuperscriptXOffset", 0.0),
+    ("os2_supyoff", "openTypeOS2SuperscriptYOffset", 0.48),
+    ("os2_strikeysize", "openTypeOS2StrikeoutSize", 102.0 / 2048.0),
+    ("os2_strikeypos", "openTypeOS2StrikeoutPosition", 530.0 / 2048.0),
+    ("upos", "postscriptUnderlinePosition", -0.1),
+    ("uwidth", "postscriptUnderlineThickness", 0.05),
+    ("uniqueid", "postscriptUniqueID", 0.0),
+    ("os2_width", "openTypeOS2WidthClass", 0.0),
+];
+
+/// Attributes kept in the font lib, with no effect on the model.
+const LIB_ATTRS: [&str; 25] = [
+    "fontlog", "xuid", "woffMetadata", "sfntRevision", "vertical_origin", "design_size", "size_feature", "gasp_version", "os2_version",
+    "hhea_ascent_add", "hhea_descent_add", "os2_typoascent_add", "os2_typodescent_add", "os2_winascent_add", "os2_windescent_add",
+    "strokedfont", "strokewidth", "multilayer", "style_set_names", "markSets", "default_base_filename", "texparameters", "macstyle", "guide", "persistent",
+];
+
+/// OpenType `name` IDs by FontForge's string names.
+const NAME_IDS: [&str; 26] = [
+    "Copyright", "Family", "SubFamily", "UniqueID", "Fullname", "Version", "PostScriptName", "Trademark", "Manufacturer", "Designer", "Descriptor",
+    "Vendor URL", "Designer URL", "License", "License URL", "", "Preferred Family", "Preferred Styles", "Compatible Full", "Sample Text",
+    "CID findfont Name", "WWS Family", "WWS Subfamily", "Light Background", "Dark Background", "Variations PostScript Name Prefix",
+];
+
+const GASP_FLAGS: [&str; 4] = ["gridfit", "antialias", "symmetric-gridfit", "symmetric-smoothing"];
+
+fn key(name: &str) -> String {
+    format!("{ATTR_PREFIX}{name}")
+}
+
+fn tuple_of<'py, T: pyo3::IntoPyObject<'py>>(py: Python<'py>, items: impl IntoIterator<Item = T>) -> PyResult<Py<PyAny>> {
+    Ok(PyTuple::new(py, items.into_iter().collect::<Vec<_>>())?.into_any().unbind())
+}
+
+fn strings(o: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+    if o.is_none() {
+        return Ok(Vec::new());
+    }
+    if let Ok(s) = o.extract::<String>() {
+        return Ok(s.split_whitespace().map(str::to_string).collect());
+    }
+    o.try_iter()?.map(|x| x?.extract::<String>()).collect()
+}
+
+/// FontForge's feature-script-language tuple.
+fn fsl(o: &Bound<'_, PyAny>) -> PyResult<Vec<(String, Vec<(String, Vec<String>)>)>> {
+    if o.is_none() {
+        return Ok(Vec::new());
+    }
+    o.try_iter()?
+        .map(|f| {
+            let f = f?;
+            let tag: String = f.get_item(0)?.extract()?;
+            let scripts = f
+                .get_item(1)?
+                .try_iter()?
+                .map(|s| {
+                    let s = s?;
+                    Ok((s.get_item(0)?.extract::<String>()?, strings(&s.get_item(1)?)?))
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            Ok((tag, scripts))
+        })
+        .collect()
+}
+
+fn fsl_py(py: Python<'_>, f: &[(String, Vec<(String, Vec<String>)>)]) -> PyResult<Py<PyAny>> {
+    tuple_of(py, f.iter().map(|(t, s)| PyTuple::new(py, [t.into_pyobject(py).unwrap().into_any(), PyTuple::new(py, s.iter().map(|(sc, ls)| PyTuple::new(py, [sc.into_pyobject(py).unwrap().into_any(), PyTuple::new(py, ls).unwrap().into_any()]).unwrap())).unwrap().into_any()]).unwrap()))
+}
+
+fn classes(o: &Bound<'_, PyAny>) -> PyResult<Vec<Vec<String>>> {
+    if o.is_none() {
+        return Ok(Vec::new());
+    }
+    o.try_iter()?.map(|c| strings(&c?)).collect()
+}
+
+fn classes_py(py: Python<'_>, c: &[Vec<String>]) -> PyResult<Py<PyAny>> {
+    tuple_of(py, c.iter().map(|g| if g.is_empty() { py.None().into_bound(py) } else { PyTuple::new(py, g).unwrap().into_any() }))
+}
+
+impl PyFont {
+    fn lib(&self, name: &str) -> Option<Value> {
+        self.f.lock().unwrap().font.extra.lib.get(&key(name)).cloned()
+    }
+    fn set_lib(&self, name: &str, v: Option<Value>) {
+        let mut s = self.f.lock().unwrap();
+        match v {
+            Some(v) => drop(s.font.extra.lib.insert(key(name), v)),
+            None => drop(s.font.extra.lib.remove(&key(name))),
+        }
+    }
+    fn info_value(&self, k: &str) -> Option<Value> {
+        fontinfo::get(&self.f.lock().unwrap().font, k)
+    }
+    fn set_info_value(&self, k: &str, v: Option<Value>) {
+        fontinfo::set(&mut self.f.lock().unwrap().font, k, v)
+    }
+    pub(crate) fn lookups_edit<R>(&self, f: impl FnOnce(&mut Vec<Lookup>) -> PyResult<R>) -> PyResult<R> {
+        let mut s = self.f.lock().unwrap();
+        let r = f(&mut s.font.lookups)?;
+        lookups::sync(&mut s.font);
+        Ok(r)
+    }
+    fn subtable<R>(&self, name: &str, f: impl FnOnce(&mut Lookup, usize) -> PyResult<R>) -> PyResult<R> {
+        self.lookups_edit(|ls| {
+            let (l, s) = lookups::find_subtable(ls, name).ok_or_else(|| PyKeyError::new_err(format!("no subtable named {name}")))?;
+            f(&mut ls[l], s)
+        })
+    }
+    fn targets(&self) -> Vec<usize> {
+        let s = self.f.lock().unwrap();
+        let any = s.selected.iter().any(|b| *b);
+        (0..s.font.glyphs.len()).filter(|&i| !any || s.selected[i]).collect()
+    }
+    fn selected_only(&self) -> Vec<usize> {
+        let s = self.f.lock().unwrap();
+        (0..s.font.glyphs.len()).filter(|&i| s.selected[i]).collect()
+    }
+    fn each_try(&self, op: impl Fn(&Font, &mut Glyph, bool) -> Result<(), String>) -> PyResult<()> {
+        let targets = self.targets();
+        let mut s = self.f.lock().unwrap();
+        let snapshot = s.font.clone();
+        let q = quadratic(&snapshot);
+        for i in targets {
+            op(&snapshot, &mut s.font.glyphs[i], q).map_err(err)?;
+            s.font.glyphs[i].edited = true;
+        }
+        Ok(())
+    }
+
+    /// The attributes python.cpp lists that have no method of their own.
+    fn attr(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
+        let em = self.f.lock().unwrap().font.info.units_per_em as f64;
+        if let Some((_, k, d)) = INFO_INTS.iter().find(|(n, _, _)| *n == name) {
+            let italic = self.f.lock().unwrap().font.info.italic_angle as f64;
+            let default = match name {
+                "os2_supxoff" => (italic.to_radians().sin() * 0.48 * em).round(),
+                "os2_subxoff" => (-italic.to_radians().sin() * 0.14 * em).round(),
+                "os2_width" => 5.0,
+                _ => (d * em).round(),
+            };
+            return Ok(Some(int(self.info_value(k).as_ref()).unwrap_or(default as i64).into_pyobject(py)?.into_any().unbind()));
+        }
+        let s_info = |k: &str| self.info_value(k);
+        Ok(Some(match name {
+            "os2_vendor" => s_info("openTypeOS2VendorID").and_then(|v| v.as_string().map(str::to_string)).unwrap_or_else(|| "PfEd".into()).into_pyobject(py)?.into_any().unbind(),
+            "fondname" => match s_info("macintoshFONDName") {
+                Some(Value::String(s)) => s.into_pyobject(py)?.into_any().unbind(),
+                _ => py.None(),
+            },
+            "comment" => match s_info("note") {
+                Some(Value::String(s)) => s.into_pyobject(py)?.into_any().unbind(),
+                _ => py.None(),
+            },
+            "creationtime" => s_info("openTypeHeadCreated")
+                .and_then(|v| v.as_string().map(str::to_string))
+                .unwrap_or_else(|| fontinfo::date(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)))
+                .into_pyobject(py)?
+                .into_any()
+                .unbind(),
+            "woffMajor" | "woffMinor" => match int(s_info(if name == "woffMajor" { "woffMajorVersion" } else { "woffMinorVersion" }).as_ref()) {
+                Some(v) => v.into_pyobject(py)?.into_any().unbind(),
+                None => py.None(),
+            },
+            "os2_fstype" => (if s_info("openTypeOS2Type").is_some() { bits(s_info("openTypeOS2Type").as_ref()) } else { 8 }).into_pyobject(py)?.into_any().unbind(),
+            "os2_panose" => {
+                let p: Vec<i64> = s_info("openTypeOS2Panose").and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_signed_integer()).collect())).unwrap_or_else(|| vec![0; 10]);
+                tuple_of(py, p)?
+            }
+            "os2_family_class" => {
+                let fc: Vec<i64> = s_info("openTypeOS2FamilyClass").and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_signed_integer()).collect())).unwrap_or_default();
+                (fc.first().copied().unwrap_or(0) << 8 | fc.get(1).copied().unwrap_or(0)).into_pyobject(py)?.into_any().unbind()
+            }
+            "os2_codepages" => {
+                let b = bits(s_info("openTypeOS2CodePageRanges").as_ref());
+                tuple_of(py, [b & 0xFFFF_FFFF, b >> 32])?
+            }
+            "os2_unicoderanges" => {
+                let set: Vec<i64> = s_info("openTypeOS2UnicodeRanges").and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_signed_integer()).collect())).unwrap_or_default();
+                tuple_of(py, (0..4).map(|w| set.iter().filter(|b| **b / 32 == w).fold(0u32, |acc, b| acc | 1 << (b % 32))))?
+            }
+            "os2_stylemap" => {
+                let v = match s_info("styleMapStyleName").and_then(|v| v.as_string().map(str::to_string)).as_deref() {
+                    Some("regular") => 0x40,
+                    Some("bold") => 0x20,
+                    Some("italic") => 0x01,
+                    Some("bold italic") => 0x21,
+                    _ => 0i64,
+                };
+                v.into_pyobject(py)?.into_any().unbind()
+            }
+            "os2_weight_width_slope_only" => PyBool::new(py, bits(s_info("openTypeOS2Selection").as_ref()) >> 8 & 1 == 1).to_owned().into_any().unbind(),
+            "head_optimized_for_cleartype" => PyBool::new(py, bits(s_info("openTypeHeadFlags").as_ref()) >> 13 & 1 == 1).to_owned().into_any().unbind(),
+            "gasp" => {
+                let records = s_info("openTypeGaspRangeRecords").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                tuple_of(
+                    py,
+                    records.iter().filter_map(|r| {
+                        let d = r.as_dictionary()?;
+                        let b = bits(d.get("rangeGaspBehavior"));
+                        let flags: Vec<&str> = GASP_FLAGS.iter().enumerate().filter(|(i, _)| b >> i & 1 == 1).map(|(_, f)| *f).collect();
+                        Some(PyTuple::new(py, [int(d.get("rangeMaxPPEM")).unwrap_or(0).into_pyobject(py).ok()?.into_any(), PyTuple::new(py, flags).ok()?.into_any()]).ok()?)
+                    }),
+                )?
+            }
+            "os2_capheight" => (self.f.lock().unwrap().font.info.cap_height as i64).into_pyobject(py)?.into_any().unbind(),
+            "os2_xheight" => (self.f.lock().unwrap().font.info.x_height as i64).into_pyobject(py)?.into_any().unbind(),
+            "os2_use_typo_metrics" => PyBool::new(py, self.f.lock().unwrap().font.info.use_typo_metrics).to_owned().into_any().unbind(),
+            "vhea_linegap" => (self.f.lock().unwrap().font.info.vhea.map_or(0.0, |v| v[2]) as i64).into_pyobject(py)?.into_any().unbind(),
+            "hasvmetrics" => PyBool::new(py, self.f.lock().unwrap().font.info.vhea.is_some()).to_owned().into_any().unbind(),
+            "maxp_zones" | "maxp_twilightPtCnt" | "maxp_storageCnt" | "maxp_FDEFs" | "maxp_IDEFs" | "maxp_maxStackDepth" => {
+                let i = ["maxp_zones", "maxp_twilightPtCnt", "maxp_storageCnt", "maxp_FDEFs", "maxp_IDEFs", "maxp_maxStackDepth"].iter().position(|n| *n == name).unwrap();
+                let v = self.f.lock().unwrap().font.programs.as_ref().map_or(if i == 0 { 2 } else { 0 }, |p| p.limits[i]);
+                v.into_pyobject(py)?.into_any().unbind()
+            }
+            "activeLayer" => self.f.lock().unwrap().active_layer.into_pyobject(py)?.into_any().unbind(),
+            "bitmapSizes" => tuple_of(py, self.f.lock().unwrap().font.strikes.keys().copied().collect::<Vec<_>>())?,
+            "horizontalBaseline" | "verticalBaseline" => {
+                let s = self.f.lock().unwrap();
+                let axis = s.font.base.as_ref().and_then(|b| if name == "horizontalBaseline" { b.horizontal.clone() } else { b.vertical.clone() });
+                match axis {
+                    None => py.None(),
+                    Some(a) => PyTuple::new(
+                        py,
+                        [
+                            PyTuple::new(py, &a.tags)?.into_any(),
+                            PyTuple::new(py, a.scripts.iter().map(|(sc, d, c)| PyTuple::new(py, [sc.into_pyobject(py).unwrap().into_any(), d.into_pyobject(py).unwrap().into_any(), PyTuple::new(py, c).unwrap().into_any(), PyTuple::empty(py).into_any()]).unwrap()))?.into_any(),
+                        ],
+                    )?
+                    .into_any()
+                    .unbind(),
+                }
+            }
+            "math" => Py::new(py, crate::api_glyph::PyMath { f: self.f.clone() })?.into_any(),
+            "cvt" => Py::new(py, crate::api_glyph::PyCvt { f: self.f.clone() })?.into_any(),
+            "private" => Py::new(py, crate::api_glyph::PyPrivate { f: self.f.clone() })?.into_any(),
+            "layers" => Py::new(py, crate::api_glyph::PyLayerInfoArray { f: self.f.clone() })?.into_any(),
+            "markClasses" => {
+                let marks = lookups::mark_classes(&self.f.lock().unwrap().font);
+                if marks.is_empty() {
+                    py.None()
+                } else {
+                    tuple_of(py, marks.iter().map(|(n, g)| PyTuple::new(py, [n.into_pyobject(py).unwrap().into_any(), PyTuple::new(py, g).unwrap().into_any()]).unwrap()))?
+                }
+            }
+            "gsub_lookups" | "gpos_lookups" => {
+                let s = self.f.lock().unwrap();
+                let gpos = name == "gpos_lookups";
+                let mut names: Vec<String> = s.font.lookups.iter().filter(|l| l.is_gpos() == gpos).map(|l| l.name.clone()).collect();
+                names.extend(lookups::fea_lookups(&s.font.features, gpos));
+                tuple_of(py, names)?
+            }
+            "iscid" | "is_cid" => PyBool::new(py, self.f.lock().unwrap().font.cid.is_some()).to_owned().into_any().unbind(),
+            "cidregistry" | "cidordering" | "cidsupplement" | "cidsubfontcnt" | "cidsubfontnames" | "cidsubfont" | "cidfontname" | "cidfamilyname" | "cidfullname" | "cidweight" | "cidcopyright" | "cidversion" => {
+                let s = self.f.lock().unwrap();
+                let Some(cid) = s.font.cid.clone() else { return Ok(Some(py.None())) };
+                let i = &s.font.info;
+                let named = |k: &str, default: String| s.font.extra.lib.get(&key(k)).and_then(|v| v.as_string().map(str::to_string)).unwrap_or(default);
+                match name {
+                    "cidregistry" => cid.registry.into_pyobject(py)?.into_any().unbind(),
+                    "cidordering" => cid.ordering.into_pyobject(py)?.into_any().unbind(),
+                    "cidsupplement" => cid.supplement.into_pyobject(py)?.into_any().unbind(),
+                    "cidsubfontcnt" => cid.fds.len().into_pyobject(py)?.into_any().unbind(),
+                    "cidsubfontnames" => tuple_of(py, cid.fds)?,
+                    "cidsubfont" => s.cid_subfont.into_pyobject(py)?.into_any().unbind(),
+                    "cidfontname" => named(name, i.postscript_name.clone()).into_pyobject(py)?.into_any().unbind(),
+                    "cidfamilyname" => named(name, i.family.clone()).into_pyobject(py)?.into_any().unbind(),
+                    "cidfullname" => named(name, format!("{} {}", i.family, i.style)).into_pyobject(py)?.into_any().unbind(),
+                    "cidweight" => named(name, i.style.clone()).into_pyobject(py)?.into_any().unbind(),
+                    "cidcopyright" => named(name, i.copyright.clone()).into_pyobject(py)?.into_any().unbind(),
+                    _ => s.font.extra.lib.get(&key(name)).and_then(|v| real(Some(v))).unwrap_or_else(|| i.version.parse().unwrap_or(1.0)).into_pyobject(py)?.into_any().unbind(),
+                }
+            }
+            "sfd_path" => {
+                let p = self.f.lock().unwrap().font.path.clone();
+                if p.extension().is_some_and(|e| e == "sfd") { p.to_string_lossy().into_owned().into_pyobject(py)?.into_any().unbind() } else { py.None() }
+            }
+            "loadState" | "privateState" => 0i64.into_pyobject(py)?.into_any().unbind(),
+            "isnew" => PyBool::new(py, self.f.lock().unwrap().new).to_owned().into_any().unbind(),
+            "onlybitmaps" => {
+                let s = self.f.lock().unwrap();
+                PyBool::new(py, !s.font.strikes.is_empty() && s.font.glyphs.iter().all(|g| g.contours.is_empty() && g.components.is_empty())).to_owned().into_any().unbind()
+            }
+            "userdata" | "temporary" | "persistent" | "persistant" => {
+                let k = if name == "persistant" { "persistent" } else { name };
+                self.f.lock().unwrap().objects.get(k).map_or_else(|| py.None(), |o| o.clone_ref(py))
+            }
+            "guide" => {
+                let s = self.f.lock().unwrap();
+                let contours = s.font.extra.lib.get(&key("guide")).map(crate::api_glyph::contours_from_plist).unwrap_or_default();
+                Py::new(py, PyLayer::from_core(&contours, quadratic(&s.font)))?.into_any()
+            }
+            "texparameters" => match self.lib(name) {
+                Some(v) => to_py(py, &v)?,
+                None => {
+                    let s = self.f.lock().unwrap();
+                    let f = &s.font;
+                    let space = f.glyph("space").map_or(em / 4.0, |g| g.advance as f64);
+                    let slant = -(f.info.italic_angle as f64).to_radians().tan();
+                    tuple_of(py, [("text".into_pyobject(py)?.into_any()), (slant * em).round().into_pyobject(py)?.into_any(), space.into_pyobject(py)?.into_any(), (space / 2.0).round().into_pyobject(py)?.into_any(), (space / 3.0).round().into_pyobject(py)?.into_any(), (f.info.x_height as f64).into_pyobject(py)?.into_any(), em.into_pyobject(py)?.into_any(), (space / 3.0).round().into_pyobject(py)?.into_any()])?
+                }
+            },
+            n if LIB_ATTRS.contains(&n) => match self.lib(n) {
+                Some(v) => to_py(py, &v)?,
+                None => {
+                    let s = self.f.lock().unwrap();
+                    let binary = |k: &str| match &s.font.source {
+                        fontworks_core::Source::Binary { data } => fontinfo::from_binary(data).get(k).cloned(),
+                        _ => None,
+                    };
+                    match n {
+                        "sfntRevision" => binary("com.fontworks.sfntRevision").map_or_else(|| Ok(py.None()), |v| to_py(py, &v))?,
+                        "gasp_version" => binary("com.fontworks.gaspVersion").map_or_else(|| Ok(0i64.into_pyobject(py)?.into_any().unbind()), |v| to_py(py, &v))?,
+                        "os2_version" => binary("com.fontworks.os2Version").map_or_else(|| Ok(0i64.into_pyobject(py)?.into_any().unbind()), |v| to_py(py, &v))?,
+                        "vertical_origin" => 0i64.into_pyobject(py)?.into_any().unbind(),
+                        "macstyle" => (-1i64).into_pyobject(py)?.into_any().unbind(),
+                        "design_size" | "strokewidth" => 0.0f64.into_pyobject(py)?.into_any().unbind(),
+                        "strokedfont" | "multilayer" | "hhea_ascent_add" | "hhea_descent_add" | "os2_typoascent_add" | "os2_typodescent_add" | "os2_winascent_add" | "os2_windescent_add" => PyBool::new(py, false).to_owned().into_any().unbind(),
+                        "style_set_names" | "markSets" => PyTuple::empty(py).into_any().unbind(),
+                        _ => py.None(),
+                    }
+                }
+            },
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Sets one of [`attr`]'s attributes; false when `name` is not one.
+    fn set_attr(&self, name: &str, v: &Bound<'_, PyAny>) -> PyResult<bool> {
+        if let Some((_, k, _)) = INFO_INTS.iter().find(|(n, _, _)| *n == name) {
+            self.set_info_value(k, Some(Value::Integer((v.extract::<f64>()?.round() as i64).into())));
+            return Ok(true);
+        }
+        let set_info = |f: &dyn Fn(&mut fontworks_core::info::Info)| {
+            let mut s = self.f.lock().unwrap();
+            let mut info = s.font.info.clone();
+            f(&mut info);
+            s.font.set_info(info);
+        };
+        let text = |v: &Bound<'_, PyAny>| -> PyResult<Option<Value>> { Ok(if v.is_none() { None } else { Some(Value::String(v.extract::<String>()?)) }) };
+        match name {
+            "os2_vendor" => {
+                let mut vendor: String = v.extract()?;
+                vendor.truncate(4);
+                self.set_info_value("openTypeOS2VendorID", Some(Value::String(vendor)));
+            }
+            "fondname" => self.set_info_value("macintoshFONDName", text(v)?),
+            "comment" => self.set_info_value("note", text(v)?),
+            "creationtime" => {
+                let t = match v.extract::<i64>() {
+                    Ok(secs) => fontinfo::date(secs),
+                    Err(_) => v.extract::<String>()?,
+                };
+                self.set_info_value("openTypeHeadCreated", Some(Value::String(t)));
+            }
+            "woffMajor" => self.set_info_value("woffMajorVersion", if v.is_none() { None } else { Some(Value::Integer(v.extract::<i64>()?.into())) }),
+            "woffMinor" => self.set_info_value("woffMinorVersion", if v.is_none() { None } else { Some(Value::Integer(v.extract::<i64>()?.into())) }),
+            "os2_fstype" => self.set_info_value("openTypeOS2Type", Some(bit_list(v.extract::<u64>()?, 16))),
+            "os2_panose" => self.set_info_value("openTypeOS2Panose", Some(Value::Array(v.extract::<Vec<i64>>()?.into_iter().map(|x| Value::Integer(x.into())).collect()))),
+            "os2_family_class" => {
+                let c: i64 = v.extract()?;
+                self.set_info_value("openTypeOS2FamilyClass", Some(Value::Array(vec![Value::Integer((c >> 8).into()), Value::Integer((c & 255).into())])));
+            }
+            "os2_codepages" => {
+                let c: Vec<u64> = v.extract()?;
+                self.set_info_value("openTypeOS2CodePageRanges", Some(bit_list(c.first().copied().unwrap_or(0) | c.get(1).copied().unwrap_or(0) << 32, 64)));
+            }
+            "os2_unicoderanges" => {
+                let r: Vec<u64> = v.extract()?;
+                let set: Vec<Value> = r.iter().enumerate().flat_map(|(w, word)| (0..32).filter(move |b| word >> b & 1 == 1).map(move |b| Value::Integer(((w * 32 + b) as i64).into()))).collect();
+                self.set_info_value("openTypeOS2UnicodeRanges", Some(Value::Array(set)));
+            }
+            "os2_stylemap" => {
+                let style = match v.extract::<i64>()? {
+                    0x40 => Some("regular"),
+                    0x20 => Some("bold"),
+                    0x01 => Some("italic"),
+                    0x21 => Some("bold italic"),
+                    _ => None,
+                };
+                self.set_info_value("styleMapStyleName", style.map(|s| Value::String(s.into())));
+            }
+            "os2_weight_width_slope_only" | "head_optimized_for_cleartype" => {
+                let (k, bit) = if name == "head_optimized_for_cleartype" { ("openTypeHeadFlags", 13) } else { ("openTypeOS2Selection", 8) };
+                let mut b = bits(self.info_value(k).as_ref());
+                b = if v.is_truthy()? { b | 1 << bit } else { b & !(1 << bit) };
+                self.set_info_value(k, Some(bit_list(b, 16)));
+            }
+            "gasp" => {
+                let records = v
+                    .try_iter()?
+                    .map(|r| {
+                        let r = r?;
+                        let ppem: i64 = r.get_item(0)?.extract()?;
+                        let flags = strings(&r.get_item(1)?)?;
+                        let b = GASP_FLAGS.iter().enumerate().filter(|(_, f)| flags.iter().any(|x| x == *f)).fold(0u64, |acc, (i, _)| acc | 1 << i);
+                        let mut d = plist::Dictionary::new();
+                        d.insert("rangeMaxPPEM".into(), Value::Integer(ppem.into()));
+                        d.insert("rangeGaspBehavior".into(), bit_list(b, 4));
+                        Ok(Value::Dictionary(d))
+                    })
+                    .collect::<PyResult<Vec<_>>>()?;
+                self.set_info_value("openTypeGaspRangeRecords", Some(Value::Array(records)));
+            }
+            "os2_capheight" => {
+                let x: f32 = v.extract()?;
+                set_info(&|i| i.cap_height = x);
+            }
+            "os2_xheight" => {
+                let x: f32 = v.extract()?;
+                set_info(&|i| i.x_height = x);
+            }
+            "os2_use_typo_metrics" => {
+                let x = v.is_truthy()?;
+                set_info(&|i| i.use_typo_metrics = x);
+            }
+            "vhea_linegap" => {
+                let x: f32 = v.extract()?;
+                set_info(&|i| i.vhea = Some({
+                    let mut h = i.vhea.unwrap_or([i.typo_ascender, i.typo_descender, 0.0]);
+                    h[2] = x;
+                    h
+                }));
+            }
+            "hasvmetrics" => {
+                let on = v.is_truthy()?;
+                set_info(&|i| i.vhea = if on { Some(i.vhea.unwrap_or([i.units_per_em / 2.0, -i.units_per_em / 2.0, 0.0])) } else { None });
+            }
+            "maxp_zones" | "maxp_twilightPtCnt" | "maxp_storageCnt" | "maxp_FDEFs" | "maxp_IDEFs" | "maxp_maxStackDepth" => {
+                let i = ["maxp_zones", "maxp_twilightPtCnt", "maxp_storageCnt", "maxp_FDEFs", "maxp_IDEFs", "maxp_maxStackDepth"].iter().position(|n| *n == name).unwrap();
+                let x: u16 = v.extract()?;
+                self.f.lock().unwrap().font.programs.get_or_insert_with(Default::default).limits[i] = x;
+            }
+            "activeLayer" => {
+                let i = match v.extract::<i64>() {
+                    Ok(i) => i,
+                    Err(_) => crate::api_glyph::layer_index(&self.f.lock().unwrap().font, &v.extract::<String>()?).ok_or_else(|| PyKeyError::new_err("no such layer"))?,
+                };
+                self.f.lock().unwrap().active_layer = i;
+            }
+            "bitmapSizes" => {
+                let sizes: Vec<u16> = v.extract::<Vec<i64>>()?.into_iter().map(|p| (p & 0xFFFF) as u16).collect();
+                let mut s = self.f.lock().unwrap();
+                s.font.strikes.retain(|p, _| sizes.contains(p));
+                sizes.iter().for_each(|p| {
+                    s.font.strikes.entry(*p).or_default();
+                });
+            }
+            "horizontalBaseline" | "verticalBaseline" => {
+                let axis = if v.is_none() {
+                    None
+                } else {
+                    let tags = strings(&v.get_item(0)?)?;
+                    let scripts = v
+                        .get_item(1)?
+                        .try_iter()?
+                        .map(|sc| {
+                            let sc = sc?;
+                            Ok((sc.get_item(0)?.extract::<String>()?, sc.get_item(1)?.extract::<String>()?, sc.get_item(2)?.extract::<Vec<i32>>()?))
+                        })
+                        .collect::<PyResult<Vec<_>>>()?;
+                    Some(fontworks_core::tables::BaseAxis { tags, scripts })
+                };
+                let mut s = self.f.lock().unwrap();
+                let base = s.font.base.get_or_insert_with(Default::default);
+                if name == "horizontalBaseline" {
+                    base.horizontal = axis;
+                } else {
+                    base.vertical = axis;
+                }
+            }
+            "cvt" => {
+                let cvt: Vec<i16> = v.extract()?;
+                self.f.lock().unwrap().font.programs.get_or_insert_with(Default::default).cvt = cvt;
+            }
+            "markClasses" | "markSets" => {
+                let list = if v.is_none() {
+                    Vec::new()
+                } else {
+                    v.try_iter()?
+                        .map(|e| {
+                            let e = e?;
+                            Ok(Value::Array(vec![Value::String(e.get_item(0)?.extract()?), Value::Array(strings(&e.get_item(1)?)?.into_iter().map(Value::String).collect())]))
+                        })
+                        .collect::<PyResult<Vec<_>>>()?
+                };
+                self.set_lib(name, (!list.is_empty()).then_some(Value::Array(list)));
+                lookups::sync(&mut self.f.lock().unwrap().font);
+            }
+            "cidregistry" | "cidordering" | "cidsupplement" | "cidfontname" | "cidfamilyname" | "cidfullname" | "cidweight" | "cidcopyright" | "cidversion" | "cidsubfont" => {
+                let mut s = self.f.lock().unwrap();
+                let Some(cid) = s.font.cid.as_mut() else { return Err(PyEnvironmentError::new_err("Not a cid-keyed font")) };
+                match name {
+                    "cidregistry" => cid.registry = v.extract()?,
+                    "cidordering" => cid.ordering = v.extract()?,
+                    "cidsupplement" => cid.supplement = v.extract()?,
+                    "cidsubfont" => {
+                        let i = match v.extract::<usize>() {
+                            Ok(i) => i,
+                            Err(_) => cid.fds.iter().position(|n| *n == v.extract::<String>().unwrap_or_default()).ok_or_else(|| PyKeyError::new_err("no such subfont"))?,
+                        };
+                        if i >= cid.fds.len() {
+                            return Err(PyIndexError::new_err("subfont index out of range"));
+                        }
+                        s.cid_subfont = i;
+                    }
+                    "cidversion" => drop(s.font.extra.lib.insert(key(name), Value::Real(v.extract()?))),
+                    _ => drop(s.font.extra.lib.insert(key(name), Value::String(v.extract()?))),
+                }
+            }
+            "userdata" | "temporary" | "persistent" | "persistant" => {
+                let k = if name == "persistant" { "persistent" } else { name };
+                self.f.lock().unwrap().objects.insert(k.to_string(), v.clone().unbind());
+            }
+            "guide" => {
+                let l: PyLayer = v.extract()?;
+                self.set_lib("guide", Some(crate::api_glyph::contours_to_plist(&l.to_core())));
+            }
+            n if LIB_ATTRS.contains(&n) => self.set_lib(n, from_py(v)),
+            "isnew" | "onlybitmaps" | "iscid" | "is_cid" | "cidsubfontcnt" | "cidsubfontnames" | "sfd_path" | "loadState" | "privateState" | "gsub_lookups" | "gpos_lookups" | "math" | "layers" | "private" => {
+                return Err(PyAttributeError::new_err(format!("{name} is read only")));
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Pickles `persistent` into the lib before a save, as FontForge keeps
+    /// it in the SFD.
+    pub(crate) fn store_persistent(&self, py: Python<'_>) -> PyResult<()> {
+        let o = self.f.lock().unwrap().objects.get("persistent").map(|o| o.clone_ref(py));
+        if let Some(o) = o {
+            let data: Vec<u8> = py.import("pickle")?.call_method1("dumps", (o,))?.extract()?;
+            self.set_lib("persistent", Some(Value::Data(data)));
+        }
+        Ok(())
+    }
+
+    /// Unpickles `persistent` from a font's lib after opening.
+    pub(crate) fn load_persistent(&self, py: Python<'_>) {
+        let data = self.lib("persistent").and_then(|v| v.as_data().map(<[u8]>::to_vec));
+        if let Some(d) = data {
+            if let Ok(o) = py.import("pickle").and_then(|p| p.call_method1("loads", (PyBytes::new(py, &d),))) {
+                self.f.lock().unwrap().objects.insert("persistent".into(), o.unbind());
+            }
+        }
+    }
+}
+
+pub(crate) fn generic_setattr(o: &Bound<'_, PyAny>, name: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {
+    let n = PyString::new(o.py(), name);
+    // SAFETY: all three are live objects; the call sets or raises.
+    let r = unsafe { pyo3::ffi::PyObject_GenericSetAttr(o.as_ptr(), n.as_ptr(), v.as_ptr()) };
+    if r == 0 { Ok(()) } else { Err(PyErr::fetch(o.py())) }
+}
+
+pub(crate) fn pos_sub_py(py: Python<'_>, sub: &str, r: &Rule) -> PyResult<Py<PyAny>> {
+    let mut items: Vec<Bound<'_, PyAny>> = vec![sub.into_pyobject(py)?.into_any()];
+    let s = |x: &str| x.into_pyobject(py).unwrap().into_any();
+    let i = |x: i32| x.into_pyobject(py).unwrap().into_any();
+    match r {
+        Rule::Single { by, .. } => items.extend([s("Substitution"), s(by)]),
+        Rule::Multiple { by, .. } => items.extend(std::iter::once(s("MultSubs")).chain(by.iter().map(|b| s(b)))),
+        Rule::Alternate { alternates, .. } => items.extend(std::iter::once(s("AltSubs")).chain(alternates.iter().map(|b| s(b)))),
+        Rule::Ligature { parts, .. } => items.extend(std::iter::once(s("Ligature")).chain(parts.iter().map(|b| s(b)))),
+        Rule::Position { value, .. } => items.extend(std::iter::once(s("Position")).chain(value.iter().map(|v| i(*v)))),
+        Rule::Pair { other, first, second, .. } => items.extend([s("Pair"), s(other)].into_iter().chain(first.iter().chain(second).map(|v| i(*v)))),
+    }
+    tuple_of(py, items)
+}
+
+
+#[pymethods]
+impl PyFont {
+    fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+        self.attr(py, name)?.ok_or_else(|| PyAttributeError::new_err(format!("'fontforge.font' object has no attribute '{name}'")))
+    }
+    fn __setattr__(slf: &Bound<'_, Self>, name: &str, value: Bound<'_, PyAny>) -> PyResult<()> {
+        if slf.borrow().set_attr(name, &value)? {
+            return Ok(());
+        }
+        generic_setattr(slf.as_any(), name, &value)
+    }
+    fn __enter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+    #[pyo3(signature = (*args))]
+    fn __exit__(&self, args: &Bound<'_, PyTuple>) -> bool {
+        let _ = args;
+        self.close();
+        false
+    }
+
+    // ---- names, tables and whole-font changes ----
+
+    fn appendSFNTName(&self, lang: &Bound<'_, PyAny>, strid: &Bound<'_, PyAny>, string: String) -> PyResult<()> {
+        let lang_id: i64 = match lang.extract::<i64>() {
+            Ok(l) => l,
+            Err(_) => if lang.extract::<String>()?.starts_with("English (US)") { 0x409 } else { return Err(PyValueError::new_err("unknown language")) },
+        };
+        let id: usize = match strid.extract::<usize>() {
+            Ok(i) => i,
+            Err(_) => {
+                let n: String = strid.extract()?;
+                NAME_IDS.iter().position(|x| x.eq_ignore_ascii_case(&n)).ok_or_else(|| PyValueError::new_err(format!("unknown string id {n}")))?
+            }
+        };
+        let mut s = self.f.lock().unwrap();
+        if lang_id == 0x409 && [0, 1, 2, 5, 6, 9, 13].contains(&id) {
+            let mut info = s.font.info.clone();
+            match id {
+                0 => info.copyright = string,
+                1 => info.family = string,
+                2 => info.style = string,
+                5 => info.version = string.trim_start_matches("Version ").split_whitespace().next().unwrap_or("1.000").to_string(),
+                6 => info.postscript_name = string,
+                9 => info.designer = string,
+                _ => info.license = string,
+            }
+            s.font.set_info(info);
+            return Ok(());
+        }
+        let mut records = fontinfo::get(&s.font, "openTypeNameRecords").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        records.retain(|r| !r.as_dictionary().is_some_and(|d| int(d.get("nameID")) == Some(id as i64) && int(d.get("languageID")) == Some(lang_id)));
+        let mut d = plist::Dictionary::new();
+        [("nameID", id as i64), ("platformID", 3), ("encodingID", 1), ("languageID", lang_id)].iter().for_each(|(k, v)| drop(d.insert((*k).into(), Value::Integer((*v).into()))));
+        d.insert("string".into(), Value::String(string));
+        records.push(Value::Dictionary(d));
+        fontinfo::set(&mut s.font, "openTypeNameRecords", Some(Value::Array(records)));
+        Ok(())
+    }
+    fn getTableData(&self, py: Python<'_>, tag: &str) -> PyResult<Py<PyAny>> {
+        let s = self.f.lock().unwrap();
+        if let Some(d) = s.font.extra.tables.get(tag) {
+            return Ok(PyBytes::new(py, d).into_any().unbind());
+        }
+        if let fontworks_core::Source::Binary { data } = &s.font.source {
+            let mut b = [b' '; 4];
+            tag.bytes().take(4).enumerate().for_each(|(i, c)| b[i] = c);
+            let t = u32::from_be_bytes(b);
+            // Find the table in the sfnt directory.
+            let n = data.get(4..6).map_or(0, |x| u16::from_be_bytes([x[0], x[1]]) as usize);
+            for k in 0..n {
+                let r = &data[12 + 16 * k..28 + 16 * k];
+                if u32::from_be_bytes([r[0], r[1], r[2], r[3]]) == t {
+                    let (off, len) = (u32::from_be_bytes([r[8], r[9], r[10], r[11]]) as usize, u32::from_be_bytes([r[12], r[13], r[14], r[15]]) as usize);
+                    return Ok(data.get(off..off + len).map_or_else(|| py.None(), |d| PyBytes::new(py, d).into_any().unbind()));
+                }
+            }
+        }
+        Ok(py.None())
+    }
+    fn setTableData(&self, tag: String, data: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mut s = self.f.lock().unwrap();
+        if data.is_none() {
+            s.font.extra.tables.remove(&tag);
+        } else {
+            let bytes: Vec<u8> = data.extract()?;
+            s.font.extra.tables.insert(tag, bytes);
+        }
+        Ok(())
+    }
+    #[pyo3(signature = (other, filename, flags = None))]
+    fn compareFonts(&self, other: &PyFont, filename: String, flags: Option<Bound<'_, PyAny>>) -> PyResult<usize> {
+        let _ = flags;
+        let theirs = other.f.lock().unwrap().font.clone();
+        let problems = fontworks_core::compare::compare(&self.f.lock().unwrap().font, &theirs);
+        let text: String = problems.iter().map(|p| format!("{}{}\n", p.glyph.as_ref().map_or(String::new(), |g| format!("{g}: ")), p.message)).collect();
+        if filename == "-" || filename.is_empty() {
+            print!("{text}");
+        } else {
+            std::fs::write(filename, text).map_err(err)?;
+        }
+        Ok(problems.len())
+    }
+    #[pyo3(signature = (filename, others, *args))]
+    fn generateTtc(&self, filename: PathBuf, others: &Bound<'_, PyAny>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let _ = args;
+        let mut fonts = vec![self.f.lock().unwrap().font.clone()];
+        if !others.is_none() {
+            if let Ok(one) = others.extract::<PyRef<PyFont>>() {
+                fonts.push(one.f.lock().unwrap().font.clone());
+            } else {
+                for o in others.try_iter()? {
+                    fonts.push(o?.extract::<PyRef<PyFont>>()?.f.lock().unwrap().font.clone());
+                }
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("fontworks-ttc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        let ttfs = fonts
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let p = dir.join(format!("{i}.ttf"));
+                fontworks_core::generate::generate(f, &p, &[]).map_err(err)?;
+                std::fs::read(&p).map_err(err)
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::write(filename, fontworks_core::sfnt::collection(&ttfs).map_err(err)?).map_err(err)
+    }
+    fn revert(&self) -> PyResult<()> {
+        let path = self.f.lock().unwrap().font.path.clone();
+        let font = fontworks_core::open(&path).map_err(err)?;
+        let mut s = self.f.lock().unwrap();
+        s.selected = vec![false; font.glyphs.len()];
+        s.font = font;
+        Ok(())
+    }
+    fn revertFromBackup(&self) -> PyResult<()> {
+        let path = self.f.lock().unwrap().font.path.clone();
+        let backup = PathBuf::from(format!("{}~", path.display()));
+        let font = fontworks_core::open(&backup).map_err(err)?;
+        let mut s = self.f.lock().unwrap();
+        s.selected = vec![false; font.glyphs.len()];
+        s.font = font;
+        s.font.path = path;
+        Ok(())
+    }
+    fn createInterpolatedGlyph(&self, font2: &PyFont, glyphname: String, amount: f64) -> PyResult<PyGlyph> {
+        let other = font2.f.lock().unwrap().font.clone();
+        let (a, b) = {
+            let s = self.f.lock().unwrap();
+            (s.font.glyph(&glyphname).cloned(), other.glyph(&glyphname).cloned())
+        };
+        let (Some(a), Some(b)) = (a, b) else { return Err(PyKeyError::new_err(format!("{glyphname} is not in both fonts"))) };
+        let contours = fontworks_core::geometry::interpolate(&a.contours, &b.contours, amount as f32).map_err(err)?;
+        let mut s = self.f.lock().unwrap();
+        let i = s.font.index_of(&glyphname).unwrap();
+        let g = &mut s.font.glyphs[i];
+        g.contours = contours;
+        g.advance = a.advance + (b.advance - a.advance) * amount as f32;
+        g.edited = true;
+        Ok(PyGlyph { f: self.f.clone(), name: glyphname })
+    }
+    fn reencode(&self, encoding: String) {
+        let mut s = self.f.lock().unwrap();
+        match fontworks_core::encoding::code_page(&encoding) {
+            Some((_, enc)) => drop(fontworks_core::encoding::reencode(&mut s.font, enc)),
+            None => fontworks_core::encoding::sort_by_unicode(&mut s.font),
+        }
+        let n = s.font.glyphs.len();
+        s.selected = vec![false; n];
+    }
+    /// Drops what FontForge calls special data: preserved tables, TTF
+    /// programs and the lib's FontForge attributes.
+    fn clearSpecialData(&self) {
+        let mut s = self.f.lock().unwrap();
+        s.font.extra.tables.clear();
+        s.font.extra.lib.clear();
+        s.font.glyphs.iter_mut().for_each(|g| g.lib.clear());
+    }
+    fn findEncodingSlot(&self, key: &Bound<'_, PyAny>) -> i64 {
+        self.glyph(key).ok().and_then(|g| self.f.lock().unwrap().font.index_of(&g.name)).map_or(-1, |i| i as i64)
+    }
+    fn saveNamelist(&self, filename: PathBuf) -> PyResult<()> {
+        let s = self.f.lock().unwrap();
+        let text: String = s.font.glyphs.iter().filter_map(|g| g.unicode().map(|c| format!("0x{:04X} {}\n", c as u32, g.name))).collect();
+        std::fs::write(filename, text).map_err(err)
+    }
+    #[pyo3(signature = (sheet, pointsize, sample = None, output = None))]
+    fn printSample(&self, sheet: String, pointsize: &Bound<'_, PyAny>, sample: Option<String>, output: Option<PathBuf>) -> PyResult<()> {
+        let sizes: Vec<f32> = match pointsize.extract::<f32>() {
+            Ok(p) => vec![p],
+            Err(_) => pointsize.extract()?,
+        };
+        let s = self.f.lock().unwrap();
+        let names: Vec<String> = {
+            let sel: Vec<String> = s.selected.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| s.font.glyphs[i].name.clone()).collect();
+            if sel.is_empty() { s.font.glyphs.iter().map(|g| g.name.clone()).collect() } else { sel }
+        };
+        let sheet = match sheet.as_str() {
+            "fontdisplay" => fontworks_core::print::Sheet::FontDisplay { size: sizes[0] },
+            "chars" => fontworks_core::print::Sheet::Glyphs(names),
+            "waterfall" => fontworks_core::print::Sheet::MultiSize(names),
+            "fontsample" | "fontsampleinfile" => {
+                let text = match (sheet.as_str(), sample) {
+                    ("fontsampleinfile", Some(f)) => std::fs::read_to_string(f).map_err(err)?,
+                    (_, Some(t)) => t,
+                    _ => "The quick brown fox jumps over the lazy dog.".into(),
+                };
+                fontworks_core::print::Sheet::Sample { text, sizes }
+            }
+            other => return Err(PyValueError::new_err(format!("unknown sample type {other}"))),
+        };
+        let out = output.unwrap_or_else(|| PathBuf::from("pr-sample.pdf"));
+        let bytes = if out.extension().is_some_and(|e| e == "ps") { fontworks_core::print::postscript(&s.font, &sheet) } else { fontworks_core::print::pdf(&s.font, &sheet) };
+        std::fs::write(&out, bytes).map_err(err)
+    }
+    #[pyo3(signature = (script, lang = None, *args))]
+    fn randomText(&self, script: String, lang: Option<String>, args: &Bound<'_, PyTuple>) -> String {
+        let _ = (lang, args);
+        let s = self.f.lock().unwrap();
+        let want = script.trim().to_lowercase();
+        let chars: Vec<char> = s.font.glyphs.iter().filter_map(|g| g.unicode()).filter(|c| crate::api_module::script_tag(*c) == want && c.is_alphabetic()).collect();
+        if chars.is_empty() {
+            return String::new();
+        }
+        // FontForge's random words: 2 to 9 letters, 12 words; seeded by time.
+        let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        (0..12).map(|_| (0..2 + next() % 8).map(|_| chars[(next() % chars.len() as u64) as usize]).collect::<String>()).collect::<Vec<_>>().join(" ")
+    }
+    #[pyo3(signature = (sizes = None))]
+    fn regenBitmaps(&self, sizes: Option<Vec<u16>>) {
+        let mut s = self.f.lock().unwrap();
+        let sizes = sizes.unwrap_or_else(|| s.font.strikes.keys().copied().collect());
+        sizes.into_iter().for_each(|p| {
+            let strike = s.font.strikes.entry(p).or_default();
+            strike.clear();
+        });
+    }
+    #[pyo3(signature = (filename, to_background = false))]
+    fn importBitmaps(&self, filename: PathBuf, to_background: bool) -> PyResult<()> {
+        let _ = to_background;
+        let other = fontworks_core::open(&filename).map_err(err)?;
+        let mut s = self.f.lock().unwrap();
+        other.strikes.into_iter().for_each(|(p, glyphs)| s.font.strikes.entry(p).or_default().extend(glyphs));
+        Ok(())
+    }
+    fn buildOrReplaceAALTFeatures(&self) -> PyResult<()> {
+        self.lookups_edit(|ls| {
+            ls.retain(|l| !l.features.iter().any(|(t, _)| t.trim() == "aalt"));
+            let mut alts: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+            let mut scripts: Vec<(String, Vec<String>)> = Vec::new();
+            ls.iter().filter(|l| l.kind == "gsub_single" || l.kind == "gsub_alternate").for_each(|l| {
+                l.features.iter().flat_map(|(_, s)| s.iter()).for_each(|sc| {
+                    if !scripts.contains(sc) {
+                        scripts.push(sc.clone());
+                    }
+                });
+                l.subtables.iter().flat_map(|s| s.rules.iter()).for_each(|r| match r {
+                    Rule::Single { glyph, by } => alts.entry(glyph.clone()).or_default().push(by.clone()),
+                    Rule::Alternate { glyph, alternates } => alts.entry(glyph.clone()).or_default().extend(alternates.iter().cloned()),
+                    _ => {}
+                });
+            });
+            if alts.is_empty() {
+                return Ok(());
+            }
+            let rules = alts.into_iter().map(|(glyph, mut a)| {
+                a.dedup();
+                Rule::Alternate { glyph, alternates: a }
+            });
+            if scripts.is_empty() {
+                scripts.push(("DFLT".into(), vec!["dflt".into()]));
+            }
+            ls.insert(0, Lookup { name: "aalt".into(), kind: "gsub_alternate".into(), features: vec![("aalt".into(), scripts)], subtables: vec![Subtable { name: "aalt-1".into(), rules: rules.collect(), ..Default::default() }], ..Default::default() });
+            Ok(())
+        })
+    }
+
+    // ---- lookups ----
+
+    #[pyo3(signature = (name, kind, flags, features, after = None))]
+    fn addLookup(&self, name: String, kind: String, flags: &Bound<'_, PyAny>, features: &Bound<'_, PyAny>, after: Option<String>) -> PyResult<()> {
+        let kind = if kind == "gpos_kern" { "gpos_pair".to_string() } else { kind };
+        if !lookups::KINDS.contains(&kind.as_str()) {
+            return Err(PyValueError::new_err(format!("unknown lookup type {kind}")));
+        }
+        let lk = Lookup { name: name.clone(), kind, flags: strings(flags)?, features: fsl(features)?, ..Default::default() };
+        self.lookups_edit(|ls| {
+            if ls.iter().any(|l| l.name == name) {
+                return Err(PyValueError::new_err(format!("a lookup named {name} already exists")));
+            }
+            let at = after.and_then(|a| ls.iter().position(|l| l.name == a)).map_or(ls.len(), |i| i + 1);
+            ls.insert(at, lk);
+            Ok(())
+        })
+    }
+    #[pyo3(signature = (lookup, subtable, after = None))]
+    fn addLookupSubtable(&self, lookup: String, subtable: String, after: Option<String>) -> PyResult<()> {
+        self.lookups_edit(|ls| {
+            if lookups::find_subtable(ls, &subtable).is_some() {
+                return Err(PyValueError::new_err(format!("a subtable named {subtable} already exists")));
+            }
+            let lk = ls.iter_mut().find(|l| l.name == lookup).ok_or_else(|| PyKeyError::new_err(format!("no lookup named {lookup}")))?;
+            let at = after.and_then(|a| lk.subtables.iter().position(|s| s.name == a)).map_or(lk.subtables.len(), |i| i + 1);
+            lk.subtables.insert(at, Subtable { name: subtable, ..Default::default() });
+            Ok(())
+        })
+    }
+    #[pyo3(signature = (lookup, subtable, kind, rule, after = None, **kw))]
+    fn addContextualSubtable(&self, lookup: String, subtable: String, kind: String, rule: String, after: Option<String>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let get = |k: &str| -> PyResult<Vec<Vec<String>>> { kw.and_then(|d| d.get_item(k).ok().flatten()).map_or(Ok(Vec::new()), |v| classes(&v)) };
+        let ctx = Context { format: kind, rule, back: get("bclasses")?, classes: get("mclasses")?, ahead: get("fclasses")? };
+        self.addLookupSubtable(lookup, subtable.clone(), after)?;
+        self.subtable(&subtable, |lk, s| {
+            lk.subtables[s].context = Some(ctx);
+            Ok(())
+        })
+    }
+    #[pyo3(signature = (name, remove_acs = false))]
+    fn removeLookup(&self, name: String, remove_acs: bool) -> PyResult<()> {
+        let _ = remove_acs;
+        let removed = self.lookups_edit(|ls| {
+            let n = ls.len();
+            ls.retain(|l| l.name != name);
+            Ok(n != ls.len())
+        })?;
+        if !removed {
+            // A lookup written in the feature code.
+            let mut s = self.f.lock().unwrap();
+            let fea = s.font.features.clone();
+            match (fea.find(&format!("lookup {name} {{")), fea.find(&format!("}} {name};"))) {
+                (Some(a), Some(b)) => s.font.features = format!("{}{}", &fea[..a], &fea[(b + name.len() + 3).min(fea.len())..]),
+                _ => return Err(PyKeyError::new_err(format!("no lookup named {name}"))),
+            }
+        }
+        Ok(())
+    }
+    #[pyo3(signature = (name, remove_acs = false))]
+    fn removeLookupSubtable(&self, name: String, remove_acs: bool) -> PyResult<()> {
+        let _ = remove_acs;
+        self.subtable(&name, |lk, s| {
+            lk.subtables.remove(s);
+            Ok(())
+        })
+    }
+    fn getLookupInfo(&self, py: Python<'_>, name: String) -> PyResult<Py<PyAny>> {
+        let s = self.f.lock().unwrap();
+        let lk = s.font.lookups.iter().find(|l| l.name == name).ok_or_else(|| PyKeyError::new_err(format!("no lookup named {name}")))?;
+        tuple_of(py, [lk.kind.clone().into_pyobject(py)?.into_any(), PyTuple::new(py, &lk.flags)?.into_any(), fsl_py(py, &lk.features)?.into_bound(py)])
+    }
+    fn getLookupSubtables(&self, py: Python<'_>, name: String) -> PyResult<Py<PyAny>> {
+        let s = self.f.lock().unwrap();
+        let lk = s.font.lookups.iter().find(|l| l.name == name).ok_or_else(|| PyKeyError::new_err(format!("no lookup named {name}")))?;
+        tuple_of(py, lk.subtables.iter().map(|s| s.name.clone()))
+    }
+    fn getLookupOfSubtable(&self, name: String) -> PyResult<String> {
+        let s = self.f.lock().unwrap();
+        lookups::find_subtable(&s.font.lookups, &name).map(|(l, _)| s.font.lookups[l].name.clone()).ok_or_else(|| PyKeyError::new_err(format!("no subtable named {name}")))
+    }
+    fn getLookupSubtableAnchorClasses(&self, py: Python<'_>, name: String) -> PyResult<Py<PyAny>> {
+        let s = self.f.lock().unwrap();
+        let (l, st) = lookups::find_subtable(&s.font.lookups, &name).ok_or_else(|| PyKeyError::new_err(format!("no subtable named {name}")))?;
+        tuple_of(py, s.font.lookups[l].subtables[st].anchor_classes.clone())
+    }
+    fn getSubtableOfAnchor(&self, name: String) -> PyResult<String> {
+        let s = self.f.lock().unwrap();
+        lookups::anchor_subtable(&s.font.lookups, &name).map(|(l, st)| s.font.lookups[l].subtables[st].name.clone()).ok_or_else(|| PyKeyError::new_err(format!("no anchor class named {name}")))
+    }
+    fn addAnchorClass(&self, subtable: String, name: String) -> PyResult<()> {
+        self.subtable(&subtable, |lk, s| {
+            if !lk.kind.starts_with("gpos_mark") && lk.kind != "gpos_cursive" {
+                return Err(PyTypeError::new_err("anchor classes belong in mark or cursive lookups"));
+            }
+            lk.subtables[s].anchor_classes.push(name);
+            Ok(())
+        })
+    }
+    fn removeAnchorClass(&self, name: String) -> PyResult<()> {
+        self.lookups_edit(|ls| {
+            ls.iter_mut().flat_map(|l| l.subtables.iter_mut()).for_each(|s| s.anchor_classes.retain(|a| *a != name));
+            Ok(())
+        })?;
+        let mut s = self.f.lock().unwrap();
+        s.font.glyphs.iter_mut().for_each(|g| g.anchors.retain(|a| a.name.trim_start_matches('_') != name));
+        Ok(())
+    }
+    #[pyo3(signature = (lookup, subtable, *args))]
+    fn addKerningClass(&self, lookup: String, subtable: String, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        // (first, second, offsets[, after]) or (separation, first, second[, onlyCloser, autoKern, after]).
+        let separation = args.get_item(0).ok().and_then(|a| a.extract::<i64>().ok());
+        let (first, second, offsets, after) = if let Some(sep) = separation {
+            let first = classes(&args.get_item(1)?)?;
+            let second = classes(&args.get_item(2)?)?;
+            let after = args.iter().skip(3).find_map(|a| a.extract::<String>().ok());
+            let offsets = self.class_kerns(&first, &second, sep as f32);
+            (first, second, offsets, after)
+        } else {
+            (classes(&args.get_item(0)?)?, classes(&args.get_item(1)?)?, args.get_item(2)?.extract::<Vec<i32>>()?, args.get_item(3).ok().and_then(|a| a.extract().ok()))
+        };
+        if offsets.len() != first.len() * second.len() {
+            return Err(PyValueError::new_err("there must be one offset for each pair of classes"));
+        }
+        self.addLookupSubtable(lookup, subtable.clone(), after)?;
+        self.subtable(&subtable, |lk, s| {
+            lk.subtables[s].kern_class = Some(KernClass { first, second, offsets });
+            Ok(())
+        })
+    }
+    fn alterKerningClass(&self, subtable: String, first: &Bound<'_, PyAny>, second: &Bound<'_, PyAny>, offsets: Vec<i32>) -> PyResult<()> {
+        let (first, second) = (classes(first)?, classes(second)?);
+        if offsets.len() != first.len() * second.len() {
+            return Err(PyValueError::new_err("there must be one offset for each pair of classes"));
+        }
+        self.subtable(&subtable, |lk, s| {
+            lk.subtables[s].kern_class = Some(KernClass { first, second, offsets });
+            Ok(())
+        })
+    }
+    fn getKerningClass(&self, py: Python<'_>, subtable: String) -> PyResult<Py<PyAny>> {
+        let s = self.f.lock().unwrap();
+        let (l, st) = lookups::find_subtable(&s.font.lookups, &subtable).ok_or_else(|| PyKeyError::new_err(format!("no subtable named {subtable}")))?;
+        let kc = s.font.lookups[l].subtables[st].kern_class.clone().ok_or_else(|| PyTypeError::new_err(format!("{subtable} is not a kerning class subtable")))?;
+        tuple_of(py, [classes_py(py, &kc.first)?.into_bound(py), classes_py(py, &kc.second)?.into_bound(py), PyTuple::new(py, kc.offsets)?.into_any()])
+    }
+    fn isKerningClass(&self, subtable: String) -> PyResult<bool> {
+        let s = self.f.lock().unwrap();
+        let (l, st) = lookups::find_subtable(&s.font.lookups, &subtable).ok_or_else(|| PyKeyError::new_err(format!("no subtable named {subtable}")))?;
+        Ok(s.font.lookups[l].subtables[st].kern_class.is_some())
+    }
+    fn isVerticalKerning(&self, subtable: String) -> PyResult<bool> {
+        let s = self.f.lock().unwrap();
+        let (l, st) = lookups::find_subtable(&s.font.lookups, &subtable).ok_or_else(|| PyKeyError::new_err(format!("no subtable named {subtable}")))?;
+        Ok(s.font.lookups[l].subtables[st].vertical || s.font.lookups[l].features.iter().any(|(t, _)| t.trim() == "vkrn"))
+    }
+    fn lookupSetFeatureList(&self, lookup: String, features: &Bound<'_, PyAny>) -> PyResult<()> {
+        let f = fsl(features)?;
+        self.lookups_edit(|ls| {
+            ls.iter_mut().find(|l| l.name == lookup).ok_or_else(|| PyKeyError::new_err(format!("no lookup named {lookup}")))?.features = f;
+            Ok(())
+        })
+    }
+    fn lookupSetFlags(&self, lookup: String, flags: &Bound<'_, PyAny>) -> PyResult<()> {
+        let f = strings(flags)?;
+        self.lookups_edit(|ls| {
+            ls.iter_mut().find(|l| l.name == lookup).ok_or_else(|| PyKeyError::new_err(format!("no lookup named {lookup}")))?.flags = f;
+            Ok(())
+        })
+    }
+    fn lookupSetStoreLigatureInAfm(&self, lookup: String, store: bool) -> PyResult<()> {
+        self.lookups_edit(|ls| {
+            ls.iter_mut().find(|l| l.name == lookup).ok_or_else(|| PyKeyError::new_err(format!("no lookup named {lookup}")))?.store_in_afm = store;
+            Ok(())
+        })
+    }
+    fn mergeLookups(&self, into: String, from: String) -> PyResult<()> {
+        self.lookups_edit(|ls| {
+            let j = ls.iter().position(|l| l.name == from).ok_or_else(|| PyKeyError::new_err(format!("no lookup named {from}")))?;
+            let i = ls.iter().position(|l| l.name == into).ok_or_else(|| PyKeyError::new_err(format!("no lookup named {into}")))?;
+            if ls[i].kind != ls[j].kind {
+                return Err(PyTypeError::new_err("the lookups have different types"));
+            }
+            let moved = ls.remove(j);
+            let i = ls.iter().position(|l| l.name == into).unwrap();
+            ls[i].subtables.extend(moved.subtables);
+            Ok(())
+        })
+    }
+    fn mergeLookupSubtables(&self, into: String, from: String) -> PyResult<()> {
+        self.lookups_edit(|ls| {
+            let (fl, fs) = lookups::find_subtable(ls, &from).ok_or_else(|| PyKeyError::new_err(format!("no subtable named {from}")))?;
+            let (il, _) = lookups::find_subtable(ls, &into).ok_or_else(|| PyKeyError::new_err(format!("no subtable named {into}")))?;
+            if fl != il {
+                return Err(PyTypeError::new_err("the subtables are in different lookups"));
+            }
+            let moved = ls[fl].subtables.remove(fs);
+            let (_, is) = lookups::find_subtable(ls, &into).unwrap();
+            let t = &mut ls[il].subtables[is];
+            t.rules.extend(moved.rules);
+            t.anchor_classes.extend(moved.anchor_classes);
+            Ok(())
+        })
+    }
+    #[pyo3(signature = (other, names, before = None))]
+    fn importLookups(&self, other: &PyFont, names: &Bound<'_, PyAny>, before: Option<String>) -> PyResult<()> {
+        let names = strings(names)?;
+        let theirs: Vec<Lookup> = other.f.lock().unwrap().font.lookups.iter().filter(|l| names.contains(&l.name)).cloned().collect();
+        if theirs.len() != names.len() {
+            return Err(PyKeyError::new_err("a lookup named is not in the other font"));
+        }
+        let glyph_names: std::collections::HashSet<String> = self.f.lock().unwrap().font.glyphs.iter().map(|g| g.name.clone()).collect();
+        self.lookups_edit(|ls| {
+            let at = before.and_then(|b| ls.iter().position(|l| l.name == b)).unwrap_or(ls.len());
+            theirs.into_iter().rev().for_each(|mut l| {
+                // Rules for glyphs this font lacks are dropped, as FontForge does.
+                l.subtables.iter_mut().for_each(|s| s.rules.retain(|r| glyph_names.contains(r.glyph())));
+                ls.retain(|x| x.name != l.name);
+                ls.insert(at.min(ls.len()), l);
+            });
+            Ok(())
+        })
+    }
+    #[pyo3(signature = (subtable, separation, list1 = None, list2 = None, *args))]
+    fn autoKern(&self, py: Python<'_>, subtable: String, separation: f64, list1: Option<Bound<'_, PyAny>>, list2: Option<Bound<'_, PyAny>>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let _ = args;
+        let pick = |l: &Option<Bound<'_, PyAny>>| -> PyResult<Vec<String>> {
+            match l {
+                Some(l) if !l.is_none() => l.try_iter()?.map(|g| {
+                    let g = g?;
+                    Ok(match g.extract::<PyRef<PyGlyph>>() {
+                        Ok(g) => g.name.clone(),
+                        Err(_) => g.extract::<String>()?,
+                    })
+                }).collect(),
+                _ => {
+                    let targets = self.targets();
+                    let s = self.f.lock().unwrap();
+                    Ok(targets.iter().map(|&i| s.font.glyphs[i].name.clone()).collect())
+                }
+            }
+        };
+        let (left, right) = (pick(&list1)?, pick(&list2)?);
+        let pairs = self.pair_kerns(py, &left, &right, separation as f32)?;
+        self.subtable(&subtable, |lk, s| {
+            let st = &mut lk.subtables[s];
+            st.rules.retain(|r| !matches!(r, Rule::Pair { glyph, other, .. } if left.contains(glyph) && right.contains(other)));
+            pairs.into_iter().filter(|(_, _, v)| *v != 0).for_each(|(a, b, v)| st.rules.push(Rule::Pair { glyph: a, other: b, first: [0, 0, v, 0], second: [0; 4] }));
+            Ok(())
+        })
+    }
+
+    // ---- clipboard ----
+
+    fn copy(&self) {
+        let sel = self.selected_only();
+        let s = self.f.lock().unwrap();
+        *CLIPBOARD.lock().unwrap() = sel.iter().map(|&i| s.font.glyphs[i].clone()).collect();
+    }
+    fn cut(&self) {
+        self.copy();
+        let sel = self.selected_only();
+        let mut s = self.f.lock().unwrap();
+        sel.into_iter().for_each(|i| {
+            let g = &mut s.font.glyphs[i];
+            g.contours.clear();
+            g.components.clear();
+            g.edited = true;
+        });
+    }
+    fn copyReference(&self) {
+        let sel = self.selected_only();
+        let s = self.f.lock().unwrap();
+        *CLIPBOARD.lock().unwrap() = sel
+            .iter()
+            .map(|&i| {
+                let g = &s.font.glyphs[i];
+                Glyph { name: g.name.clone(), advance: g.advance, components: vec![fontworks_core::Component { base: g.name.clone(), transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }], ..Default::default() }
+            })
+            .collect();
+    }
+    fn paste(&self) {
+        self.paste_with(false);
+    }
+    fn pasteInto(&self) {
+        self.paste_with(true);
+    }
+
+    // ---- outline operations on the selection ----
+
+    fn unlinkReferences(&self) {
+        self.each_selected(|f, g, _| fontworks_core::ops::decompose(f, g));
+    }
+    fn correctReferences(&self) {
+        self.each_selected(|f, g, _| fontworks_core::ops::correct_references(f, g));
+    }
+    #[pyo3(signature = (fudge = 0.01))]
+    fn replaceWithReference(&self, fudge: f64) {
+        let targets = self.targets();
+        let mut s = self.f.lock().unwrap();
+        let snapshot = s.font.clone();
+        targets.into_iter().for_each(|i| {
+            let g = &snapshot.glyphs[i];
+            if g.contours.is_empty() {
+                return;
+            }
+            let same = snapshot.glyphs[..i].iter().find(|o| !o.contours.is_empty() && fontworks_core::geometry::similar(&o.contours, &g.contours, fudge.max(0.01)));
+            if let Some(o) = same {
+                let t = &mut s.font.glyphs[i];
+                t.contours.clear();
+                t.components = vec![fontworks_core::Component { base: o.name.clone(), transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }];
+                t.edited = true;
+            }
+        });
+    }
+    fn addInflections(&self) {
+        self.each_selected(|_, g, _| g.contours.iter_mut().for_each(|c| drop(fontworks_core::geometry::add_inflections(c))));
+    }
+    fn canonicalContours(&self) {
+        self.each_selected(|_, g, _| crate::api_glyph::canonical_contours(g));
+    }
+    #[pyo3(signature = (within = 0.1, max = 0.5))]
+    fn cluster(&self, within: f64, max: f64) {
+        self.each_selected(|_, g, _| fontworks_core::geometry::cluster(&mut g.contours, within, max));
+    }
+    fn nltransform(&self, xexpr: String, yexpr: String) -> PyResult<()> {
+        self.each_try(|_, g, _| fontworks_core::geometry::nonlinear(&mut g.contours, &xexpr, &yexpr))
+    }
+    #[pyo3(signature = (stroke_width, *args))]
+    fn changeWeight(&self, stroke_width: f64, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let _ = args;
+        self.each_try(|_, g, q| crate::api_glyph::change_weight(g, stroke_width as f32, q))
+    }
+    #[pyo3(signature = (c_factor, c_add = 0.0, sb_factor = None, sb_add = None, correct = true))]
+    fn condenseExtend(&self, c_factor: f64, c_add: f64, sb_factor: Option<f64>, sb_add: Option<f64>, correct: bool) {
+        let _ = correct;
+        self.each_selected(|f, g, _| crate::api_glyph::condense_extend(f, g, c_factor as f32, c_add as f32, sb_factor.unwrap_or(c_factor) as f32, sb_add.unwrap_or(c_add) as f32));
+    }
+    #[pyo3(signature = (**kw))]
+    fn genericGlyphChange(&self, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let change = crate::api_glyph::GenericChange::from_kw(kw)?;
+        self.each_try(|f, g, q| change.apply(f, g, q))
+    }
+    #[pyo3(signature = (**kw))]
+    fn addSmallCaps(&self, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let _ = kw;
+        let mut s = self.f.lock().unwrap();
+        let q = quadratic(&s.font);
+        let made = fontworks_core::ops::build_scaled(&s.font, fontworks_core::ops::ScaledSet::SmallCaps, q);
+        made.into_iter().for_each(|g| {
+            if s.font.index_of(&g.name).is_none() && s.font.add_glyph(&g.name, None, g.advance).is_ok() {
+                let i = s.font.index_of(&g.name).unwrap();
+                s.font.glyphs[i] = g;
+            }
+        });
+        let n = s.font.glyphs.len();
+        s.selected.resize(n, false);
+        Ok(())
+    }
+    #[pyo3(signature = (separation, min_bearing = -1e9, max_bearing = 1e9, *args))]
+    fn autoWidth(&self, separation: f64, min_bearing: f64, max_bearing: f64, args: &Bound<'_, PyTuple>) {
+        let _ = args;
+        let targets = self.targets();
+        let mut s = self.f.lock().unwrap();
+        let reference = s.font.index_of_char('H').or_else(|| s.font.index_of_char('n')).unwrap_or(0);
+        let top = s.font.info.cap_height;
+        let sides = fontworks_core::kerning::auto::width(&s.font, &targets, reference, top);
+        // The reference's mean space becomes `separation` / 2 a side.
+        let reference_side = fontworks_core::kerning::auto::width(&s.font, &[reference], reference, top).first().map_or(0.0, |r| (r.1 + r.2) / 2.0);
+        let shift = separation as f32 / 2.0 - reference_side;
+        sides.into_iter().for_each(|(i, l, r)| {
+            let (l, r) = (((l + shift) as f64).clamp(min_bearing, max_bearing) as f32, ((r + shift) as f64).clamp(min_bearing, max_bearing) as f32);
+            if let Some(b) = s.font.bounds(i) {
+                let g = &mut s.font.glyphs[i];
+                fontworks_core::ops::transform(g, [1.0, 0.0, 0.0, 1.0, l - b.0, 0.0]);
+                g.advance = l + (b.2 - b.0) + r;
+                g.edited = true;
+            }
+        });
+    }
+    #[pyo3(signature = (pt_err = 0.5, spline_err = 1.0, *args))]
+    fn compareGlyphs(&self, pt_err: f64, spline_err: f64, args: &Bound<'_, PyTuple>) -> bool {
+        let _ = (args, pt_err);
+        let clip = CLIPBOARD.lock().unwrap().clone();
+        let sel = self.selected_only();
+        let s = self.f.lock().unwrap();
+        sel.iter().zip(clip.iter().cycle()).all(|(&i, c)| {
+            let g = &s.font.glyphs[i];
+            fontworks_core::geometry::similar(&g.contours, &c.contours, spline_err) && g.components.len() == c.components.len()
+        })
+    }
+    #[pyo3(signature = (force = false))]
+    fn validate(&self, force: bool) -> i64 {
+        let _ = force;
+        let s = self.f.lock().unwrap();
+        (0..s.font.glyphs.len()).fold(0, |acc, i| acc | crate::api_glyph::validation(&s.font, i))
+    }
+    /// Glyphs holding a contour like `contour` anywhere (moved, not scaled).
+    #[pyo3(signature = (pattern, error = 0.01, *args))]
+    fn find(&self, py: Python<'_>, pattern: &Bound<'_, PyAny>, error: f64, args: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
+        let _ = args;
+        let pat = crate::api_glyph::contours_of(pattern)?;
+        let s = self.f.lock().unwrap();
+        let hits: Vec<Py<PyGlyph>> = s
+            .font
+            .glyphs
+            .iter()
+            .filter(|g| crate::api_glyph::find_pattern(&g.contours, &pat, error).is_some())
+            .map(|g| Py::new(py, PyGlyph { f: self.f.clone(), name: g.name.clone() }))
+            .collect::<PyResult<_>>()?;
+        Ok(PyList::new(py, hits)?.call_method0("__iter__")?.unbind())
+    }
+    #[pyo3(signature = (search, replace, error = 0.01))]
+    fn replaceAll(&self, search: &Bound<'_, PyAny>, replace: &Bound<'_, PyAny>, error: f64) -> PyResult<usize> {
+        let (pat, rep) = (crate::api_glyph::contours_of(search)?, crate::api_glyph::contours_of(replace)?);
+        let mut s = self.f.lock().unwrap();
+        let mut count = 0;
+        s.font.glyphs.iter_mut().for_each(|g| {
+            while let Some((hit, dx, dy)) = crate::api_glyph::find_pattern(&g.contours, &pat, error) {
+                let mut keep: Vec<Contour> = g.contours.iter().enumerate().filter(|(i, _)| !hit.contains(i)).map(|(_, c)| c.clone()).collect();
+                keep.extend(rep.iter().map(|c| Contour { points: c.points.iter().map(|p| Point { x: p.x + dx, y: p.y + dy, ..*p }).collect() }));
+                g.contours = keep;
+                g.edited = true;
+                count += 1;
+                if rep.is_empty() && pat.is_empty() {
+                    break;
+                }
+            }
+        });
+        Ok(count)
+    }
+
+    // ---- CID ----
+
+    fn cidConvertTo(&self, registry: String, ordering: String, supplement: i32) -> PyResult<()> {
+        let mut s = self.f.lock().unwrap();
+        if s.font.cid.is_some() {
+            return Err(PyEnvironmentError::new_err("This font is already a CID keyed font."));
+        }
+        let ps = s.font.info.postscript_name.clone();
+        s.font.cid = Some(fontworks_core::Cid { registry, ordering, supplement, fds: vec![ps] });
+        let names: Vec<String> = s.font.glyphs.iter().map(|g| g.name.clone()).collect();
+        names.iter().enumerate().for_each(|(k, n)| {
+            let new = if k == 0 { ".notdef".to_string() } else { format!("cid{k:05}") };
+            if *n != new {
+                let _ = s.font.rename_glyph(n, &new);
+            }
+        });
+        s.font.glyphs.iter_mut().for_each(|g| g.fd = Some(0));
+        Ok(())
+    }
+    fn cidConvertByCmap(&self, cmapfile: PathBuf) -> PyResult<()> {
+        let text = std::fs::read_to_string(&cmapfile).map_err(err)?;
+        let field = |k: &str| text.split(&format!("/{k}")).nth(1).and_then(|r| r.split(['(', ')']).nth(1)).unwrap_or_default().to_string();
+        let supplement = text.split("/Supplement").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+        let (registry, ordering) = (field("Registry"), field("Ordering"));
+        // Map each Unicode glyph to its CID through the CMap's cidchar/cidrange entries.
+        let mut map: std::collections::HashMap<u32, u32> = Default::default();
+        let hex = |t: &str| u32::from_str_radix(t.trim_matches(['<', '>']), 16).ok();
+        let mut lines = text.lines();
+        while let Some(l) = lines.next() {
+            if l.contains("begincidrange") {
+                for r in lines.by_ref().take_while(|l| !l.contains("endcidrange")) {
+                    let t: Vec<&str> = r.split_whitespace().collect();
+                    if let [a, b, c] = t.as_slice() {
+                        if let (Some(a), Some(b), Ok(c)) = (hex(a), hex(b), c.parse::<u32>()) {
+                            (a..=b).for_each(|u| drop(map.insert(u, c + u - a)));
+                        }
+                    }
+                }
+            } else if l.contains("begincidchar") {
+                for r in lines.by_ref().take_while(|l| !l.contains("endcidchar")) {
+                    let t: Vec<&str> = r.split_whitespace().collect();
+                    if let [a, c] = t.as_slice() {
+                        if let (Some(a), Ok(c)) = (hex(a), c.parse::<u32>()) {
+                            map.insert(a, c);
+                        }
+                    }
+                }
+            }
+        }
+        let mut s = self.f.lock().unwrap();
+        let ps = s.font.info.postscript_name.clone();
+        s.font.cid = Some(fontworks_core::Cid { registry, ordering, supplement, fds: vec![ps] });
+        let renames: Vec<(String, String)> = s.font.glyphs.iter().filter_map(|g| Some((g.name.clone(), format!("cid{:05}", map.get(&(g.unicode()? as u32))?)))).collect();
+        renames.into_iter().for_each(|(a, b)| drop(s.font.rename_glyph(&a, &b)));
+        s.font.glyphs.iter_mut().for_each(|g| g.fd = Some(0));
+        Ok(())
+    }
+    fn cidFlatten(&self) -> PyResult<()> {
+        let mut s = self.f.lock().unwrap();
+        if s.font.cid.take().is_none() {
+            return Err(PyEnvironmentError::new_err("This font is not a CID keyed font."));
+        }
+        s.font.glyphs.iter_mut().for_each(|g| g.fd = None);
+        Ok(())
+    }
+    fn cidFlattenByCMap(&self, cmapfile: PathBuf) -> PyResult<()> {
+        let text = std::fs::read_to_string(&cmapfile).map_err(err)?;
+        let hex = |t: &str| u32::from_str_radix(t.trim_matches(['<', '>']), 16).ok();
+        let mut map: std::collections::HashMap<u32, u32> = Default::default();
+        let mut lines = text.lines();
+        while let Some(l) = lines.next() {
+            if l.contains("begincidrange") {
+                for r in lines.by_ref().take_while(|l| !l.contains("endcidrange")) {
+                    if let [a, b, c] = r.split_whitespace().collect::<Vec<_>>().as_slice() {
+                        if let (Some(a), Some(b), Ok(c)) = (hex(a), hex(b), c.parse::<u32>()) {
+                            (a..=b).for_each(|u| drop(map.insert(c + u - a, u)));
+                        }
+                    }
+                }
+            } else if l.contains("begincidchar") {
+                for r in lines.by_ref().take_while(|l| !l.contains("endcidchar")) {
+                    if let [a, c] = r.split_whitespace().collect::<Vec<_>>().as_slice() {
+                        if let (Some(a), Ok(c)) = (hex(a), c.parse::<u32>()) {
+                            map.insert(c, a);
+                        }
+                    }
+                }
+            }
+        }
+        self.cidFlatten()?;
+        let mut s = self.f.lock().unwrap();
+        s.font.glyphs.iter_mut().for_each(|g| {
+            if let Some(u) = g.name.strip_prefix("cid").and_then(|n| n.parse::<u32>().ok()).and_then(|c| map.get(&c)).and_then(|u| char::from_u32(*u)) {
+                g.unicodes = vec![u];
+            }
+        });
+        s.font.reindex();
+        Ok(())
+    }
+    #[pyo3(signature = (fontname, family = None, *args))]
+    fn cidInsertBlankSubFont(&self, fontname: String, family: Option<String>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let _ = (family, args);
+        let mut s = self.f.lock().unwrap();
+        let cid = s.font.cid.as_mut().ok_or_else(|| PyEnvironmentError::new_err("This font is not a CID keyed font."))?;
+        cid.fds.push(fontname);
+        s.cid_subfont = s.font.cid.as_ref().unwrap().fds.len() - 1;
+        Ok(())
+    }
+    fn cidRemoveSubFont(&self) -> PyResult<()> {
+        let mut s = self.f.lock().unwrap();
+        let sub = s.cid_subfont;
+        let cid = s.font.cid.as_mut().ok_or_else(|| PyEnvironmentError::new_err("This font is not a CID keyed font."))?;
+        if cid.fds.len() < 2 {
+            return Err(PyEnvironmentError::new_err("Cannot remove the last subfont"));
+        }
+        cid.fds.remove(sub);
+        // Glyphs of the removed dict go with it; later dicts renumber.
+        let gone: Vec<String> = s.font.glyphs.iter().filter(|g| g.fd == Some(sub as u16)).map(|g| g.name.clone()).collect();
+        gone.iter().for_each(|n| drop(s.font.remove_glyph(n)));
+        s.font.glyphs.iter_mut().for_each(|g| g.fd = g.fd.map(|fd| if fd as usize > sub { fd - 1 } else { fd }));
+        s.cid_subfont = 0;
+        let n = s.font.glyphs.len();
+        s.selected.truncate(n);
+        Ok(())
+    }
+}
+
+impl PyFont {
+    fn paste_with(&self, into: bool) {
+        let clip = CLIPBOARD.lock().unwrap().clone();
+        if clip.is_empty() {
+            return;
+        }
+        let sel = self.selected_only();
+        let mut s = self.f.lock().unwrap();
+        sel.into_iter().zip(clip.iter().cycle()).for_each(|(i, c)| {
+            let g = &mut s.font.glyphs[i];
+            if into {
+                g.contours.extend(c.contours.iter().cloned());
+                g.components.extend(c.components.iter().cloned());
+            } else {
+                g.contours = c.contours.clone();
+                g.components = c.components.clone();
+                g.anchors = c.anchors.clone();
+                g.advance = c.advance;
+            }
+            g.edited = true;
+        });
+    }
+    /// Kerns for every pair of the two glyph lists: through the glyph
+    /// separation hook when one is registered, else the built-in measure.
+    fn pair_kerns(&self, py: Python<'_>, left: &[String], right: &[String], separation: f32) -> PyResult<Vec<(String, String, i32)>> {
+        if let Some(hook) = crate::api_module::separation_hook(py) {
+            let ctx = Py::new(py, crate::api_module::PyAWContext::new(&self.f.lock().unwrap().font))?;
+            let mut out = Vec::new();
+            for a in left {
+                for b in right {
+                    let ga = Py::new(py, crate::api_module::PyAWGlyph::new(self.f.clone(), a))?;
+                    let gb = Py::new(py, crate::api_module::PyAWGlyph::new(self.f.clone(), b))?;
+                    let d: f64 = hook.call1(py, (ga, gb, ctx.clone_ref(py)))?.extract(py)?;
+                    out.push((a.clone(), b.clone(), (separation as f64 - d).round() as i32));
+                }
+            }
+            return Ok(out);
+        }
+        let s = self.f.lock().unwrap();
+        let idx: Vec<usize> = left.iter().chain(right).filter_map(|n| s.font.index_of(n)).collect();
+        let reference = (s.font.index_of_char('H').unwrap_or(0), s.font.index_of_char('H').unwrap_or(0));
+        let measured = fontworks_core::kerning::auto::kern(&s.font, &idx, reference);
+        let _ = separation;
+        Ok(measured.into_iter().filter(|(a, b, _)| left.contains(a) && right.contains(b)).map(|(a, b, v)| (a, b, v.round() as i32)).collect())
+    }
+    /// Offsets for class kerning made by autokern: each class pair's first
+    /// members, measured.
+    fn class_kerns(&self, first: &[Vec<String>], second: &[Vec<String>], separation: f32) -> Vec<i32> {
+        let reps = |c: &[Vec<String>]| c.iter().map(|g| g.first().cloned()).collect::<Vec<_>>();
+        let (l, r) = (reps(first), reps(second));
+        let lefts: Vec<String> = l.iter().flatten().cloned().collect();
+        let rights: Vec<String> = r.iter().flatten().cloned().collect();
+        let pairs = Python::attach(|py| self.pair_kerns(py, &lefts, &rights, separation)).unwrap_or_default();
+        l.iter().flat_map(|a| r.iter().map(move |b| (a.clone(), b.clone()))).map(|(a, b)| match (a, b) {
+            (Some(a), Some(b)) => pairs.iter().find(|(x, y, _)| *x == a && *y == b).map_or(0, |p| p.2),
+            _ => 0,
+        }).collect()
+    }
+}

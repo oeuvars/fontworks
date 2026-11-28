@@ -2139,7 +2139,9 @@ name = "fontworks-python"
 version = "0.1.0"
 dependencies = [
  "fontworks-core",
+ "plist",
  "pyo3",
+ "unicode-script",
 ]
 
 [[package]]
@@ -4569,6 +4571,7 @@ version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "229ca13b8a15bb0d1487b81ab975bfcd97513416499a8312011b6036e42e0de4"
 dependencies = [
+ "inventory",
  "libc",
  "once_cell",
  "portable-atomic",

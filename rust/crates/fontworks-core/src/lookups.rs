@@ -189,7 +189,23 @@ pub fn to_fea(lookups: &[Lookup], mark_classes: &[(String, Vec<String>)]) -> Str
     let mut out = String::new();
     mark_classes.iter().filter(|(_, g)| !g.is_empty()).for_each(|(n, g)| out.push_str(&format!("@{} = [{}];\n", fea_name(n), g.join(" "))));
     let mut written = Vec::new();
-    for lk in lookups {
+    // `aalt` takes its rules inline and comes before every other feature.
+    let is_aalt = |lk: &Lookup| lk.features.iter().any(|(t, _)| t.trim() == "aalt");
+    let aalt: String = lookups
+        .iter()
+        .filter(|lk| is_aalt(lk))
+        .flat_map(|lk| lk.subtables.iter().flat_map(|s| s.rules.iter()))
+        .filter_map(|r| match r {
+            Rule::Single { glyph, by } => Some(format!("    sub {glyph} by {by};\n")),
+            Rule::Alternate { glyph, alternates } => Some(format!("    sub {glyph} from [{}];\n", alternates.join(" "))),
+            _ => None,
+        })
+        .collect();
+    let mut features_out = String::new();
+    if !aalt.is_empty() {
+        features_out.push_str(&format!("feature aalt {{\n{aalt}}} aalt;\n"));
+    }
+    for lk in lookups.iter().filter(|lk| !is_aalt(lk)) {
         let gpos = lk.is_gpos();
         let mut body = String::new();
         let first_kept = body.len();
@@ -260,7 +276,8 @@ pub fn to_fea(lookups: &[Lookup], mark_classes: &[(String, Vec<String>)]) -> Str
             tags.push(t);
         }
     });
-    for tag in tags {
+    out.push_str(&features_out);
+    for tag in tags.into_iter().filter(|t| t.trim() != "aalt") {
         let tag_fea = tag.trim();
         out.push_str(&format!("feature {tag_fea} {{\n"));
         let mut systems: Vec<(String, String)> = Vec::new();

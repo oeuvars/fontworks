@@ -23,6 +23,73 @@ fn contours(d: &str) -> Result<Vec<crate::outline::Contour>, LoadError> {
     Ok(crate::ops::from_kurbo(&path, quadratic))
 }
 
+/// The shapes of an SVG drawing as contours in font units: the drawing's
+/// height (its viewBox, else its height attribute) maps to the em, and its
+/// top to the ascent, as FontForge imports SVG into a glyph.
+pub fn import_outlines(text: &str, ascent: f32, em: f32) -> Result<Vec<crate::outline::Contour>, LoadError> {
+    let doc = roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).map_err(|e| err(e.to_string()))?;
+    let root = doc.root_element();
+    let num = |n: roxmltree::Node, a: &str| n.attribute(a).and_then(|v| v.trim().trim_end_matches("px").parse::<f64>().ok());
+    let view: Vec<f64> = root.attribute("viewBox").map_or(Vec::new(), |v| v.split([' ', ',']).filter_map(|x| x.parse().ok()).collect());
+    let (vx, vy, vh) = match view.as_slice() {
+        [x, y, _, h] => (*x, *y, *h),
+        _ => (0.0, 0.0, num(root, "height").unwrap_or(em as f64)),
+    };
+    let scale = if vh > 0.0 { em as f64 / vh } else { 1.0 };
+    let to_font = kurbo::Affine::new([scale, 0.0, 0.0, -scale, -vx * scale, ascent as f64 + vy * scale]);
+    // An element's transform attribute, composed with its ancestors'.
+    let transform = |n: roxmltree::Node| -> kurbo::Affine {
+        n.ancestors().filter_map(|a| a.attribute("transform")).fold(kurbo::Affine::IDENTITY, |acc, t| {
+            let mut m = kurbo::Affine::IDENTITY;
+            for part in t.split(')').filter(|p| p.contains('(')) {
+                let (name, args) = part.split_once('(').unwrap();
+                let v: Vec<f64> = args.split([' ', ',']).filter_map(|x| x.trim().parse().ok()).collect();
+                let one = match (name.trim(), v.as_slice()) {
+                    ("matrix", [a, b, c, d, e, f]) => kurbo::Affine::new([*a, *b, *c, *d, *e, *f]),
+                    ("translate", [x]) => kurbo::Affine::translate((*x, 0.0)),
+                    ("translate", [x, y]) => kurbo::Affine::translate((*x, *y)),
+                    ("scale", [x]) => kurbo::Affine::scale(*x),
+                    ("scale", [x, y]) => kurbo::Affine::scale_non_uniform(*x, *y),
+                    ("rotate", [a]) => kurbo::Affine::rotate(a.to_radians()),
+                    ("skewX", [a]) => kurbo::Affine::skew(a.to_radians().tan(), 0.0),
+                    ("skewY", [a]) => kurbo::Affine::skew(0.0, a.to_radians().tan()),
+                    _ => kurbo::Affine::IDENTITY,
+                };
+                m *= one;
+            }
+            m * acc
+        })
+    };
+    let mut path = kurbo::BezPath::new();
+    for n in doc.descendants().filter(|n| n.is_element()) {
+        let d = match n.tag_name().name() {
+            "path" => n.attribute("d").map(str::to_string),
+            "rect" => {
+                let (x, y, w, h) = (num(n, "x").unwrap_or(0.0), num(n, "y").unwrap_or(0.0), num(n, "width").unwrap_or(0.0), num(n, "height").unwrap_or(0.0));
+                Some(format!("M{x} {y}H{}V{}H{x}Z", x + w, y + h))
+            }
+            "circle" | "ellipse" => {
+                let (cx, cy) = (num(n, "cx").unwrap_or(0.0), num(n, "cy").unwrap_or(0.0));
+                let (rx, ry) = match n.tag_name().name() {
+                    "circle" => (num(n, "r").unwrap_or(0.0), num(n, "r").unwrap_or(0.0)),
+                    _ => (num(n, "rx").unwrap_or(0.0), num(n, "ry").unwrap_or(0.0)),
+                };
+                Some(format!("M{} {cy}A{rx} {ry} 0 1 0 {} {cy}A{rx} {ry} 0 1 0 {} {cy}Z", cx - rx, cx + rx, cx - rx))
+            }
+            "polygon" | "polyline" => n.attribute("points").map(|p| format!("M{}{}", p, if n.tag_name().name() == "polygon" { "Z" } else { "" })),
+            _ => None,
+        };
+        let Some(d) = d else { continue };
+        let shape = kurbo::BezPath::from_svg(&d).map_err(|e| err(format!("bad path data: {e}")))?;
+        path.extend((to_font * transform(n) * shape).elements().iter().copied());
+    }
+    let mut out = crate::ops::from_kurbo(&path, false);
+    // y is flipped, so SVG's clockwise outer contours come out counterclockwise.
+    let mut g = crate::font::Glyph { contours: std::mem::take(&mut out), ..Default::default() };
+    crate::ops::correct_direction(&mut g, false);
+    Ok(g.contours)
+}
+
 pub fn load(path: &Path) -> Result<Font, LoadError> {
     let text = std::fs::read_to_string(path)?;
     let doc = roxmltree::Document::parse_with_options(&text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).map_err(|e| err(e.to_string()))?;
