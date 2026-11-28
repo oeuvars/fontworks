@@ -122,6 +122,12 @@ pub fn set_font_variable(session: &mut Session, name: &str, v: Value) -> Result<
 }
 
 fn open_font(session: &mut Session, path: &str) -> R {
+    // A file already open becomes the current font again, as in FontForge.
+    let same = |p: &std::path::Path| std::fs::canonicalize(p).ok() == std::fs::canonicalize(path).ok() && std::path::Path::new(path).exists();
+    if let Some(i) = session.fonts.iter().position(|o| same(&o.font.path)) {
+        session.current = Some(i);
+        return Ok(Value::Void);
+    }
     let font = crate::open(path).map_err(|e| format!("{path}: {e}"))?;
     let n = font.glyphs.len();
     session.fonts.push(Open { font, selected: vec![false; n], changed: false, vars: Default::default(), mm_normal: None });
