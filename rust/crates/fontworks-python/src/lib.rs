@@ -81,7 +81,33 @@ struct State {
     cid_subfont: usize,
     /// Made with `fontforge.font()`, not opened.
     new: bool,
+    /// `font.close()` was called: objects of the font no longer work.
+    closed: bool,
 }
+
+/// RuntimeError for objects of a closed font, as FontForge raises.
+fn check_open(f: &Shared) -> PyResult<()> {
+    if f.lock().unwrap().closed {
+        return Err(pyo3::exceptions::PyRuntimeError::new_err("The font this object belongs to has been closed"));
+    }
+    Ok(())
+}
+
+/// Attribute access on a font's helper objects checks the font is open.
+macro_rules! guarded {
+    ($($t:ty),*) => {$(
+        #[pymethods]
+        impl $t {
+            fn __getattribute__(slf: &Bound<'_, Self>, name: Bound<'_, PyString>) -> PyResult<Py<PyAny>> {
+                check_open(&slf.borrow().f)?;
+                // SAFETY: both are live objects; the call returns a new reference or raises.
+                let r = unsafe { pyo3::ffi::PyObject_GenericGetAttr(slf.as_ptr(), name.as_ptr()) };
+                if r.is_null() { Err(PyErr::fetch(slf.py())) } else { Ok(unsafe { Bound::from_owned_ptr(slf.py(), r) }.unbind()) }
+            }
+        }
+    )*};
+}
+pub(crate) use guarded;
 
 type Shared = Arc<Mutex<State>>;
 
@@ -1074,7 +1100,7 @@ struct PyFont {
 
 fn shared(font: Font) -> Shared {
     let n = font.glyphs.len();
-    let f = Arc::new(Mutex::new(State { font, selected: vec![false; n], objects: Default::default(), glyph_objects: Default::default(), undo: Default::default(), active_layer: 1, cid_subfont: 0, new: false }));
+    let f = Arc::new(Mutex::new(State { font, selected: vec![false; n], objects: Default::default(), glyph_objects: Default::default(), undo: Default::default(), active_layer: 1, cid_subfont: 0, new: false, closed: false }));
     api_module::register(&f);
     f
 }
@@ -1502,6 +1528,7 @@ impl PyFont {
         fontworks_core::generate::generate(&s.font, &path, &[]).map_err(err)
     }
     fn close(&self) {
+        self.f.lock().unwrap().closed = true;
         api_module::unregister(&self.f);
     }
     fn mergeFonts(&self, file: PathBuf) -> PyResult<()> {
@@ -1809,3 +1836,5 @@ fn fontforge(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_submodule(&ps)?;
     Ok(())
 }
+
+guarded!(PyGlyph, PyPen, PySelection, crate::api_glyph::PyLayerArray, crate::api_glyph::PyRefArray, crate::api_glyph::PyMathKern, crate::api_glyph::PyLayerInfoArray, crate::api_glyph::PyLayerInfo, crate::api_glyph::PyPrivate, crate::api_glyph::PyCvt, crate::api_glyph::PyMath, crate::api_glyph::PyDeviceTable);

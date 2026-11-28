@@ -1005,6 +1005,7 @@ impl PyLayerArray {
         2 + self.f.lock().unwrap().font.layer_names().len()
     }
     fn __getitem__(&self, key: &Bound<'_, PyAny>) -> PyResult<PyLayer> {
+        crate::check_open(&self.f)?;
         let s = self.f.lock().unwrap();
         let li = layer_arg(&s.font, key)?;
         let g = s.font.glyph(&self.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
@@ -1026,7 +1027,7 @@ impl PyLayerArray {
 /// `glyph.layerrefs`: references per layer (only the foreground has any).
 #[pyclass(name = "glyphlayerrefarray", module = "fontforge")]
 pub struct PyRefArray {
-    f: Shared,
+    pub f: Shared,
     name: String,
 }
 
@@ -1042,6 +1043,7 @@ impl PyRefArray {
         2 + self.f.lock().unwrap().font.layer_names().len()
     }
     fn __getitem__(&self, key: &Bound<'_, PyAny>) -> PyResult<Vec<(String, (f64, f64, f64, f64, f64, f64))>> {
+        crate::check_open(&self.f)?;
         let s = self.f.lock().unwrap();
         let li = layer_arg(&s.font, key)?;
         let g = s.font.glyph(&self.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
@@ -1075,7 +1077,7 @@ pub struct PyLayerInfoArray {
 /// One entry of `font.layers`.
 #[pyclass(name = "layerinfo", module = "fontforge")]
 pub struct PyLayerInfo {
-    f: Shared,
+    pub f: Shared,
     index: i64,
 }
 
@@ -1091,6 +1093,7 @@ impl PyLayerInfoArray {
         2 + self.f.lock().unwrap().font.layer_names().len()
     }
     fn __getitem__(&self, key: &Bound<'_, PyAny>) -> PyResult<PyLayerInfo> {
+        crate::check_open(&self.f)?;
         let s = self.f.lock().unwrap();
         let index = layer_arg(&s.font, key)?;
         if index < 0 || index as usize >= 2 + s.font.layer_names().len() {
@@ -1209,7 +1212,37 @@ impl PyMath {
     fn clear(&self) {
         self.f.lock().unwrap().font.math = None;
     }
-    fn __getattr__(&self, name: &str) -> PyResult<i32> {
+    fn __getattr__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+        if let Some(base) = name.strip_suffix("DeviceTable") {
+            if !fontworks_core::tables::blank_math().constants.iter().any(|(n, _)| n == base) {
+                return Err(PyAttributeError::new_err(format!("no MATH device table {name}")));
+            }
+            return Ok(Py::new(py, PyDeviceTable { f: self.f.clone(), name: base.to_string() })?.into_any());
+        }
+        obj(py, self.constant(name)?)
+    }
+    fn __setattr__(&self, name: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {
+        if let Some(base) = name.strip_suffix("DeviceTable") {
+            let table = PyDeviceTable { f: self.f.clone(), name: base.to_string() };
+            if !fontworks_core::tables::blank_math().constants.iter().any(|(n, _)| n == base) {
+                return Err(PyAttributeError::new_err(format!("no MATH device table {name}")));
+            }
+            let entries: Vec<(i64, i64)> = if v.is_none() {
+                Vec::new()
+            } else if let Ok(d) = v.extract::<PyRef<PyDeviceTable>>() {
+                d.entries()
+            } else {
+                v.cast::<PyDict>()?.iter().map(|(k, x)| Ok((k.extract()?, if x.is_none() { 0 } else { x.extract()? }))).collect::<PyResult<_>>()?
+            };
+            table.store(entries);
+            return Ok(());
+        }
+        self.set_constant(name, v.extract()?)
+    }
+}
+
+impl PyMath {
+    fn constant(&self, name: &str) -> PyResult<i32> {
         let s = self.f.lock().unwrap();
         let blank = fontworks_core::tables::blank_math();
         let m = s.font.math.as_ref().unwrap_or(&blank);
@@ -1218,7 +1251,7 @@ impl PyMath {
         }
         m.constants.iter().find(|(n, _)| n == name).map(|c| c.1).ok_or_else(|| PyAttributeError::new_err(format!("no MATH constant {name}")))
     }
-    fn __setattr__(&self, name: &str, v: i32) -> PyResult<()> {
+    fn set_constant(&self, name: &str, v: i32) -> PyResult<()> {
         let mut s = self.f.lock().unwrap();
         let m = math_mut(&mut s.font);
         if name == "MinConnectorOverlap" {
@@ -1237,7 +1270,7 @@ impl PyMath {
 /// `glyph.mathKern`: the four corners' kerns as ((kern, height), ...).
 #[pyclass(name = "mathKern", module = "fontforge")]
 pub struct PyMathKern {
-    f: Shared,
+    pub f: Shared,
     name: String,
 }
 
@@ -1309,6 +1342,7 @@ impl PyCvt {
         self.f.lock().unwrap().font.programs.as_ref().map_or(0, |p| p.cvt.len())
     }
     fn __getitem__(&self, i: usize) -> PyResult<i16> {
+        crate::check_open(&self.f)?;
         self.f.lock().unwrap().font.programs.as_ref().and_then(|p| p.cvt.get(i).copied()).ok_or_else(|| PyIndexError::new_err("cvt index out of range"))
     }
     fn __setitem__(&self, i: usize, v: i16) -> PyResult<()> {
@@ -1321,8 +1355,10 @@ impl PyCvt {
         let v: Vec<i16> = self.f.lock().unwrap().font.programs.as_ref().map_or_else(Vec::new, |p| p.cvt.clone());
         Ok(PyList::new(py, v)?.call_method0("__iter__")?.unbind())
     }
-    fn __iadd__(&self, more: Vec<i16>) {
+    fn __iadd__(&self, more: Vec<i16>) -> PyResult<()> {
+        crate::check_open(&self.f)?;
         self.f.lock().unwrap().font.programs.get_or_insert_with(Default::default).cvt.extend(more);
+        Ok(())
     }
     /// The index of `value` in [low, high), or -1.
     #[pyo3(signature = (value, low = 0, high = None))]
@@ -1364,6 +1400,7 @@ impl PyPrivate {
 #[pymethods]
 impl PyPrivate {
     fn __getitem__(&self, py: Python<'_>, k: &str) -> PyResult<Py<PyAny>> {
+        crate::check_open(&self.f)?;
         let s = self.f.lock().unwrap();
         match PyPrivate::list(&s.font.info.ps, k) {
             Some(v) if !v.is_empty() => obj(py, PyTuple::new(py, v)?),
@@ -1372,6 +1409,7 @@ impl PyPrivate {
         }
     }
     fn __setitem__(&self, k: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {
+        crate::check_open(&self.f)?;
         let mut s = self.f.lock().unwrap();
         let mut info = s.font.info.clone();
         let nums = || -> PyResult<Vec<f32>> {
@@ -1785,4 +1823,83 @@ fn all_ink(f: &Font, i: usize) -> Vec<Contour> {
     fontworks_core::ops::decompose(f, &mut g);
     g.contours.extend(g.layers.values().flatten().cloned());
     g.contours
+}
+
+/// One MATH constant's device table: corrections by pixel size, kept in
+/// the font lib (FontForge's MathValueRecord device tables).
+#[pyclass(name = "mathDeviceTable", module = "fontforge")]
+pub struct PyDeviceTable {
+    pub f: Shared,
+    name: String,
+}
+
+impl PyDeviceTable {
+    fn lib_key(&self) -> String {
+        key(&format!("mathDevice.{}", self.name))
+    }
+    fn entries(&self) -> Vec<(i64, i64)> {
+        let s = self.f.lock().unwrap();
+        let mut v: Vec<(i64, i64)> = s.font.extra.lib.get(&self.lib_key()).and_then(Value::as_dictionary).map_or_else(Vec::new, |d| d.iter().filter_map(|(k, x)| Some((k.parse().ok()?, x.as_signed_integer()?))).collect());
+        v.sort();
+        v
+    }
+    fn store(&self, entries: Vec<(i64, i64)>) {
+        let d: plist::Dictionary = entries.into_iter().filter(|(_, v)| *v != 0).map(|(k, v)| (k.to_string(), Value::Integer(v.into()))).collect();
+        let mut s = self.f.lock().unwrap();
+        if d.is_empty() {
+            s.font.extra.lib.remove(&self.lib_key());
+        } else {
+            s.font.extra.lib.insert(self.lib_key(), Value::Dictionary(d));
+        }
+    }
+}
+
+#[pymethods]
+impl PyDeviceTable {
+    fn __getitem__(&self, ppem: i64) -> PyResult<i64> {
+        crate::check_open(&self.f)?;
+        Ok(self.entries().iter().find(|(k, _)| *k == ppem).map_or(0, |e| e.1))
+    }
+    fn __setitem__(&self, ppem: i64, v: &Bound<'_, PyAny>) -> PyResult<()> {
+        crate::check_open(&self.f)?;
+        let v: i64 = if v.is_none() { 0 } else { v.extract()? };
+        let mut e = self.entries();
+        e.retain(|(k, _)| *k != ppem);
+        e.push((ppem, v));
+        self.store(e);
+        Ok(())
+    }
+    fn __len__(&self) -> PyResult<usize> {
+        crate::check_open(&self.f)?;
+        Ok(self.entries().len())
+    }
+    fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::check_open(&self.f)?;
+        Ok(PyList::new(py, self.entries().into_iter().map(|e| e.0))?.call_method0("__iter__")?.unbind())
+    }
+    fn __contains__(&self, ppem: i64) -> bool {
+        self.entries().iter().any(|e| e.0 == ppem)
+    }
+    fn __richcmp__(&self, other: &Bound<'_, PyAny>, op: pyo3::basic::CompareOp) -> PyResult<Py<PyAny>> {
+        let py = other.py();
+        let theirs: Vec<(i64, i64)> = if let Ok(d) = other.extract::<PyRef<PyDeviceTable>>() {
+            d.entries()
+        } else if let Ok(d) = other.cast::<PyDict>() {
+            let mut v: Vec<(i64, i64)> = d.iter().map(|(k, x)| Ok((k.extract()?, x.extract()?))).collect::<PyResult<_>>()?;
+            v.retain(|e| e.1 != 0);
+            v.sort();
+            v
+        } else {
+            return Ok(py.NotImplemented());
+        };
+        let eq = self.entries() == theirs;
+        Ok(match op {
+            pyo3::basic::CompareOp::Eq => PyBool::new(py, eq).to_owned().into_any().unbind(),
+            pyo3::basic::CompareOp::Ne => PyBool::new(py, !eq).to_owned().into_any().unbind(),
+            _ => py.NotImplemented(),
+        })
+    }
+    fn __repr__(&self) -> String {
+        format!("{{{}}}", self.entries().iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", "))
+    }
 }

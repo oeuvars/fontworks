@@ -500,6 +500,7 @@ pub fn add_to(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<crate::api_glyph::PyMathKern>()?;
     m.add_class::<crate::api_glyph::PyCvt>()?;
     m.add_class::<crate::api_glyph::PyPrivate>()?;
+    m.add_class::<crate::api_glyph::PyDeviceTable>()?;
     ["splineCorner", "splineCurve", "splineHVCurve", "splineTangent"].iter().enumerate().try_for_each(|(i, n)| m.add(*n, i))?;
     m.add_function(wrap_pyfunction!(scriptFromUnicode, m)?)?;
     m.add_function(wrap_pyfunction!(hasSpiro, m)?)?;
