@@ -1,0 +1,89 @@
+//! One entry point for writing a font in any format, chosen from the file
+//! extension, as FontForge's `Generate()` and `font.generate()` do. Formats
+//! compiled by fontc go through a scratch UFO; the rest are written from
+//! the font directly. Bitmap formats use `bitmap_sizes` (pixels).
+
+use std::path::{Path, PathBuf};
+
+use crate::bitfonts::Strike;
+use crate::font::Font;
+
+/// Writes `font` to `path` in the format its extension names.
+pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), String> {
+    let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().to_lowercase());
+    let ext = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
+    let sizes = if bitmap_sizes.is_empty() { crate::bitmaps::STRIKES.to_vec() } else { bitmap_sizes.to_vec() };
+    let strikes = || sizes.iter().map(|&p| Strike::from_font(font, p)).collect::<Vec<_>>();
+    // A scratch UFO for the formats fontc compiles.
+    let ufo = || -> Result<(PathBuf, tempdir::Guard), String> {
+        let dir = std::env::temp_dir().join(format!("fontworks-generate-{}-{}", std::process::id(), name.replace('.', "_")));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let ufo = dir.join("font.ufo");
+        crate::save_ufo(font, &ufo).map_err(|e| e.to_string())?;
+        Ok((ufo, tempdir::Guard(dir)))
+    };
+    let ttf = || ufo().and_then(|(u, _g)| crate::export::compile_hinted(&u));
+    let bytes: Vec<u8> = match ext.as_str() {
+        "sfd" => crate::sfd::write(font).into_bytes(),
+        "ufo" | "ufo3" => return crate::save_ufo(font, path).map_err(|e| e.to_string()),
+        "ufo2" => return crate::save_ufo2(font, path).map_err(|e| e.to_string()),
+        "ttf" if name.ends_with(".strikes.ttf") => crate::ebdt::embed(&ttf()?, &strikes(), false, false)?,
+        "ttf" | "gai" => ttf()?,
+        "otf" => ufo().and_then(|(u, _g)| crate::cff_write::otf(&u))?,
+        "ttc" => crate::sfnt::collection(&[ttf()?])?,
+        "woff" => crate::sfnt::woff(&ttf()?)?,
+        "woff2" => ttf2woff2::encode(&ttf()?, ttf2woff2::BrotliQuality::default()).map_err(|e| e.to_string())?,
+        "cff" => ufo().and_then(|(u, _g)| crate::cff_write::bare(&u))?,
+        "svg" => crate::svgfont::save(font).into_bytes(),
+        "pfa" => crate::ps_write::type1(font, false),
+        "pfb" => crate::ps_write::type1(font, true),
+        "pt3" | "pf3" => crate::ps_write::type3(font),
+        "ps" => crate::ps_write::type0(font),
+        "cid" => crate::ps_write::cid(font),
+        "t42" => crate::ps_write::type42(font, &ttf()?, false)?,
+        "dfont" => crate::mac::write(font, crate::mac::MacOutput::SfntDfont, Some(&ttf()?), &[])?,
+        "bin" => crate::mac::write(font, crate::mac::MacOutput::SfntMacBinary, Some(&ttf()?), &[])?,
+        "otb" => crate::ebdt::embed(&ttf()?, &strikes(), false, true)?,
+        "bdf" => crate::bitfonts::to_bdf(&strikes()[0]).into_bytes(),
+        "pcf" => crate::pcf::write(&strikes()[0], &font.info.family),
+        "fnt" => crate::winfonts::fnt(&strikes()[0], &font.info.copyright, font.info.weight_class as u16, font.info.italic_angle != 0.0, None),
+        "fon" => crate::winfonts::fon(&strikes().iter().map(|s| crate::winfonts::fnt(s, &font.info.copyright, font.info.weight_class as u16, font.info.italic_angle != 0.0, None)).collect::<Vec<_>>()),
+        "pdb" => {
+            let ps = if font.info.postscript_name.is_empty() { font.info.family.clone() } else { font.info.postscript_name.clone() };
+            let s = strikes();
+            crate::palm::write(&ps, &s).or_else(|_| crate::palm::write(&ps, &s[..1]))?
+        }
+        "pdf" => crate::print::pdf(font, &crate::print::Sheet::FontDisplay { size: 18.0 }),
+        other => return Err(format!("no output format for .{other}")),
+    };
+    std::fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+mod tempdir {
+    /// Removes a scratch folder when dropped.
+    pub struct Guard(pub std::path::PathBuf);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_extension_writes_and_reopens() {
+        let font = crate::open(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fonts/Ambrosia.sfd")).unwrap();
+        let dir = std::env::temp_dir().join(format!("fontworks-test-{}-gen", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        ["sfd", "ufo", "ttf", "otf", "woff", "woff2", "svg", "pfa", "pfb", "pt3", "t42", "dfont", "cff"].iter().for_each(|ext| {
+            let file = dir.join(format!("A.{ext}"));
+            super::generate(&font, &file, &[]).unwrap_or_else(|e| panic!("{ext}: {e}"));
+            let back = crate::open(&file).unwrap_or_else(|e| panic!("{ext}: {e}"));
+            assert!(back.index_of_char('a').is_some(), "{ext}");
+        });
+        assert!(super::generate(&font, &dir.join("A.xyz"), &[]).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

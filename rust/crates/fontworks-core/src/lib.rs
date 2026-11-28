@@ -13,6 +13,7 @@ pub mod edit;
 pub mod encoding;
 pub mod export;
 pub mod family;
+pub mod generate;
 pub mod hinting;
 pub mod info;
 pub mod cff_write;

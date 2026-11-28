@@ -488,6 +488,31 @@ mod tests {
     const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fonts/");
 
     #[test]
+    fn sfd_written_reads_back() {
+        for src in [format!("{DIR}Caliban.sfd"), "/System/Library/Fonts/Supplemental/Times New Roman.ttf".to_string()] {
+            let font = crate::open(&src).unwrap();
+            let dir = std::env::temp_dir().join(format!("fontworks-test-{}-sfdw", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("W.sfd");
+            std::fs::write(&file, write(&font)).unwrap();
+            let back = load(&file).unwrap();
+            assert_eq!(back.glyphs.len(), font.glyphs.len(), "{src}");
+            let segs = |f: &Font, n: &str| -> Vec<String> {
+                let mut v: Vec<String> = f.outline(f.index_of(n).unwrap()).iter().filter(|e| !matches!(e, PathEl::MoveTo(..) | PathEl::Close)).map(|e| format!("{e:?}")).collect();
+                v.sort();
+                v
+            };
+            ["A", "a", "Aacute"].iter().filter(|n| font.index_of(n).is_some()).for_each(|n| {
+                assert_eq!(segs(&back, n), segs(&font, n), "{src} {n}");
+                assert_eq!(back.glyph(n).unwrap().advance, font.glyph(n).unwrap().advance);
+            });
+            assert_eq!(back.kerning.value("A", "V"), font.kerning.value("A", "V"), "{src}");
+            assert_eq!(back.info.family, font.info.family);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
     fn cid_sfd_subfonts_merge_in_cid_order_with_their_font_dicts() {
         let font = load(Path::new(&format!("{DIR}CidSample.sfd"))).unwrap();
         let cid = font.cid.as_ref().unwrap();
@@ -608,4 +633,103 @@ mod tests {
         assert_eq!(bin.vkerning.value("A.vert", "V.vert"), -246.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+use crate::outline::PathEl;
+
+/// Writes a FontForge `.sfd` (version 3): font names and metrics, every
+/// glyph with its outline (`m l c` splines, Order2 for quadratic fonts),
+/// references, stem hints, anchors and background layer, and kerning as
+/// `Kerns2` pairs (kerning classes expanded). The reader above reads it
+/// back.
+pub fn write(font: &Font) -> String {
+    let i = &font.info;
+    let quadratic = font.glyphs.iter().any(crate::edit::is_quadratic);
+    // The shortest decimal that reads back to the same value.
+    let fmt = |v: f32| if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") };
+    let ps = if i.postscript_name.is_empty() { format!("{}-{}", i.family, i.style).replace(' ', "") } else { i.postscript_name.clone() };
+    let mut o = String::from("SplineFontDB: 3.0\n");
+    o += &format!("FontName: {ps}\nFullName: {} {}\nFamilyName: {}\nWeight: {}\n", i.family, i.style, i.family, i.style);
+    if !i.copyright.is_empty() {
+        o += &format!("Copyright: {}\n", i.copyright.replace('\n', "\\n"));
+    }
+    let ascent = i.typo_ascender.round();
+    let descent = (i.units_per_em - ascent).round();
+    o += &format!("Version: {}\nItalicAngle: {}\nUnderlinePosition: {}\nUnderlineWidth: {}\nAscent: {}\nDescent: {}\n", i.version, fmt(i.italic_angle), fmt(-i.units_per_em / 10.0), fmt(i.units_per_em / 20.0), fmt(ascent), fmt(descent));
+    o += &format!("Order2: {}\nLayerCount: 2\nLayer: 0 {} \"Back\" 1\nLayer: 1 {} \"Fore\" 0\n", quadratic as u8, quadratic as u8, quadratic as u8);
+    o += &format!("OS2Version: 0\nOS2_WeightWidthSlopeOnly: 0\nOS2_UseTypoMetrics: 1\nPfmFamily: 17\nTTFWeight: {}\nTTFWidth: 5\n", i.weight_class.round());
+    o += &format!("HheadAscent: {}\nHheadDescent: {}\nOS2TypoAscent: {}\nOS2TypoDescent: {}\nOS2TypoLinegap: {}\nOS2WinAscent: {}\nOS2WinDescent: {}\n", fmt(i.hhea_ascender), fmt(i.hhea_descender), fmt(i.typo_ascender), fmt(i.typo_descender), fmt(i.typo_line_gap), fmt(i.win_ascent), fmt(i.win_descent));
+    if !i.ps.blue_values.is_empty() {
+        let arr = |v: &[f32]| v.iter().map(|x| fmt(*x)).collect::<Vec<_>>().join(" ");
+        o += &format!("BeginPrivate: 2\nBlueValues {} [{}]\nStdVW {} [{}]\nEndPrivate\n", arr(&i.ps.blue_values).len() + 2, arr(&i.ps.blue_values), i.ps.stem_snap_v.first().map_or(1, |v| fmt(*v).len() + 2), i.ps.stem_snap_v.first().map_or(String::new(), |v| fmt(*v)));
+    }
+    if let Some(c) = &font.cid {
+        o += &format!("CIDRegistry: {}\nCIDOrdering: {}\nCIDSupplement: {}\n", c.registry, c.ordering, c.supplement);
+    }
+    o += "Encoding: Original\nUnicodeInterp: none\nNameList: AGL For New Fonts\nDisplaySize: -48\nAntiAlias: 1\nFitToEm: 0\n";
+    let spline = |els: &[PathEl]| -> String {
+        let mut s = String::new();
+        els.iter().for_each(|e| match *e {
+            PathEl::MoveTo(x, y) => s += &format!("{} {} m 1\n", fmt(x), fmt(y)),
+            PathEl::LineTo(x, y) => s += &format!(" {} {} l 1\n", fmt(x), fmt(y)),
+            // Order2 splines repeat the one control point.
+            PathEl::QuadTo(a, b, x, y) => s += &format!(" {} {} {} {} {} {} c 0\n", fmt(a), fmt(b), fmt(a), fmt(b), fmt(x), fmt(y)),
+            PathEl::CubicTo(a, b, c, d, x, y) => s += &format!(" {} {} {} {} {} {} c 0\n", fmt(a), fmt(b), fmt(c), fmt(d), fmt(x), fmt(y)),
+            PathEl::Close => {}
+        });
+        s
+    };
+    // Kerning pairs by left glyph, groups expanded.
+    let groups = font.kerning.groups();
+    let members = |n: &str| groups.get(n).cloned().unwrap_or_else(|| vec![n.to_string()]);
+    let mut kerns: HashMap<String, Vec<(String, f32)>> = HashMap::new();
+    font.kerning.pairs().iter().for_each(|((l, r), v)| {
+        members(l).iter().for_each(|l| members(r).iter().for_each(|r| kerns.entry(l.clone()).or_default().push((r.clone(), *v))));
+    });
+    o += &format!("BeginChars: {} {}\n", font.glyphs.len(), font.glyphs.len());
+    font.glyphs.iter().enumerate().for_each(|(gid, g)| {
+        let uni = g.unicode().map_or(-1, |c| c as i64);
+        o += &format!("\nStartChar: {}\nEncoding: {gid} {uni} {gid}\nWidth: {}\n", g.name, fmt(g.advance));
+        if let Some(h) = g.height {
+            o += &format!("VWidth: {}\n", fmt(h));
+        }
+        o += "Flags: W\n";
+        let hints = |kind: &str, l: &[(f32, f32)]| if l.is_empty() { String::new() } else { format!("{kind}: {}\n", l.iter().map(|(a, w)| if *w < 0.0 { format!("{} {}G", fmt(*a), fmt(-w)) } else { format!("{} {}", fmt(*a), fmt(*w)) }).collect::<Vec<_>>().join(" ")) };
+        o += &hints("HStem", &g.stems.h);
+        o += &hints("VStem", &g.stems.v);
+        g.anchors.iter().for_each(|a| {
+            let (name, kind) = match a.name.strip_prefix('_') {
+                Some(n) => (n, "mark"),
+                None => (a.name.as_str(), "basechar"),
+            };
+            o += &format!("AnchorPoint: \"{name}\" {} {} {kind} 0\n", fmt(a.x), fmt(a.y));
+        });
+        o += "LayerCount: 2\n";
+        if !g.background.is_empty() {
+            o += "Back\nSplineSet\n";
+            o += &spline(&g.background.iter().flat_map(|c| c.path()).collect::<Vec<_>>());
+            o += "EndSplineSet\n";
+        }
+        o += "Fore\n";
+        if !g.contours.is_empty() {
+            o += "SplineSet\n";
+            o += &spline(&g.contours.iter().flat_map(|c| c.path()).collect::<Vec<_>>());
+            o += "EndSplineSet\n";
+        }
+        g.components.iter().for_each(|c| {
+            if let Some(t) = font.index_of(&c.base) {
+                let [a, b, cc, d, e, f] = c.transform;
+                o += &format!("Refer: {t} {} N {} {} {} {} {} {} 2\n", font.glyphs[t].unicode().map_or(-1, |u| u as i64), fmt(a), fmt(b), fmt(cc), fmt(d), fmt(e), fmt(f));
+            }
+        });
+        if let Some(list) = kerns.get(&g.name) {
+            let pairs: Vec<String> = list.iter().filter_map(|(r, v)| font.index_of(r).map(|t| format!("{t} {} \"kern\"", fmt(*v)))).collect();
+            if !pairs.is_empty() {
+                o += &format!("Kerns2: {}\n", pairs.join(" "));
+            }
+        }
+        o += "EndChar\n";
+    });
+    o += "EndChars\nEndSplineFont\n";
+    o
 }
