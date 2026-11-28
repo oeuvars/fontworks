@@ -24,11 +24,20 @@ pub enum Format {
     Ufo,
     Ufo2,
     SvgFont,
+    Pfa,
+    Pfb,
+    Type3,
+    Type0,
+    CidPs,
+    Type42,
+    Type42Cid,
+    MmPfa,
+    MmPfb,
     Bdf,
 }
 
 impl Format {
-    pub const ALL: [Format; 12] = [Format::Ttf, Format::Otf, Format::SymbolTtf, Format::Cff, Format::Ttc, Format::Woff, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Ufo2, Format::SvgFont, Format::Bdf];
+    pub const ALL: [Format; 21] = [Format::Ttf, Format::Otf, Format::SymbolTtf, Format::Cff, Format::Ttc, Format::Woff, Format::Woff2, Format::VariableTtf, Format::Ufo, Format::Ufo2, Format::SvgFont, Format::Pfa, Format::Pfb, Format::Type3, Format::Type0, Format::CidPs, Format::Type42, Format::Type42Cid, Format::MmPfa, Format::MmPfb, Format::Bdf];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -43,6 +52,15 @@ impl Format {
             Format::Ufo => "UFO 3",
             Format::Ufo2 => "UFO 2",
             Format::SvgFont => "SVG font",
+            Format::Pfa => "PostScript Type 1 (.pfa)",
+            Format::Pfb => "PostScript Type 1 (.pfb)",
+            Format::Type3 => "PostScript Type 3",
+            Format::Type0 => "PostScript Type 0",
+            Format::CidPs => "PostScript CID-keyed",
+            Format::Type42 => "PostScript Type 42",
+            Format::Type42Cid => "PostScript Type 42, CID",
+            Format::MmPfa => "Multiple Master (.pfa)",
+            Format::MmPfb => "Multiple Master (.pfb)",
             Format::Bdf => "Bitmap strikes (.bdf)",
         }
     }
@@ -79,6 +97,19 @@ fn file_name(family: &str, style: &str, ext: &str) -> String {
     format!("{}-{}.{ext}", clean(family), clean(style))
 }
 
+/// The file extension FontForge gives each PostScript output.
+fn ps_extension(f: Format) -> &'static str {
+    match f {
+        Format::Pfa => "pfa",
+        Format::Pfb => "pfb",
+        Format::Type3 => "pt3",
+        Format::Type0 => "ps",
+        Format::CidPs => "cid",
+        Format::Type42 => "t42",
+        _ => "t42cid",
+    }
+}
+
 /// `Family-Style-24.bdf` for one strike.
 fn strike_name(family: &str, style: &str, ppem: u16) -> String {
     file_name(family, style, "bdf").replace(".bdf", &format!("-{ppem}.bdf"))
@@ -110,6 +141,13 @@ pub fn planned_files(job: &Job) -> Vec<PathBuf> {
             Format::SymbolTtf => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ttf").replace(".ttf", "-Symbol.ttf")).collect(),
             Format::Cff => job.masters.iter().map(|m| file_name(&job.family, &m.style, "cff")).collect(),
             Format::SvgFont => job.masters.iter().map(|m| file_name(&job.family, &m.style, "svg")).collect(),
+            Format::Pfa | Format::Pfb | Format::Type3 | Format::Type0 | Format::CidPs | Format::Type42 | Format::Type42Cid => {
+                job.masters.iter().map(|m| file_name(&job.family, &m.style, ps_extension(*f))).collect()
+            }
+            Format::MmPfa | Format::MmPfb if job.designspace.is_some() => {
+                vec![format!("{}MM.{}", job.family.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>(), if *f == Format::MmPfa { "pfa" } else { "pfb" })]
+            }
+            Format::MmPfa | Format::MmPfb => Vec::new(),
             Format::Woff => job.masters.iter().map(|m| file_name(&job.family, &m.style, "woff")).collect(),
             Format::Ufo2 => job.masters.iter().map(|m| file_name(&job.family, &m.style, "ufo").replace(".ufo", "-UFO2.ufo")).collect(),
             Format::Ttc => vec![format!("{}.ttc", job.family.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>())],
@@ -172,6 +210,20 @@ pub fn run(job: &Job) -> Vec<Outcome> {
                     v.push(write(job.folder.join(file_name(&job.family, &m.style, "woff2")), woff));
                 }
             }
+            [Format::Pfa, Format::Pfb, Format::Type3, Format::Type0, Format::CidPs].into_iter().filter(|f| wants(*f)).for_each(|f| {
+                let bytes = crate::open(&m.ufo).map_err(|e| e.to_string()).map(|font| match f {
+                    Format::Pfa => crate::ps_write::type1(&font, false),
+                    Format::Pfb => crate::ps_write::type1(&font, true),
+                    Format::Type3 => crate::ps_write::type3(&font),
+                    Format::Type0 => crate::ps_write::type0(&font),
+                    _ => crate::ps_write::cid(&font),
+                });
+                v.push(write(job.folder.join(file_name(&job.family, &m.style, ps_extension(f))), bytes));
+            });
+            [Format::Type42, Format::Type42Cid].into_iter().filter(|f| wants(*f)).for_each(|f| {
+                let bytes = compile_hinted(&m.ufo).and_then(|ttf| crate::open(&m.ufo).map_err(|e| e.to_string()).and_then(|font| crate::ps_write::type42(&font, &ttf, f == Format::Type42Cid)));
+                v.push(write(job.folder.join(file_name(&job.family, &m.style, ps_extension(f))), bytes));
+            });
             if wants(Format::SvgFont) {
                 let svg = crate::open(&m.ufo).map(|f| crate::svgfont::save(&f).into_bytes()).map_err(|e| e.to_string());
                 v.push(write(job.folder.join(file_name(&job.family, &m.style, "svg")), svg));
@@ -205,6 +257,15 @@ pub fn run(job: &Job) -> Vec<Outcome> {
             v
         })
         .collect();
+    [Format::MmPfa, Format::MmPfb].into_iter().filter(|f| wants(*f)).for_each(|f| {
+        let Some(ds) = &job.designspace else { return };
+        let file = planned_files(&Job { formats: vec![f], ..job.clone() }).remove(0);
+        let bytes = crate::family::open_family(ds).map_err(|e| e.to_string()).and_then(|(family, fonts)| {
+            let mm = crate::ps_write::MultipleMaster::from_family(&family, &fonts)?;
+            crate::ps_write::multiple_master(&mm, f == Format::MmPfb)
+        });
+        out.push(write(file, bytes));
+    });
     if wants(Format::Ttc) {
         let file = planned_files(&Job { formats: vec![Format::Ttc], ..job.clone() }).remove(0);
         let fonts = job.masters.iter().map(|m| compile_hinted(&m.ufo)).collect::<Result<Vec<_>, _>>();
@@ -261,7 +322,7 @@ mod tests {
         assert!(woff.len() < ttf.len());
         // Every other format opens again with the same glyphs.
         let count = doc.font.glyphs.len();
-        ["Georgia-Regular.woff", "Georgia-Regular.otf", "Georgia-Regular-Symbol.ttf", "Georgia.ttc", "Georgia-Regular-UFO2.ufo", "Georgia-Regular.svg"].iter().for_each(|f| {
+        ["Georgia-Regular.woff", "Georgia-Regular.otf", "Georgia-Regular-Symbol.ttf", "Georgia.ttc", "Georgia-Regular-UFO2.ufo", "Georgia-Regular.svg", "Georgia-Regular.pfa", "Georgia-Regular.pfb"].iter().for_each(|f| {
             let back = crate::open(dir.join("out").join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
             assert_eq!(back.glyphs.len(), count, "{f}");
         });

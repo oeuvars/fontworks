@@ -16,7 +16,7 @@ kurbo = "0.13"
 linesweeper = "0.5"
 norad = "0.19"
 plist = "1"
-read-fonts = "0.47"
+read-fonts = { version = "0.47", features = ["type1"] }
 rhai = "1.27.0"
 roxmltree = "0.20"
 skrifa = "0.50"

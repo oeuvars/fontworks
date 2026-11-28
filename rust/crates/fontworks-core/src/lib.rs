@@ -20,6 +20,8 @@ pub mod layout;
 pub mod legacy;
 pub mod ops;
 pub mod problems;
+pub mod ps_procs;
+pub mod ps_write;
 pub mod pshints;
 pub mod script;
 mod font;
