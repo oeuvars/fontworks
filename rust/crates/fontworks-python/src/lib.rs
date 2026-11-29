@@ -1646,10 +1646,16 @@ impl PyFont {
     #[pyo3(signature = (*args))]
     fn glyphs(&self, py: Python<'_>, args: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
         // ("encoding") lists glyphs in slot order; the default is glyph order.
-        let by_encoding = args.get_item(0).ok().and_then(|a| a.extract::<String>().ok()).is_some_and(|a| a == "encoding");
+        let kind = args.get_item(0).ok().map(|a| a.extract::<String>()).transpose()?.unwrap_or_else(|| "GID".into());
+        let by_encoding = match kind.to_lowercase().as_str() {
+            "gid" => false,
+            "encoding" => true,
+            _ => return Err(pyo3::exceptions::PyTypeError::new_err("Unexpected type")),
+        };
         let names: Vec<String> = {
             let s = self.f.lock().unwrap();
-            let mut order: Vec<usize> = (0..s.font.glyphs.len()).collect();
+            // Only glyphs worth outputting (fontiter_iternextkey).
+            let mut order: Vec<usize> = (0..s.font.glyphs.len()).filter(|&i| s.font.worth_outputting(i)).collect();
             if by_encoding {
                 let slots = encoding_slots(&s.font);
                 order.sort_by_key(|i| slots[*i]);

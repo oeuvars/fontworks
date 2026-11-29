@@ -104,13 +104,13 @@ pub struct Problem {
 /// SplineSetReverse: reverses a closed contour and keeps its first point
 /// first.
 pub fn reverse_keeping_start(c: &mut Contour) {
-    let Some(first) = c.points.first().map(|p| (p.x, p.y)) else { return };
     let closed = c.is_closed();
+    let n = c.points.len();
     reverse(c);
-    if closed {
-        if let Some(k) = c.points.iter().position(|p| p.on_curve() && (p.x, p.y) == first) {
-            c.points.rotate_left(k);
-        }
+    // The old first point is now last; it starts the contour again (by
+    // place, as a contour can pass the same spot twice).
+    if closed && n > 1 {
+        c.points.rotate_right(1);
     }
 }
 

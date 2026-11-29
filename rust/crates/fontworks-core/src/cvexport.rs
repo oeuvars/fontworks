@@ -297,6 +297,15 @@ unsafe extern "C" {
     fn gmtime_r(t: *const i64, out: *mut CTm) -> *mut CTm;
 }
 
+/// The local time's offset from UTC at `t`, in seconds (localtime).
+pub(crate) fn local_offset(t: i64) -> i64 {
+    let mut c = CTm { tm_sec: 0, tm_min: 0, tm_hour: 0, tm_mday: 0, tm_mon: 0, tm_year: 0, tm_wday: 0, tm_yday: 0, tm_isdst: 0, tm_gmtoff: 0, tm_zone: std::ptr::null() };
+    unsafe {
+        localtime_r(&t, &mut c);
+    }
+    c.tm_gmtoff as i64
+}
+
 /// GetTime broken down as FontForge does: in UTC when SOURCE_DATE_EPOCH
 /// is set, local time otherwise.
 fn now_tm() -> Tm {

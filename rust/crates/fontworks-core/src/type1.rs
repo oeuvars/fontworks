@@ -87,61 +87,116 @@ impl Reader<'_> {
 }
 
 /// Runs charstrings into one glyph's outline.
+/// Every glyph but `.notdef` has its width set (PSCharStringToSplines).
+fn notdef_width(name: &str) -> std::collections::BTreeMap<String, plist::Value> {
+    let mut lib = std::collections::BTreeMap::new();
+    if name == ".notdef" {
+        lib.insert(format!("{}widthset", crate::ufo::ATTR_PREFIX), plist::Value::Boolean(false));
+    }
+    lib
+}
+
+/// HintCleanup (autohint.c): a negative width runs back from its start
+/// and makes a ghost (kept here with its width negative); then the hints
+/// sort by start and width, and exact repeats go.
+fn hint_cleanup(raw: &[(f64, f64)]) -> Vec<(f32, f32)> {
+    let mut list: Vec<(f64, f64, bool)> = raw.iter().map(|&(s, w)| if w < 0.0 { (s + w, -w, true) } else { (s, w, false) }).collect();
+    list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    list.dedup_by(|b, a| a.0 == b.0 && a.1 == b.1);
+    list.into_iter().map(|(s, w, ghost)| (s as f32, if ghost { -w as f32 } else { w as f32 })).collect()
+}
+
+/// The current point after each step, to 1/1024 as psread.c keeps it.
+fn trim(v: f64) -> f64 {
+    (v * 1024.0).round_ties_even() / 1024.0
+}
+
 struct Machine<'a> {
     subrs: &'a [Vec<u8>],
-    stack: Vec<f32>,
-    ps: Vec<f32>,
-    x: f32,
-    y: f32,
-    advance: f32,
+    stack: Vec<f64>,
+    ps: Vec<f64>,
+    x: f64,
+    y: f64,
+    advance: f64,
     contours: Vec<Contour>,
     current: Vec<Point>,
-    flex: Option<Vec<(f32, f32)>>,
-    seac: Option<(f32, f32, f32, usize, usize)>,
-    stems: crate::pshints::Stems,
+    flex: Option<Vec<(f64, f64)>>,
+    seac: Option<(f64, f64, f64, usize, usize)>,
+    /// Hints as the charstring gives them, before HintCleanup.
+    raw_h: Vec<(f64, f64)>,
+    raw_v: Vec<(f64, f64)>,
     /// Left sidebearing point from `hsbw`/`sbw`; vstems are relative to it.
-    lsb: f32,
+    lsb: f64,
     ops: usize,
 }
 
 impl Machine<'_> {
-    fn finish(&mut self) {
+    /// Ends the path; `closepath` (psread.c) closes it: a last point within
+    /// .05 of the first is dropped, the control before it moved by the
+    /// difference, else a line closes it. A path never closed stays open,
+    /// and a moveto alone is a path of its one point.
+    fn finish(&mut self, closed: bool) {
         let mut pts = std::mem::take(&mut self.current);
-        if pts.len() < 2 {
+        if pts.is_empty() {
             return;
         }
-        let last = pts[pts.len() - 1];
-        if (pts[0].x - last.x).abs() < 0.01 && (pts[0].y - last.y).abs() < 0.01 {
-            pts.pop();
-            pts[0].typ = last.typ;
-        } else {
-            pts[0].typ = PointType::Line;
+        if closed && pts.len() > 1 {
+            let (first, last) = (pts[0], pts[pts.len() - 1]);
+            if (first.x as f64 - last.x as f64).abs() <= 0.05 && (first.y as f64 - last.y as f64).abs() <= 0.05 {
+                pts.pop();
+                let n = pts.len();
+                if n > 1 && !pts[n - 1].on_curve() {
+                    pts[n - 1].x += first.x - last.x;
+                    pts[n - 1].y += first.y - last.y;
+                }
+                pts[0].typ = last.typ;
+            } else {
+                pts[0].typ = PointType::Line;
+            }
         }
         self.contours.push(Contour { points: pts });
     }
 
-    fn line(&mut self, dx: f32, dy: f32) {
-        self.x += dx;
-        self.y += dy;
-        self.current.push(Point::new(self.x, self.y, PointType::Line));
+    fn line(&mut self, dx: f64, dy: f64) {
+        (self.x, self.y) = (trim(self.x + dx), trim(self.y + dy));
+        self.current.push(Point::new(self.x as f32, self.y as f32, PointType::Line));
     }
 
-    fn curve(&mut self, d: [f32; 6]) {
-        let (x1, y1) = (self.x + d[0], self.y + d[1]);
-        let (x2, y2) = (x1 + d[2], y1 + d[3]);
-        (self.x, self.y) = (x2 + d[4], y2 + d[5]);
-        self.current.extend([Point::new(x1, y1, PointType::OffCurve), Point::new(x2, y2, PointType::OffCurve), Point::new(self.x, self.y, PointType::Curve)]);
+    fn curve(&mut self, d: [f64; 6]) {
+        let (x0, y0) = (self.x, self.y);
+        let (x1, y1) = (trim(self.x + d[0]), trim(self.y + d[1]));
+        let (x2, y2) = (trim(x1 + d[2]), trim(y1 + d[3]));
+        (self.x, self.y) = (trim(x2 + d[4]), trim(y2 + d[5]));
+        // Controls on their own points make a line (nonextcp, noprevcp).
+        if (x1, y1) == (x0, y0) && (x2, y2) == (self.x, self.y) {
+            self.current.push(Point::new(self.x as f32, self.y as f32, PointType::Line));
+            return;
+        }
+        self.current.extend([Point::new(x1 as f32, y1 as f32, PointType::OffCurve), Point::new(x2 as f32, y2 as f32, PointType::OffCurve), Point::new(self.x as f32, self.y as f32, PointType::Curve)]);
     }
 
-    fn move_to(&mut self, dx: f32, dy: f32) {
-        self.x += dx;
-        self.y += dy;
+    /// A curve to `to` from `from`; controls on their own points make a
+    /// line (nonextcp, noprevcp).
+    fn curve_to(&mut self, from: Option<(f64, f64)>, c1: (f64, f64), c2: (f64, f64), to: (f64, f64)) {
+        if from == Some(c1) && c2 == to {
+            self.current.push(Point::new(to.0 as f32, to.1 as f32, PointType::Line));
+            return;
+        }
+        self.current.extend([
+            Point::new(c1.0 as f32, c1.1 as f32, PointType::OffCurve),
+            Point::new(c2.0 as f32, c2.1 as f32, PointType::OffCurve),
+            Point::new(to.0 as f32, to.1 as f32, PointType::Curve),
+        ]);
+    }
+
+    fn move_to(&mut self, dx: f64, dy: f64) {
+        (self.x, self.y) = (trim(self.x + dx), trim(self.y + dy));
         if let Some(points) = &mut self.flex {
             points.push((self.x, self.y));
             return;
         }
-        self.finish();
-        self.current.push(Point::new(self.x, self.y, PointType::Move));
+        self.finish(false);
+        self.current.push(Point::new(self.x as f32, self.y as f32, PointType::Move));
     }
 
     /// Returns true at `endchar` or `seac`.
@@ -166,7 +221,7 @@ impl Machine<'_> {
                     247..=254 => 1,
                     _ => 4,
                 };
-                self.stack.push(n as f32);
+                self.stack.push(n as f64);
                 continue;
             }
             let op = if v == 12 {
@@ -178,16 +233,18 @@ impl Machine<'_> {
             let s = std::mem::take(&mut self.stack);
             let a = |k: usize| s.get(k).copied().unwrap_or(0.0);
             match op {
+                // lsidebearing is an int16 in FontForge (truncated); the
+                // current point keeps the exact value.
                 13 => {
-                    (self.x, self.y, self.advance, self.lsb) = (a(0), 0.0, a(1), a(0));
+                    (self.x, self.y, self.advance, self.lsb) = (a(0), 0.0, a(1), a(0).trunc());
                 }
                 107 => {
-                    (self.x, self.y, self.advance, self.lsb) = (a(0), a(1), a(2), a(0));
+                    (self.x, self.y, self.advance, self.lsb) = (a(0), a(1), a(2), a(0).trunc());
                 }
-                1 => self.stems.add(true, a(0), a(1)),
-                3 => self.stems.add(false, self.lsb + a(0), a(1)),
-                102 => (0..3).for_each(|k| self.stems.add(true, a(2 * k), a(2 * k + 1))),
-                101 => (0..3).for_each(|k| self.stems.add(false, self.lsb + a(2 * k), a(2 * k + 1))),
+                1 => self.raw_h.push((a(0), a(1))),
+                3 => self.raw_v.push((self.lsb + a(0), a(1))),
+                102 => (0..3).for_each(|k| self.raw_h.push((a(2 * k), a(2 * k + 1)))),
+                101 => (0..3).for_each(|k| self.raw_v.push((self.lsb + a(2 * k), a(2 * k + 1)))),
                 21 => self.move_to(a(0), a(1)),
                 22 => self.move_to(a(0), 0.0),
                 4 => self.move_to(0.0, a(0)),
@@ -197,7 +254,7 @@ impl Machine<'_> {
                 8 => self.curve([a(0), a(1), a(2), a(3), a(4), a(5)]),
                 30 => self.curve([0.0, a(0), a(1), a(2), a(3), 0.0]),
                 31 => self.curve([a(0), 0.0, a(1), a(2), 0.0, a(3)]),
-                9 => self.finish(),
+                9 => self.finish(true),
                 10 => {
                     let n = s.last().copied().unwrap_or(-1.0);
                     self.stack = s[..s.len().saturating_sub(1)].to_vec();
@@ -212,7 +269,7 @@ impl Machine<'_> {
                     return false;
                 }
                 14 => {
-                    self.finish();
+                    self.finish(false);
                     return true;
                 }
                 106 => {
@@ -239,16 +296,11 @@ impl Machine<'_> {
                             let points = self.flex.take().unwrap_or_default();
                             if points.len() == 7 {
                                 let p = &points[1..];
-                                self.current.extend([
-                                    Point::new(p[0].0, p[0].1, PointType::OffCurve),
-                                    Point::new(p[1].0, p[1].1, PointType::OffCurve),
-                                    Point::new(p[2].0, p[2].1, PointType::Curve),
-                                    Point::new(p[3].0, p[3].1, PointType::OffCurve),
-                                    Point::new(p[4].0, p[4].1, PointType::OffCurve),
-                                    Point::new(p[5].0, p[5].1, PointType::Curve),
-                                ]);
+                                let start = self.current.iter().rev().find(|q| q.on_curve()).map(|q| (q.x as f64, q.y as f64));
+                                self.curve_to(start, p[0], p[1], p[2]);
+                                self.curve_to(Some(p[2]), p[3], p[4], p[5]);
                             } else {
-                                points.iter().skip(1).for_each(|&(x, y)| self.current.push(Point::new(x, y, PointType::Line)));
+                                points.iter().skip(1).for_each(|&(x, y)| self.current.push(Point::new(x as f32, y as f32, PointType::Line)));
                             }
                             self.ps = vec![self.y, self.x];
                         }
@@ -339,9 +391,9 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
     let glyphs: Vec<Glyph> = programs
         .iter()
         .map(|(name, code)| {
-            let mut m = Machine { subrs: &subrs, stack: Vec::new(), ps: Vec::new(), x: 0.0, y: 0.0, advance: 0.0, contours: Vec::new(), current: Vec::new(), flex: None, seac: None, stems: Default::default(), lsb: 0.0, ops: 0 };
+            let mut m = Machine { subrs: &subrs, stack: Vec::new(), ps: Vec::new(), x: 0.0, y: 0.0, advance: 0.0, contours: Vec::new(), current: Vec::new(), flex: None, seac: None, raw_h: Vec::new(), raw_v: Vec::new(), lsb: 0.0, ops: 0 };
             m.run(code, 0);
-            m.finish();
+            m.finish(false);
             // seac draws a StandardEncoding base and accent, the accent's
             // origin at (adx - (asb - lsb), ady), lsb being this glyph's
             // left sidebearing (psread.c).
@@ -349,15 +401,16 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
             let components = m.seac.map_or(Vec::new(), |(asb, adx, ady, base, accent)| {
                 [(base, 0.0, 0.0), (accent, adx - (asb - lsb), ady)]
                     .into_iter()
-                    .filter_map(|(code, dx, dy)| Some(Component { base: crate::agl::standard_encoding(code)?.to_string(), transform: [1.0, 0.0, 0.0, 1.0, dx, dy] }))
+                    .filter_map(|(code, dx, dy)| Some(Component { base: crate::agl::standard_encoding(code)?.to_string(), transform: [1.0, 0.0, 0.0, 1.0, dx as f32, dy as f32] }))
                     .collect()
             });
-            Glyph { name: name.clone(), unicodes: crate::agl::unicode(name).into_iter().collect(), advance: m.advance, contours: {
+            // The width is an int16 in FontForge: C truncates it.
+            Glyph { name: name.clone(), unicodes: crate::agl::unicode(name).into_iter().collect(), advance: m.advance.trunc() as f32, contours: {
                 // FontForge reverses PostScript outlines to its TrueType direction (psread.c).
                 let mut cs = m.contours;
                 cs.iter_mut().for_each(crate::problems::reverse_keeping_start);
                 cs
-            }, components, stems: m.stems, ..Default::default() }
+            }, components, stems: crate::pshints::Stems { h: hint_cleanup(&m.raw_h), v: hint_cleanup(&m.raw_v) }, lib: notdef_width(name), ..Default::default() }
         })
         .collect();
 
