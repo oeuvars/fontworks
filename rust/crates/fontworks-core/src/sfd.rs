@@ -751,7 +751,15 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     // running count when it is missing or 65535 ("don't know"), and the
     // end of the font when the position is already taken.
     {
-        let (mut counter, mut count) = (0usize, 0usize);
+        // glyphcnt starts at BeginChars' second number plus one (the
+        // highest glyph saved), else its first.
+        let begin: Vec<i64> = lines.iter().find_map(|l| l.strip_prefix("BeginChars:")).map_or(Vec::new(), |r| r.split_whitespace().filter_map(|t| t.parse().ok()).collect());
+        let realcnt = match begin.as_slice() {
+            [_, n, ..] if *n != -1 => (*n + 1).max(0) as usize,
+            [c, ..] => (*c).max(0) as usize,
+            _ => 0,
+        };
+        let (mut counter, mut count) = (0usize, realcnt);
         let mut taken: std::collections::HashSet<usize> = std::collections::HashSet::new();
         raws.iter_mut().for_each(|r| {
             let mut p = match r.orig {

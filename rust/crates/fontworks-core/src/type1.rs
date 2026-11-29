@@ -467,6 +467,8 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
         h += "EndPrivate\n";
     }
     let mut font = crate::sfd::parse_header(&h, path)?;
+    // The header alone has no glyphs, which an SFD reads as a bitmap font.
+    font.extra.lib.remove(&format!("{}onlybitmaps", crate::ufo::ATTR_PREFIX));
     // The encoding's map: each glyph at the first slot naming it, the rest
     // after the 256 (_SplineFontFromType1).
     let slot_key = format!("{}slot", crate::ufo::ATTR_PREFIX);
