@@ -181,6 +181,19 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
         PathBuf::from(String::from_utf8_lossy(&out).into_owned())
     });
     let path = url.as_deref().unwrap_or(path.as_ref());
+    // "fonts.ttc(Face Name)" or "fonts.ttc(2)" picks one face of a
+    // collection, matched against each face's full name (PickTTFFont).
+    if !path.exists() && let Some((base, key)) = path.to_string_lossy().strip_suffix(')').and_then(|p| p.rsplit_once('(')).map(|(b, k)| (PathBuf::from(b), k.to_string())) && base.is_file() {
+        let data = sfnt::unwrap(std::fs::read(&base)?).map_err(|e| LoadError::Io(std::io::Error::other(e)))?;
+        if !data.starts_with(b"ttcf") {
+            return open(&base);
+        }
+        let file = read_fonts::FileRef::new(&data)?;
+        let names: Vec<Option<String>> = file.fonts().map(|f| f.ok().and_then(|f| face_name(&f))).collect();
+        let index = names.iter().rposition(|n| n.as_deref() == Some(key.as_str())).or_else(|| key.parse::<usize>().ok().filter(|i| *i < names.len()));
+        let index = index.ok_or_else(|| LoadError::Io(std::io::Error::other(format!("{key} is not in font file"))))?;
+        return open_collection_face(&base, &data, index as u32);
+    }
     // A zip archive: FontForge opens the first font inside it.
     if path.is_file() && std::fs::File::open(path).ok().and_then(|mut f| {
         let mut m = [0u8; 4];
@@ -231,7 +244,7 @@ pub fn open(path: impl AsRef<Path>) -> Result<Font, LoadError> {
         ps_read::cff(path, &std::fs::read(path)?)
     } else if ext == "pmf" || ext == "gz" && path.to_string_lossy().ends_with(".pmf.gz") {
         pcf::load(path)
-    } else if !["ttf", "otf", "ttc", "otc", "gai", "otb", "woff", "woff2", ""].contains(&ext.as_str()) && let Some(kind) = sniff(path) {
+    } else if !["ttf", "otf", "ttc", "otc", "gai", "otb", "woff", "woff2"].contains(&ext.as_str()) && let Some(kind) = sniff(path).filter(|k| *k != "sfnt") {
         open_sniffed(path, kind)
     } else {
         let data = sfnt::unwrap(std::fs::read(path)?).map_err(|e| LoadError::Io(std::io::Error::other(e)))?;
@@ -290,6 +303,18 @@ fn open_collection_face(path: &Path, data: &[u8], index: u32) -> Result<Font, Lo
     font.path = path.with_file_name(format!("{stem}-{index}.{}", if cff { "otf" } else { "ttf" }));
     font.collection = Some((path.to_path_buf(), count));
     Ok(font)
+}
+
+/// A face's full name, else its family (TTFGetFontName).
+fn face_name(face: &read_fonts::FontRef) -> Option<String> {
+    use read_fonts::TableProvider;
+    let name = face.name().ok()?;
+    let find = |id: u16| {
+        let records = name.name_record();
+        let pick = records.iter().filter(|r| r.name_id().to_u16() == id).max_by_key(|r| (r.platform_id() == 3, r.language_id() == 0x409))?;
+        pick.string(name.string_data()).ok().map(|s| s.to_string())
+    };
+    find(4).or_else(|| find(1))
 }
 
 /// Face `index` (from 0) of a `.ttc`/`.otc` collection.

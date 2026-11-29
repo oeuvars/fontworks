@@ -1002,9 +1002,67 @@ impl PyFont {
         })
     }
     #[pyo3(signature = (lookup, subtable, kind, rule, after = None, **kw))]
-    fn addContextualSubtable(&self, lookup: String, subtable: String, kind: String, rule: String, after: Option<String>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
-        let get = |k: &str| -> PyResult<Vec<Vec<String>>> { kw.and_then(|d| d.get_item(k).ok().flatten()).map_or(Ok(Vec::new()), |v| classes(&v)) };
-        let ctx = Context { format: kind, rule, back: get("bclasses")?, classes: get("mclasses")?, ahead: get("fclasses")? };
+    fn addContextualSubtable(&self, lookup: String, subtable: String, kind: String, rule: &Bound<'_, PyAny>, after: Option<String>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let kw_item = |k: &str| kw.and_then(|d| d.get_item(k).ok().flatten()).filter(|v| !v.is_none());
+        let get = |k: &str| -> PyResult<Vec<Vec<String>>> { kw_item(k).map_or(Ok(Vec::new()), |v| classes(&v)) };
+        let (lk_kind, chain) = {
+            let s = self.f.lock().unwrap();
+            let lk = s.font.lookups.iter().find(|l| l.name == lookup).ok_or_else(|| PyKeyError::new_err(format!("no lookup named {lookup}")))?;
+            (lk.kind.clone(), lk.kind.ends_with("contextchain") || lk.kind == "gsub_reversecchain")
+        };
+        let te = |m: String| Err(PyTypeError::new_err(m));
+        if !["glyph", "class", "coverage", "reversecoverage"].contains(&kind.as_str()) {
+            return te(format!("Bad format, {kind}, for contextual lookup (must be one of \"glyph\", \"class\" or \"coverage\" (or, rarely, \"reversecoverage\"))"));
+        }
+        if !lk_kind.contains("context") && lk_kind != "gsub_reversecchain" {
+            return te(format!("The lookup, {lookup}, may not contain a contextual subtable.\nUse addLookupSubtable() instead"));
+        }
+        if lk_kind == "gsub_reversecchain" && kind != "reversecoverage" {
+            return te(format!("Bad format, {kind}, for reverse context chaining lookup (must be \"reversecoverage\")"));
+        }
+        if lk_kind != "gsub_reversecchain" && kind == "reversecoverage" {
+            return te(format!("Bad format, {kind}, for this lookup (must be one of \"glyph\", \"class\" or \"coverage\")"));
+        }
+        // A string or a sequence of strings, one rule each.
+        let rules: Vec<String> = if let Ok(r) = rule.cast::<pyo3::types::PyString>() {
+            vec![r.to_cow()?.into_owned()]
+        } else {
+            let seq = rule.cast::<pyo3::types::PySequence>().map_err(|_| PyTypeError::new_err("rule must be a string or a sequence of strings"))?;
+            let n = seq.len()?;
+            if n == 0 {
+                return Err(PyValueError::new_err("rule sequence may not be empty"));
+            }
+            if n > 0xffff {
+                return Err(pyo3::exceptions::PyOverflowError::new_err("too many contextual rules in one subtable"));
+            }
+            (0..n).map(|i| seq.get_item(i).and_then(|r| r.cast::<pyo3::types::PyString>().map_err(|_| PyTypeError::new_err(format!("rule {i} must be a string"))).and_then(|r| Ok(r.to_cow()?.into_owned())))).collect::<PyResult<_>>()?
+        };
+        if rules.len() > 1 && (kind == "coverage" || kind == "reversecoverage") {
+            return te("multiple contextual rules are only supported for glyph or class subtables".into());
+        }
+        let (has_m, has_b, has_f) = (kw_item("mclasses").is_some(), kw_item("bclasses").is_some(), kw_item("fclasses").is_some());
+        if kind == "class" && !has_m {
+            return te("When using the class format, you must specify some classes".into());
+        }
+        if kind != "class" && (has_m || has_b || has_f) {
+            return te("When not using the class format, you may not specify any classes".into());
+        }
+        if !chain && (has_b || has_f) {
+            return te("You may only specify backtracking or forward-looking classes when building a contextual chaining lookup (this one is merely contextual).".into());
+        }
+        let ctx = Context { format: kind, rule: String::new(), back: get("bclasses")?, classes: get("mclasses")?, ahead: get("fclasses")? };
+        // Each rule is checked as FPSTRule_From_Str parses it.
+        {
+            let s = self.f.lock().unwrap();
+            for (i, r) in rules.iter().enumerate() {
+                match check_context_rule(&s.font, &lk_kind, &ctx, r) {
+                    Err(m) => return te(format!("Error in rule {i}: \"{m}\"")),
+                    Ok(Some(w)) => eprintln!("Warning in rule {i}: \"{w}\""),
+                    Ok(None) => {}
+                }
+            }
+        }
+        let ctx = Context { rule: rules.join(";\n"), ..ctx };
         self.addLookupSubtable(lookup, subtable.clone(), after)?;
         self.subtable(&subtable, |lk, s| {
             lk.subtables[s].context = Some(ctx);
@@ -1676,4 +1734,168 @@ fn style_set_names(v: &Bound<'_, PyAny>) -> PyResult<Vec<Value>> {
         out.push((lang_id, tag, value, label));
     }
     Ok(out.into_iter().map(|(l, t, v, _)| Value::Array(vec![Value::Integer(l.into()), Value::String(t), v])).collect())
+}
+
+/// FontForge's FPSTRule_From_Str checks on one contextual rule in its text
+/// form: an error message, or a warning, or nothing.
+fn check_context_rule(font: &fontworks_core::Font, kind: &str, ctx: &Context, line: &str) -> Result<Option<String>, String> {
+    let chain = kind.ends_with("contextchain") || kind == "gsub_reversecchain";
+    let gpos = kind.starts_with("gpos");
+    let (format, reverse) = (ctx.format.as_str(), ctx.format == "reversecoverage");
+    let at = |s: &str| s.chars().take(20).collect::<String>();
+    // Entities: (text, has lookups, has replacements).
+    let mut parsed: Vec<(String, bool, bool)> = Vec::new();
+    let (mut first, mut last): (Option<usize>, Option<usize>) = (None, None);
+    let (mut replacing, mut any_lookup) = (0, false);
+    let b = line.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let rest = &line[i..];
+        if b[i] == b'|' {
+            if !chain {
+                return Err(format!("Separation marks only meaningful in contextual chaining lookups, starting at: {}...", at(rest)));
+            }
+            if first.is_none() {
+                first = Some(parsed.len());
+            } else if last.is_none() {
+                last = Some(parsed.len().wrapping_sub(1));
+            } else {
+                return Err(format!("Too many separation marks, starting at: {}...", at(rest)));
+            }
+            i += 1;
+            continue;
+        }
+        let entity: String;
+        if b[i] == b'[' {
+            if format != "coverage" && !reverse {
+                return Err(format!("A coverage table was found in a glyph or class based contextual lookup, starting at: {}...", at(rest)));
+            }
+            let Some(e) = rest.find(']') else { return Err(format!("Unterminated coverage table, starting at: {}...", at(rest))) };
+            entity = rest[1..e].to_string();
+            i += e + 1;
+            if replacing == 1 {
+                replacing = 2;
+                let Some(prev) = parsed.last_mut() else { return Err(format!("Replacements must follow the coverage table to which they apply: {}", rest)) };
+                let (rc, ec) = (entity.split_whitespace().count(), prev.0.split_whitespace().count());
+                if !(rc == ec || rc == 1 && ec > 1) {
+                    return Err(format!("There must be as many replacement glyphs as there are match glyphs: {} => {}", prev.0, entity));
+                }
+                prev.2 = true;
+                continue;
+            }
+        } else if rest.starts_with("=>") {
+            if !reverse {
+                return Err(format!("No replacement lists may be specified in this contextual lookup, use a nested lookup instead, starting at: {}...", at(rest)));
+            }
+            if replacing != 0 {
+                return Err(format!("Only one replacement list may be specified in a reverse contextual chaining lookup, starting at: {}...", at(rest)));
+            }
+            replacing = 1;
+            i += 2;
+            continue;
+        } else if b[i] == b'@' || b[i] == b'<' {
+            if reverse {
+                return Err(format!("No lookups may be specified in a reverse contextual lookup (use a replacement list instead), starting at: {}...", at(rest)));
+            }
+            let open = if b[i] == b'@' {
+                let t = rest[1..].trim_start();
+                if !t.starts_with('<') {
+                    return Err(format!("A lookup invocation must be started by the sequence '@<' and ended with '>', starting at: {}...", at(rest)));
+                }
+                rest.len() - t.len() + 1
+            } else {
+                1
+            };
+            let Some(close) = rest[open..].find('>') else { return Err(format!("Unterminated lookup invocation, starting at: {}...", at(&rest[open - 1..]))) };
+            let name = &rest[open..open + close];
+            match font.lookups.iter().find(|l| l.name == name) {
+                None => return Err(format!("Unknown lookup: {name}")),
+                Some(l) if l.kind.starts_with("gpos") != gpos => {
+                    return Err(if gpos { format!("GSUB lookup referred to in this GPOS contextual lookup: {name}") } else { format!("GPOS lookup referred to in this GSUB contextual lookup: {name}") })
+                }
+                _ if parsed.is_empty() => return Err(format!("Lookups must follow the glyph, class or coverage table to which they apply: {name}")),
+                _ => {}
+            }
+            parsed.last_mut().unwrap().1 = true;
+            any_lookup = true;
+            if first.is_none() {
+                first = Some(parsed.len() - 1);
+            }
+            i += open + close + 1;
+            continue;
+        } else {
+            let end = rest.find(|c: char| c.is_ascii_whitespace() || c == '@' || c == '<' || c == '[').unwrap_or(rest.len());
+            entity = rest[..end].to_string();
+            i += end;
+        }
+        if replacing == 2 {
+            replacing = 3;
+        } else {
+            parsed.push((entity, false, false));
+        }
+    }
+    if parsed.is_empty() {
+        return Err("Empty rule".into());
+    }
+    let mut warning = None;
+    if replacing == 0 && !any_lookup {
+        if reverse {
+            return Err("A reverse contextual chaining lookup must have a set of replacement glyphs somewhere".into());
+        }
+        warning = Some("This contextual rule applies no lookups.".to_string());
+    }
+    let cnt = parsed.len();
+    let (mut first, mut last) = (first.map(|f| f as isize).unwrap_or(-1), last.map(|l| l as isize).unwrap_or(-1));
+    for (k, (_, lookups, replacements)) in parsed.iter().enumerate() {
+        let k = k as isize;
+        if *lookups {
+            last = last.max(k);
+            if first == -1 {
+                first = k;
+            }
+        }
+        if *replacements {
+            if (first != -1 && first != k) || (last != -1 && last != k) {
+                return Err("A reverse contextual chaining lookup can only match one coverage table directly".into());
+            }
+            first = k;
+            last = k;
+        }
+    }
+    if !chain {
+        first = 0;
+        last = cnt as isize - 1;
+    }
+    if first == -1 {
+        first = 0;
+    }
+    if last == -1 {
+        last = cnt as isize - 1;
+    }
+    let has = |n: &str| font.glyphs.iter().any(|g| g.name == n);
+    match format {
+        "class" => {
+            for (k, (e, _, _)) in parsed.iter().enumerate() {
+                let k = k as isize;
+                let (count, side) = if k < first { (ctx.back.len(), "backtracking") } else if k <= last { (ctx.classes.len(), "matching") } else { (ctx.ahead.len(), "forward") };
+                if !e.parse::<usize>().is_ok_and(|v| v < count) {
+                    return Err(format!("{e} is not a class name for the {side} classes."));
+                }
+            }
+        }
+        _ => {
+            if let Some(missing) = parsed.iter().flat_map(|(e, _, _)| e.split_whitespace()).find(|n| !has(n)) {
+                if warning.is_none() {
+                    warning = Some(format!("There is no glyph named \"{missing}\" in the font."));
+                }
+            }
+        }
+    }
+    Ok(warning)
 }

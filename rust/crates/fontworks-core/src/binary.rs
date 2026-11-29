@@ -172,12 +172,17 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         return Ok(bitmap_font);
     }
     let layout = crate::ot_read::lookups(&font, &names);
+    // FontForge's full name is the name table's (ID 4).
+    let full_name = name(4);
     let pfed = font.table_data(read_fonts::types::Tag::new(b"PfEd")).map(|d| d.as_bytes().to_vec());
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning);
     embedded.into_iter().for_each(|s| {
         font.strikes.insert(s.ppem, s.glyphs.into_iter().map(|(n, _, b)| (n, b)).collect());
     });
     font.vkerning = vkerning;
+    if let Some(full) = full_name {
+        font.extra.lib.insert(format!("{}fullname", crate::ufo::ATTR_PREFIX), plist::Value::String(full));
+    }
     font.programs = programs;
     font.glyphs.iter_mut().zip(anchors).for_each(|(g, a)| g.anchors = a);
     if let Some((_, _, fds)) = &cid {
