@@ -130,6 +130,15 @@ impl Lookup {
     }
 }
 
+/// How far apart the reading phases of a binary font number their rules
+/// (Subtable::created): `prop` and `lcar` from 0, GPOS 1, `kern` and
+/// `opbd` 2, GSUB 3, `morx` 4, as parsettf.c reads them.
+pub const PHASE: u32 = 1 << 28;
+
+/// Substitutions a binary font's glyphs keep from a lookup no longer in
+/// the font (an AAT `prop` lookup GSUB replaced): (subtable, glyph, by).
+pub const ORPHAN_RULES: &str = "com.fontworks.attr.orphanRules";
+
 /// A tag as FontForge's 32-bit value (`CHR`), space padded, for ordering.
 pub fn tag_value(t: &str) -> u32 {
     format!("{t:<4}").bytes().take(4).fold(0u32, |a, b| (a << 8) | u32::from(b))
@@ -802,13 +811,24 @@ pub fn kerning_rules(font: &Font, lookup: usize, sub: usize) -> Vec<Rule> {
         _ => None,
     };
     let claimed: std::collections::HashSet<(String, String)> = backed.iter().flat_map(|(l, s)| font.lookups[*l].subtables[*s].rules.iter().filter_map(pair_of)).collect();
-    let mut keys: Vec<(String, String)> = st.rules.iter().filter_map(pair_of).filter(|p| k.get(&p.0, &p.1).is_some()).collect();
+    // A pair a table lists twice keeps each value it was read with: the
+    // kerning holds one value per pair.
+    let mut times: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
+    st.rules.iter().filter_map(pair_of).for_each(|p| *times.entry(p).or_default() += 1);
+    let own = |r: &Rule| match r {
+        Rule::Pair { first, .. } => Some(if vertical { first[3] } else { first[2] }),
+        _ => None,
+    };
+    let mut keys: Vec<((String, String), Option<i32>)> = st.rules.iter().filter_map(|r| pair_of(r).map(|p| (p, r))).filter(|(p, _)| k.get(&p.0, &p.1).is_some()).map(|(p, r)| {
+        let repeated = times.get(&p).is_some_and(|n| *n > 1);
+        (p, if repeated { own(r) } else { None })
+    }).collect();
     if backed.first() == Some(&(lookup, sub)) {
-        keys.extend(k.pairs().keys().filter(|(l, r)| !is_group(l) && !is_group(r) && !claimed.contains(&(l.clone(), r.clone()))).cloned());
+        keys.extend(k.pairs().keys().filter(|(l, r)| !is_group(l) && !is_group(r) && !claimed.contains(&(l.clone(), r.clone()))).cloned().map(|p| (p, None)));
     }
     keys.into_iter()
-        .map(|(glyph, other)| {
-            let v = k.get(&glyph, &other).unwrap_or(0.0).round() as i32;
+        .map(|((glyph, other), fixed)| {
+            let v = fixed.unwrap_or_else(|| k.get(&glyph, &other).unwrap_or(0.0).round() as i32);
             Rule::Pair { first: if vertical { [0, 0, 0, v] } else { [0, 0, v, 0] }, glyph, other, second: [0; 4] }
         })
         .collect()

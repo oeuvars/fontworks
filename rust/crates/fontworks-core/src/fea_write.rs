@@ -433,7 +433,7 @@ impl<'a> W<'a> {
         let unused: Vec<bool> = (0..self.font.lookups.len())
             .map(|l| {
                 self.subs[l].iter().enumerate().all(|(s, sub)| {
-                    if sub.kc.is_some() || sub.fpst.is_some() {
+                    if sub.kc.is_some() || sub.fpst.is_some() || self.font.lookups[l].subtables[s].state_machine.is_some() {
                         return false;
                     }
                     let used = sub.rules.iter().any(|r| self.glyph_worth(r.glyph()) && self.rule_valid(r));

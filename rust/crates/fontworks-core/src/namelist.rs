@@ -162,3 +162,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// The name tables UniFromName searches (psinitnames): the alternate
+/// names first, then each built-in list's own names; a later entry for a
+/// name replaces an earlier one, as FontForge's buckets put the newest
+/// first.
+fn uni_table() -> &'static HashMap<String, u32> {
+    static TABLE: std::sync::OnceLock<HashMap<String, u32>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t = HashMap::new();
+        let mut text = String::new();
+        flate2::read::ZlibDecoder::new(&include_bytes!("../data/psaltnames.txt.z")[..]).read_to_string(&mut text).expect("psaltnames data");
+        text.lines().filter_map(|l| l.split_once('\t')).for_each(|(n, c)| {
+            if let Ok(c) = u32::from_str_radix(c, 16) {
+                t.insert(n.to_string(), c);
+            }
+        });
+        with_lists(|l| {
+            ["Adobe Glyph List", "AGL For New Fonts", "AGL without afii", "AGL with PUA", "Greek small caps", "ΤεΧ Names", "AMS Names"].iter().filter_map(|title| l.iter().find(|n| n.title == *title)).for_each(|nl| {
+                let mut codes: Vec<(&u32, &String)> = nl.names.iter().collect();
+                codes.sort();
+                codes.into_iter().for_each(|(c, n)| drop(t.insert(n.clone(), *c)));
+            })
+        });
+        t
+    })
+}
+
+/// UniFromName's table part: the code point FontForge's name tables give
+/// `name`, private use code points left out (recognizePUA is off).
+pub fn uni_from_table(name: &str) -> Option<u32> {
+    uni_table().get(name).copied().filter(|c| !(0xe000..=0xf8ff).contains(c))
+}

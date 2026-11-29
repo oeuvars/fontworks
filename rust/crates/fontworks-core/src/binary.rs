@@ -30,6 +30,16 @@ use crate::outline::{Contour, Point, PointType, infer_smooth};
 use crate::{LoadError, SaveError};
 
 pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
+    load_with(path, data, false)
+}
+
+/// A TrueType face of a collection: FontForge reads only the glyphs it
+/// uses (readttfglyphs without of_all_glyphs_in_ttc).
+pub(crate) fn load_collection_face(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
+    load_with(path, data, true)
+}
+
+fn load_with(path: &Path, data: Vec<u8>, subset: bool) -> Result<Font, LoadError> {
     let font = FontRef::new(&data)?;
     let os2 = font.os2().ok();
     let hhea = font.hhea()?;
@@ -192,7 +202,35 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     // GSUB and GPOS, then the AAT tables FontForge reads after them.
     let layout = crate::ot_read::lookups(&font, &names);
     let codes: Vec<Option<u32>> = glyphs.iter().map(|g| g.unicode().map(|c| c as u32)).collect();
-    let aat = crate::aat::read(&data, &names, &codes, &layout);
+    // The glyphs a collection face uses: the tables', the outputs of its
+    // AAT substitutions (readttfmort_glyphsused) and, until none is added,
+    // the glyphs their references name.
+    let present: Option<Vec<bool>> = subset.then(|| {
+        let mut used = crate::ot_read::ttc_glyphs_in_use(&font, count as usize);
+        let index: std::collections::HashMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+        let pre = crate::aat::read(&data, &names, &codes, &layout, None);
+        let mut mark = |used: &mut Vec<bool>, n: &str| {
+            if let Some(u) = index.get(n).and_then(|&i| used.get_mut(i)) {
+                *u = true;
+            }
+        };
+        // Only `morx` ligature and non-contextual subtables are read for
+        // this: the substitutions a contextual table nests are not.
+        pre.gsub.iter().filter(|l| l.name.starts_with('<') && !l.name.contains("nested-substitutions")).flat_map(|l| &l.subtables).flat_map(|s| &s.rules).for_each(|r| match r {
+            crate::lookups::Rule::Single { by, .. } => mark(&mut used, by),
+            crate::lookups::Rule::Ligature { glyph, .. } => mark(&mut used, glyph),
+            _ => {}
+        });
+        loop {
+            let more: Vec<&str> = glyphs.iter().zip(&used).filter(|(_, u)| **u).flat_map(|(g, _)| g.components.iter().map(|c| c.base.as_str())).filter(|b| index.get(b).is_some_and(|&i| !used[i])).collect();
+            if more.is_empty() {
+                break;
+            }
+            more.into_iter().for_each(|b| mark(&mut used, b));
+        }
+        used
+    });
+    let aat = crate::aat::read(&data, &names, &codes, &layout, present.as_deref());
     let kern_table = |vertical: bool| {
         aat.kern_pairs.as_ref().map(|pairs| {
             let mut map = std::collections::BTreeMap::new();
@@ -316,6 +354,10 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
             carets.iter().enumerate().for_each(|(k, x)| g.anchors.push(crate::font::Anchor { name: format!("caret_{}", k + 1), x: *x as f32, y: 0.0 }));
         }
     });
+    if !aat.orphans.is_empty() {
+        let list = aat.orphans.iter().map(|(st, g, by)| plist::Value::Array(vec![plist::Value::String(st.clone()), plist::Value::String(g.clone()), plist::Value::String(by.clone())])).collect();
+        font.extra.lib.insert(crate::lookups::ORPHAN_RULES.to_string(), plist::Value::Array(list));
+    }
     let mut layout = layout;
     let gsub_count = layout.iter().filter(|l| !l.is_gpos()).count();
     layout.splice(gsub_count..gsub_count, aat.gsub);
@@ -351,7 +393,42 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         });
         crate::lookups::sync(&mut font);
     }
+    if let Some(used) = present {
+        drop_unread(&mut font, used);
+    }
     Ok(font)
+}
+
+/// Removes the glyphs a collection face never read; each kept glyph
+/// remembers its glyph id, and nothing refers to the others.
+fn drop_unread(font: &mut Font, mut used: Vec<bool>) {
+    // The placeholders past the font's glyphs stay.
+    used.resize(font.glyphs.len(), true);
+    if used.iter().all(|u| *u) {
+        return;
+    }
+    let key = format!("{}orig", crate::ufo::ATTR_PREFIX);
+    font.glyphs.iter_mut().enumerate().for_each(|(i, g)| {
+        g.lib.entry(key.clone()).or_insert(plist::Value::Integer((i as i64).into()));
+    });
+    let gone: std::collections::HashSet<String> = font.glyphs.iter().zip(&used).filter(|(_, u)| !**u).map(|(g, _)| g.name.clone()).collect();
+    let mut keep = used.iter();
+    font.glyphs.retain(|_| *keep.next().unwrap_or(&true));
+    gone.iter().for_each(|n| {
+        font.kerning.remove_glyph(n);
+        font.vkerning.remove_glyph(n);
+    });
+    font.lookups.iter_mut().flat_map(|l| l.subtables.iter_mut()).for_each(|s| {
+        let rules = std::mem::take(&mut s.rules);
+        let created = std::mem::take(&mut s.created);
+        let keep: Vec<bool> = rules.iter().map(|r| match r {
+            crate::lookups::Rule::Pair { glyph, other, .. } => !gone.contains(glyph) && !gone.contains(other),
+            r => !gone.contains(r.glyph()),
+        }).collect();
+        s.created = if created.len() == rules.len() { created.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(c, _)| c).collect() } else { created };
+        s.rules = rules.into_iter().zip(&keep).filter(|(_, k)| **k).map(|(r, _)| r).collect();
+    });
+    font.reindex();
 }
 
 /// GPOS attachment as parsettfatt.c reads it: each mark subtable's classes

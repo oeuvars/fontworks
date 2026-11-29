@@ -315,64 +315,12 @@ fn open_collection_face(path: &Path, data: &[u8], index: u32) -> Result<Font, Lo
     let count = read_fonts::FileRef::new(data).ok().map_or(1, |f| f.fonts().count() as u32);
     let face = read_fonts::FontRef::from_index(data, index)?;
     let cff = face.cff().is_ok();
-    let used = (!cff).then(|| ot_read::ttc_glyphs_in_use(&face, face.maxp().map_or(0, |m| m.num_glyphs() as usize)));
     let bytes = write_fonts::FontBuilder::new().copy_missing_tables(face).build();
-    let mut font = binary::load(path, bytes)?;
-    if let Some(used) = used {
-        drop_unused_ttc_glyphs(&mut font, used);
-    }
+    let mut font = if cff { binary::load(path, bytes)? } else { binary::load_collection_face(path, bytes)? };
     let stem = path.file_stem().map_or("Font".into(), |s| s.to_string_lossy().into_owned());
     font.path = path.with_file_name(format!("{stem}-{index}.{}", if cff { "otf" } else { "ttf" }));
     font.collection = Some((path.to_path_buf(), count));
     Ok(font)
-}
-
-/// A collection face keeps only the glyphs it uses (readttfglyphs): `used`
-/// from the tables, plus the outputs of AAT substitutions and, until none
-/// is added, the glyphs references point to. The rest are never read, so
-/// nothing refers to them; each kept glyph remembers its glyph id.
-fn drop_unused_ttc_glyphs(font: &mut Font, mut used: Vec<bool>) {
-    let index: std::collections::HashMap<String, usize> = font.glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
-    let mark = |used: &mut Vec<bool>, n: &str| {
-        if let Some(u) = index.get(n).and_then(|&i| used.get_mut(i)) {
-            *u = true;
-        }
-    };
-    font.lookups.iter().filter(|l| l.name.starts_with('<')).flat_map(|l| l.subtables.iter()).flat_map(|s| s.rules.iter()).for_each(|r| match r {
-        lookups::Rule::Single { by, .. } => mark(&mut used, by),
-        lookups::Rule::Ligature { glyph, .. } => mark(&mut used, glyph),
-        _ => {}
-    });
-    // Glyphs past the font's own (Out-Of-Range placeholders) stay.
-    used.resize(font.glyphs.len(), true);
-    loop {
-        let more: Vec<String> = font.glyphs.iter().zip(&used).filter(|(_, u)| **u).flat_map(|(g, _)| g.components.iter().map(|c| c.base.clone())).filter(|b| index.get(b).is_some_and(|&i| !used[i])).collect();
-        if more.is_empty() {
-            break;
-        }
-        more.iter().for_each(|b| mark(&mut used, b));
-    }
-    if used.iter().all(|u| *u) {
-        return;
-    }
-    let key = format!("{}orig", ATTR_PREFIX);
-    font.glyphs.iter_mut().enumerate().for_each(|(i, g)| {
-        g.lib.entry(key.clone()).or_insert(plist::Value::Integer((i as i64).into()));
-    });
-    let gone: std::collections::HashSet<String> = font.glyphs.iter().zip(&used).filter(|(_, u)| !**u).map(|(g, _)| g.name.clone()).collect();
-    let mut keep = used.iter();
-    font.glyphs.retain(|_| *keep.next().unwrap_or(&true));
-    gone.iter().for_each(|n| {
-        font.kerning.remove_glyph(n);
-        font.vkerning.remove_glyph(n);
-    });
-    font.lookups.iter_mut().flat_map(|l| l.subtables.iter_mut()).for_each(|s| {
-        s.rules.retain(|r| match r {
-            lookups::Rule::Pair { glyph, other, .. } => !gone.contains(glyph) && !gone.contains(other),
-            r => !gone.contains(r.glyph()),
-        })
-    });
-    font.reindex();
 }
 
 /// A face's full name, else its family (TTFGetFontName).

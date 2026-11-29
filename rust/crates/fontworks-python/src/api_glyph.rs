@@ -883,15 +883,31 @@ impl PyGlyph {
             .lookups
             .iter()
             .enumerate()
-            .flat_map(|(l, lk)| lk.subtables.iter().enumerate().map(move |(st, sub)| (l, st, sub)))
-            .filter(|(_, _, st)| subtable == "*" || st.name == subtable)
-            .flat_map(|(l, i, st)| {
+            .flat_map(|(l, lk)| lk.subtables.iter().enumerate().map(move |(st, sub)| (l, lk, st, sub)))
+            .filter(|(_, _, _, st)| subtable == "*" || st.name == subtable)
+            .flat_map(|(l, lk, i, st)| {
                 // Kerning-backed subtables report the font's kerning.
                 let rules = if st.kerning { lookups::kerning_rules(&s.font, l, i) } else { st.rules.clone() };
                 let made = (st.created.len() == rules.len()).then(|| st.created.clone());
-                rules.into_iter().enumerate().filter(|(_, r)| r.glyph() == self.name).map(move |(k, r)| (st.kerning, st.name.clone(), r, made.as_ref().map_or((0, 0), |m| (1, m[k])))).collect::<Vec<_>>()
+                // Rules read from GPOS or GSUB take their table's phase.
+                let phase = if lk.is_gpos() { lookups::PHASE } else { 3 * lookups::PHASE };
+                rules.into_iter().enumerate().filter(|(_, r)| r.glyph() == self.name).map(move |(k, r)| (st.kerning, st.name.clone(), r, (1, made.as_ref().map_or(phase, |m| m[k])))).collect::<Vec<_>>()
             })
             .collect();
+        // Rules of a lookup the font no longer lists were made first.
+        let orphans = s.font.extra.lib.get(lookups::ORPHAN_RULES).and_then(plist::Value::as_array).map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    let e = e.as_array()?;
+                    let t = |i: usize| e.get(i).and_then(plist::Value::as_string).map(str::to_string);
+                    Some((t(0)?, t(1)?, t(2)?))
+                })
+                .enumerate()
+                .filter(|(_, (st, g, _))| *g == self.name && (subtable == "*" || *st == subtable))
+                .map(|(i, (st, glyph, by))| (false, st, Rule::Single { glyph, by }, (0, i as u32)))
+                .collect::<Vec<_>>()
+        });
+        let items: Vec<_> = orphans.unwrap_or_default().into_iter().chain(items).collect();
         // FontForge lists a glyph's own entries, then its kerning pairs. A
         // binary font's entries come newest first: parsettfatt.c prepends.
         let (mut own, mut kerns): (Vec<_>, Vec<_>) = items.into_iter().partition(|(k, _, _, _)| !k);

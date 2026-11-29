@@ -320,6 +320,10 @@ pub(crate) struct Aat {
     /// The horizontal baselines a `bsln` table gives, when the font has
     /// no `BASE` table (readttfbsln).
     pub base: Option<crate::tables::BaseAxis>,
+    /// Single substitutions (subtable, glyph, by) of a `prop` lookup that
+    /// reading GSUB then dropped from the font's list: FontForge's glyphs
+    /// keep them all the same.
+    pub orphans: Vec<(String, String, String)>,
 }
 
 struct Reader<'a> {
@@ -332,6 +336,9 @@ struct Reader<'a> {
     has_gsub: bool,
     /// Rules made so far.
     made: u32,
+    /// Which of the font's glyphs were read: a collection face reads only
+    /// those it uses, and FontForge passes over the others (NULL chars).
+    present: Vec<bool>,
     lists: [Vec<Lk>; 2],
     bases: [usize; 2],
     bad: Vec<i64>,
@@ -406,8 +413,16 @@ impl Reader<'_> {
 
     /// `FListsAppendScriptLang` with the glyph's script and `dflt`.
     fn tag_script(&mut self, h: Handle, g: usize) {
+        if !self.read_glyph(g) {
+            return;
+        }
         let script = self.script(g);
         self.lk(h).features.iter_mut().filter(|f| !f.scripts.contains(&script)).for_each(|f| f.scripts.push(script));
+    }
+
+    /// Whether glyph `g` was read (placeholders past the font always are).
+    fn read_glyph(&self, g: usize) -> bool {
+        self.present.get(g).copied().unwrap_or(true)
     }
 
     /// `CreateBadGid`: the placeholder glyph for an out-of-range id.
@@ -433,6 +448,9 @@ impl Reader<'_> {
         let sc = if gnum < 0 || gnum >= self.n as i64 { self.bad_gid(gnum) } else { Some(gnum as usize) };
         let ssc = if gsubs < 0 || (gsubs >= self.n as i64 && gsubs != 0xffff) { self.bad_gid(gsubs) } else if gsubs != 0xffff { Some(gsubs as usize) } else { None };
         let (Some(sc), Some(h)) = (sc, self.cur) else { return };
+        if !self.read_glyph(sc) || ssc.is_some_and(|g| !self.read_glyph(g)) {
+            return;
+        }
         if gsubs != 0xffff && ssc.is_none() {
             return;
         }
@@ -795,7 +813,7 @@ impl Reader<'_> {
                     let mut rules = Vec::new();
                     for _ in 0..npairs.max(0) {
                         let (left, right, value) = (self.c.u16(), self.c.u16(), self.c.u16() as u16 as i16);
-                        if left < 0 || right < 0 || left >= self.n as i64 || right >= self.n as i64 {
+                        if left < 0 || right < 0 || left >= self.n as i64 || right >= self.n as i64 || !self.read_glyph(left as usize) || !self.read_glyph(right as usize) {
                             continue;
                         }
                         self.tag_script(h, left as usize);
@@ -1067,7 +1085,7 @@ impl Reader<'_> {
             return;
         }
         let comps: Vec<usize> = sm.comp_glyphs[lcp..sm.lcp].to_vec();
-        if comps.iter().any(|g| *g >= self.n) || !sm.seen.insert((lig as usize, comps.clone())) {
+        if !self.read_glyph(lig as usize) || comps.iter().any(|g| *g >= self.n || !self.read_glyph(*g)) || !sm.seen.insert((lig as usize, comps.clone())) {
             return;
         }
         let Some(h) = self.cur else { return };
@@ -1597,7 +1615,7 @@ fn variation_tuples(c: &mut Cur, tables: &HashMap<[u8; 4], (i64, i64)>, glyphs: 
 /// orders them: `prop` and `lcar` without GDEF, the `kern` table when
 /// GPOS has no `kern` feature, `opbd` when it has no `lfbd`, then the
 /// metamorphosis chains, whose subtables GSUB already holds are skipped.
-pub(crate) fn read(data: &[u8], names: &[String], unicodes: &[Option<u32>], ot: &[Lookup]) -> Aat {
+pub(crate) fn read(data: &[u8], names: &[String], unicodes: &[Option<u32>], ot: &[Lookup], present: Option<&[bool]>) -> Aat {
     let tables = table_directory(data);
     let at = |t: &[u8; 4]| tables.get(t).map(|t| t.0).filter(|o| *o != 0);
     let has = |t: &[u8; 4]| at(t).is_some();
@@ -1617,6 +1635,7 @@ pub(crate) fn read(data: &[u8], names: &[String], unicodes: &[Option<u32>], ot: 
         ot,
         has_gsub: has(b"GSUB"),
         made: 0,
+        present: present.map_or_else(|| vec![true; names.len()], <[bool]>::to_vec),
         lists: [Vec::new(), Vec::new()],
         bases: [ot.iter().filter(|l| !l.is_gpos()).count(), ot.iter().filter(|l| l.is_gpos()).count()],
         bad: Vec::new(),
@@ -1626,9 +1645,23 @@ pub(crate) fn read(data: &[u8], names: &[String], unicodes: &[Option<u32>], ot: 
         out: Aat::default(),
     };
     if !has(b"GDEF") {
-        // Reading GSUB replaces the substitution lookups made so far.
-        if let Some(prop) = at(b"prop").filter(|_| !r.has_gsub) {
-            r.prop(prop);
+        if let Some(prop) = at(b"prop") {
+            if r.has_gsub {
+                // Reading GSUB later replaces the substitution lookups made
+                // so far (readttfgpossub), so `prop`'s is numbered first and
+                // then leaves the list; its rules stay on the glyphs.
+                let base = std::mem::replace(&mut r.bases[0], 0);
+                r.prop(prop);
+                r.bases[0] = base;
+                if let Some(lk) = r.lists[0].pop() {
+                    r.out.orphans = lk.rules.into_iter().filter_map(|rule| match rule {
+                        Rule::Single { glyph, by } => Some((lk.subtable.clone(), glyph, by)),
+                        _ => None,
+                    }).collect();
+                }
+            } else {
+                r.prop(prop);
+            }
         }
         if let Some(lcar) = at(b"lcar") {
             r.lcar(lcar);
@@ -1637,12 +1670,17 @@ pub(crate) fn read(data: &[u8], names: &[String], unicodes: &[Option<u32>], ot: 
     if let Some(bsln) = at(b"bsln").filter(|_| !has(b"BASE")) {
         r.out.base = r.bsln(bsln);
     }
+    // FontForge reads GPOS between these and the `kern` table, and GSUB
+    // before `morx`; each reading phase numbers its rules from its own
+    // base so they sort among the OpenType ones (crate::lookups::PHASE).
+    r.made = 2 * crate::lookups::PHASE;
     if let Some(kern) = at(b"kern").filter(|_| !gpos_has("kern")) {
         r.kern(kern, tuples);
     }
     if let Some(opbd) = at(b"opbd").filter(|_| !gpos_has("lfbd")) {
         r.opbd(opbd);
     }
+    r.made = 4 * crate::lookups::PHASE;
     if let Some(mort) = at(b"morx").or(at(b"mort")) {
         r.mort(mort);
     }

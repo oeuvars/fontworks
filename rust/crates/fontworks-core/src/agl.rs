@@ -1637,8 +1637,12 @@ pub fn unicode(name: &str) -> Option<char> {
     if let Ok(i) = NAMES.binary_search_by(|(n, _)| n.cmp(&base)) {
         return char::from_u32(NAMES[i].1);
     }
-    let hex = base.strip_prefix("uni").filter(|h| h.len() == 4).or_else(|| base.strip_prefix('u').filter(|h| (4..=6).contains(&h.len())))?;
-    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+    let hex = base.strip_prefix("uni").filter(|h| h.len() == 4).or_else(|| base.strip_prefix('u').filter(|h| (4..=6).contains(&h.len())));
+    if let Some(c) = hex.and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32) {
+        return Some(c);
+    }
+    // The rest of FontForge's name tables (UniFromName).
+    crate::namelist::uni_from_table(base).and_then(char::from_u32)
 }
 
 /// Adobe StandardEncoding, the names `seac` accents refer to by code.
