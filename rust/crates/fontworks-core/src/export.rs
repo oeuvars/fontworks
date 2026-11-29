@@ -181,6 +181,109 @@ pub fn compile_with(source: &Path, keep_direction: bool) -> Result<Vec<u8>, Stri
     fontc::generate_font(src, options).map_err(|e| e.to_string())
 }
 
+/// FontForge's TrueType outlines (tottf.c `dumpglyph`): each simple glyph
+/// fontc wrote is replaced by the points FontForge writes for the font's
+/// glyph ([`crate::order2::tt_contours`]: its own approximation of cubic
+/// outlines, quadratic points kept as they are numbered), with the
+/// bounding boxes, side bearings and maxima that follow from them.
+pub fn fontforge_glyf(bytes: &[u8], font: &crate::Font) -> Result<Vec<u8>, String> {
+    use read_fonts::{types::GlyphId, TableProvider};
+    use read_fonts::tables::glyf::CurvePoint;
+    use write_fonts::from_obj::{FromTableRef, ToOwnedTable};
+    use write_fonts::tables::glyf::{Bbox, GlyfLocaBuilder, SimpleGlyph};
+    let src = read_fonts::FontRef::new(bytes).map_err(|e| e.to_string())?;
+    let (glyf, loca) = (src.glyf().map_err(|e| e.to_string())?, src.loca(None).map_err(|e| e.to_string())?);
+    let post = src.post().ok();
+    let count = src.maxp().map_err(|e| e.to_string())?.num_glyphs() as u32;
+    let mut hmtx: write_fonts::tables::hmtx::Hmtx = src.hmtx().map_err(|e| e.to_string())?.to_owned_table();
+    let advance = |h: &write_fonts::tables::hmtx::Hmtx, gid: usize| h.h_metrics.get(gid).or(h.h_metrics.last()).map_or(0, |m| m.advance);
+    let mut builder = GlyfLocaBuilder::new();
+    let (mut max_points, mut max_contours) = (0u16, 0u16);
+    let mut bounds: Option<Bbox> = None;
+    let (mut min_lsb, mut min_rsb, mut max_extent) = (i16::MAX, i16::MAX, i16::MIN);
+    for gid in 0..count {
+        let id = GlyphId::new(gid);
+        let name = post.as_ref().and_then(|p| p.glyph_name(read_fonts::types::GlyphId16::new(gid as u16))).map(str::to_string);
+        let model = name.as_deref().and_then(|n| font.index_of(n)).map(|i| &font.glyphs[i]);
+        let old = loca.get_glyf(id, &glyf).map_err(|e| e.to_string())?;
+        let ours = match (&old, model) {
+            (Some(read_fonts::tables::glyf::Glyph::Simple(_)), Some(g)) if g.components.is_empty() => {
+                let cs: Vec<Vec<(f64, f64, bool)>> = crate::order2::tt_contours(font, g).into_iter().filter(|c| !c.is_empty()).collect();
+                (!cs.is_empty()).then(|| {
+                    let all = cs.iter().flatten();
+                    let (x0, y0, x1, y1) = all.fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
+                    let contours = cs.iter().map(|c| write_fonts::tables::glyf::Contour::from(c.iter().map(|&(x, y, on)| CurvePoint::new(x.round_ties_even() as i16, y.round_ties_even() as i16, on)).collect::<Vec<_>>())).collect();
+                    let bbox = Bbox { x_min: x0.floor() as i16, y_min: y0.floor() as i16, x_max: x1.ceil() as i16, y_max: y1.ceil() as i16 };
+                    // hmtx takes the unrounded left edge as C converts it to an int.
+                    (SimpleGlyph { bbox, contours, instructions: Vec::new(), overlaps: false }, x0.trunc() as i16)
+                })
+            }
+            _ => None,
+        };
+        let glyph = match (ours, &old) {
+            (Some((simple, lsb)), _) => {
+                let gi = gid as usize;
+                if gi < hmtx.h_metrics.len() {
+                    hmtx.h_metrics[gi].side_bearing = lsb;
+                } else if let Some(v) = hmtx.left_side_bearings.get_mut(gi - hmtx.h_metrics.len()) {
+                    *v = lsb;
+                }
+                write_fonts::tables::glyf::Glyph::Simple(simple)
+            }
+            (None, None) => write_fonts::tables::glyf::Glyph::Empty,
+            (None, Some(g)) => write_fonts::tables::glyf::Glyph::from_table_ref(g),
+        };
+        if let write_fonts::tables::glyf::Glyph::Simple(s) = &glyph {
+            max_points = max_points.max(s.contours.iter().map(|c| c.len() as u16).sum());
+            max_contours = max_contours.max(s.contours.len() as u16);
+        }
+        if let Some(b) = glyph.bbox() {
+            bounds = Some(bounds.map_or(b, |a| a.union(b)));
+            let lsb = if (gid as usize) < hmtx.h_metrics.len() { hmtx.h_metrics[gid as usize].side_bearing } else { hmtx.left_side_bearings.get(gid as usize - hmtx.h_metrics.len()).copied().unwrap_or(0) };
+            let width = b.x_max - b.x_min;
+            min_lsb = min_lsb.min(lsb);
+            min_rsb = min_rsb.min((advance(&hmtx, gid as usize) as i32 - lsb as i32 - width as i32) as i16);
+            max_extent = max_extent.max(lsb.saturating_add(width));
+        }
+        builder.add_glyph(&glyph).map_err(|e| e.to_string())?;
+    }
+    let (new_glyf, new_loca, format) = builder.build();
+    let mut head: write_fonts::tables::head::Head = src.head().map_err(|e| e.to_string())?.to_owned_table();
+    head.index_to_loc_format = format as i16;
+    if let Some(b) = bounds {
+        (head.x_min, head.y_min, head.x_max, head.y_max) = (b.x_min, b.y_min, b.x_max, b.y_max);
+    }
+    let mut maxp: write_fonts::tables::maxp::Maxp = src.maxp().map_err(|e| e.to_string())?.to_owned_table();
+    maxp.max_points = Some(max_points.max(maxp.max_points.unwrap_or(0)));
+    maxp.max_contours = Some(max_contours.max(maxp.max_contours.unwrap_or(0)));
+    let mut hhea: write_fonts::tables::hhea::Hhea = src.hhea().map_err(|e| e.to_string())?.to_owned_table();
+    if bounds.is_some() {
+        hhea.min_left_side_bearing = min_lsb.into();
+        hhea.min_right_side_bearing = min_rsb.into();
+        hhea.x_max_extent = max_extent.into();
+    }
+    let out = write_fonts::FontBuilder::new()
+        .add_table(&new_glyf)
+        .and_then(|b| b.add_table(&new_loca))
+        .and_then(|b| b.add_table(&head))
+        .and_then(|b| b.add_table(&maxp))
+        .and_then(|b| b.add_table(&hhea))
+        .and_then(|b| b.add_table(&hmtx))
+        .map_err(|e| e.to_string())?
+        .copy_missing_tables(src)
+        .build();
+    Ok(out)
+}
+
+/// fontc's TrueType for `font` (saved as the UFO `ufo`) with FontForge's
+/// outlines, then the font's TrueType programs, glyph instructions and
+/// MATH table, which fontc leaves out.
+pub fn compile_fontforge_ttf(font: &crate::Font, ufo: &Path) -> Result<Vec<u8>, String> {
+    let bytes = fontforge_glyf(&compile_with(ufo, true)?, font)?;
+    let hinted = crate::hinting::apply(&bytes, font).map(|(b, _)| b)?;
+    crate::tables::add_math(&hinted, font)
+}
+
 /// `compile`, then the source's TrueType programs, glyph instructions and
 /// MATH table put in, which fontc leaves out.
 pub fn compile_hinted(ufo: &Path) -> Result<Vec<u8>, String> {

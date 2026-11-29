@@ -133,7 +133,7 @@ pub fn apply(bytes: &[u8], font: &Font) -> Result<(Vec<u8>, usize), String> {
             Some(n) => font.index_of(n),
             None => ((gid as usize) < font.glyphs.len()).then_some(gid as usize),
         };
-        let code = model.and_then(|i| font.glyphs[i].instructions.clone().map(|c| (c, font.glyphs[i].point_count())));
+        let code = model.and_then(|i| font.glyphs[i].instructions.clone().map(|c| (c, crate::order2::tt_point_count(font, &font.glyphs[i]))));
         let glyph = match loca.get_glyf(id, &glyf).map_err(|e| e.to_string())? {
             None => write_fonts::tables::glyf::Glyph::Empty,
             Some(read_fonts::tables::glyf::Glyph::Simple(s)) => {

@@ -1217,6 +1217,9 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
     if let Some(i) = index {
         g.lib.remove(&format!("{}points.{i}", crate::ATTR_PREFIX));
     }
+    if layer == Layer::Fore {
+        g.lib.remove(IMPLIED);
+    }
     g.edited = true;
 }
 

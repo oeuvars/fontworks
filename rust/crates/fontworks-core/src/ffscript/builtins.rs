@@ -2128,7 +2128,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                 "RBearing" => Value::Int((g.advance - b.2).round() as i64),
                 "BBox" => Value::Arr([b.0, b.1, b.2, b.3].iter().map(|v| Value::Real(*v as f64)).collect()),
                 "Changed" => Value::Int(g.edited as i64),
-                "PointCount" => Value::Int(g.point_count() as i64),
+                "PointCount" => Value::Int(if g.components.is_empty() { crate::order2::tt_point_count(&open.font, g) } else { g.point_count() } as i64),
                 "LayerCount" => Value::Int(2 + g.layers.len() as i64),
                 "Color" => Value::Int(g.mark.is_some() as i64),
                 "RefCount" | "ReferenceCount" => Value::Int(g.components.len() as i64),

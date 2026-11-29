@@ -33,7 +33,7 @@ pub fn generate_with(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crat
         Ok((ufo, tempdir::Guard(dir)))
     };
     // OS/2, hhea and post as tottf.c fills them from the font's pfminfo.
-    let ttf = || ufo().and_then(|(u, _g)| crate::export::compile_hinted_with(&u, true)).and_then(|b| crate::pfminfo::patch_sfnt(font, &b));
+    let ttf = || ufo().and_then(|(u, _g)| crate::export::compile_fontforge_ttf(font, &u)).and_then(|b| crate::pfminfo::patch_sfnt(font, &b));
     let bytes: Vec<u8> = match ext.as_str() {
         "sfd" => crate::sfd::write(font).into_bytes(),
         "sfdir" => return crate::sfd::write_dir(font, path).map_err(|e| e.to_string()),
@@ -44,13 +44,13 @@ pub fn generate_with(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crat
         "otf" => ufo().and_then(|(u, _g)| crate::cff_write::otf(&u)).and_then(|b| crate::pfminfo::patch_sfnt(font, &b))?,
         "ttc" => crate::sfnt::collection(&[ttf()?])?,
         "woff" => {
-            let mut w = crate::sfnt::woff(&ttf()?)?;
+            let mut w = crate::sfnt::woff(&finish_sfnt(font, ttf()?, "ttf", &name, pfed)?)?;
             let (major, minor) = crate::fontinfo::woff_version(font);
             w[20..22].copy_from_slice(&major.to_be_bytes());
             w[22..24].copy_from_slice(&minor.to_be_bytes());
             w
         }
-        "woff2" => ttf2woff2::encode(&ttf()?, ttf2woff2::BrotliQuality::default()).map_err(|e| e.to_string())?,
+        "woff2" => ttf2woff2::encode(&finish_sfnt(font, ttf()?, "ttf", &name, pfed)?, ttf2woff2::BrotliQuality::default()).map_err(|e| e.to_string())?,
         "cff" => ufo().and_then(|(u, _g)| crate::cff_write::bare(&u))?,
         "svg" => crate::svgfont::save(font).into_bytes(),
         // A Multiple Master font writes its masters.
@@ -81,28 +81,7 @@ pub fn generate_with(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crat
         "pdf" => crate::print::pdf(font, &crate::print::Sheet::FontDisplay { size: 18.0 }),
         other => return Err(format!("no output format for .{other}")),
     };
-    // head.fontRevision follows FontForge's reading of the version.
-    let bytes = if ["ttf", "otf", "gai", "otb"].contains(&ext.as_str()) && !name.ends_with(".strikes.ttf") { crate::sfnt::with_revision(&bytes, crate::fontinfo::head_revision(font))? } else { bytes };
-    // Preserved tables go into every sfnt FontForge would put them in.
-    let bytes = if font.extra.tables.is_empty() || !["ttf", "otf", "gai", "otb"].contains(&ext.as_str()) { bytes } else { crate::sfnt::with_tables(&bytes, &font.extra.tables)? };
-    let bytes = match ["ttf", "otf"].contains(&ext.as_str()).then(|| crate::pfed::table_for_sfnt(font, &bytes, pfed)).flatten() {
-        Some(t) => crate::sfnt::with_tables(&bytes, &std::collections::BTreeMap::from([("PfEd".to_string(), t)]))?,
-        None => bytes,
-    };
-    // FontForge's FFTM table (ttf_fftm_dump): its own build time, then the
-    // font's creation and modification times, each as a 1904 date.
-    let bytes = if ["ttf", "otf"].contains(&ext.as_str()) && !pfed.no_fftm {
-        let date = |k: &str| crate::fontinfo::get(font, k).and_then(|v| v.as_string().and_then(crate::fontinfo::date_secs));
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        let built = option_env!("SOURCE_DATE_EPOCH").and_then(|s| s.parse().ok()).unwrap_or(now);
-        let created = date("openTypeHeadCreated").unwrap_or(now);
-        let to1904 = |t: i64| (t + 2_082_844_800).to_be_bytes();
-        let mut fftm = 1u32.to_be_bytes().to_vec();
-        [built, created, now].iter().for_each(|t| fftm.extend_from_slice(&to1904(*t)));
-        crate::sfnt::with_tables(&bytes, &std::collections::BTreeMap::from([("FFTM".to_string(), fftm)]))?
-    } else {
-        bytes
-    };
+    let bytes = if ["ttf", "otf", "gai", "otb"].contains(&ext.as_str()) { finish_sfnt(font, bytes, &ext, &name, pfed)? } else { bytes };
     std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
@@ -140,4 +119,32 @@ mod tests {
         assert!(super::generate(&font, &dir.join("A.xyz"), &[]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// What FontForge puts into every sfnt it writes, after the tables are
+/// compiled: head.fontRevision, preserved tables, PfEd and FFTM.
+fn finish_sfnt(font: &Font, bytes: Vec<u8>, ext: &str, name: &str, pfed: &crate::pfed::Flags) -> Result<Vec<u8>, String> {
+    // head.fontRevision follows FontForge's reading of the version.
+    let bytes = if !name.ends_with(".strikes.ttf") { crate::sfnt::with_revision(&bytes, crate::fontinfo::head_revision(font))? } else { bytes };
+    // Preserved tables go into every sfnt FontForge would put them in.
+    let bytes = if font.extra.tables.is_empty() { bytes } else { crate::sfnt::with_tables(&bytes, &font.extra.tables)? };
+    let bytes = match ["ttf", "otf"].contains(&ext).then(|| crate::pfed::table_for_sfnt(font, &bytes, pfed)).flatten() {
+        Some(t) => crate::sfnt::with_tables(&bytes, &std::collections::BTreeMap::from([("PfEd".to_string(), t)]))?,
+        None => bytes,
+    };
+    // FontForge's FFTM table (ttf_fftm_dump): its own build time, then the
+    // font's creation and modification times, each as a 1904 date.
+    let bytes = if ["ttf", "otf"].contains(&ext) && !pfed.no_fftm {
+        let date = |k: &str| crate::fontinfo::get(font, k).and_then(|v| v.as_string().and_then(crate::fontinfo::date_secs));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let built = option_env!("SOURCE_DATE_EPOCH").and_then(|s| s.parse().ok()).unwrap_or(now);
+        let created = date("openTypeHeadCreated").unwrap_or(now);
+        let to1904 = |t: i64| (t + 2_082_844_800).to_be_bytes();
+        let mut fftm = 1u32.to_be_bytes().to_vec();
+        [built, created, now].iter().for_each(|t| fftm.extend_from_slice(&to1904(*t)));
+        crate::sfnt::with_tables(&bytes, &std::collections::BTreeMap::from([("FFTM".to_string(), fftm)]))?
+    } else {
+        bytes
+    };
+    Ok(bytes)
 }

@@ -73,16 +73,11 @@ fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usi
         let smooth = flags & 3 != 1;
         // The closing point of a contour is its first again: its mark is the first's.
         let closing = parts[op_at] != "m" && current.first().is_some_and(|f| v.len() >= 2 && (f.x - v[v.len() - 2]).abs() < 0.01 && (f.y - v[v.len() - 1]).abs() < 0.01);
-        if quadratic && flags & 0x80 != 0 && parts[op_at] != "m" && !closing {
-            marks.push(current.len() + if parts[op_at] == "c" { 1 } else { 0 });
-        }
+        let marked = quadratic && flags & 0x80 != 0 && !closing;
         match (parts[op_at], v.len()) {
             ("m", 2..) => {
                 finish(&mut current, &mut contours);
                 implied.push(std::mem::take(&mut marks));
-                if quadratic && flags & 0x80 != 0 {
-                    marks.push(0);
-                }
                 current.push(Point { x: v[0], y: v[1], typ: PointType::Move, smooth });
             }
             ("l", 2..) => current.push(Point { x: v[0], y: v[1], typ: PointType::Line, smooth }),
@@ -102,6 +97,9 @@ fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usi
                 }
             }
             _ => {}
+        }
+        if marked && !current.is_empty() {
+            marks.push(current.len() - 1);
         }
     });
     finish(&mut current, &mut contours);
