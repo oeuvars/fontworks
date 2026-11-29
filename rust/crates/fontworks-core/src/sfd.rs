@@ -921,6 +921,10 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     }
     if let Some(c) = header.get("UComments") {
         crate::fontinfo::set(&mut font, "note", Some(plist::Value::String(utf7_unquote(c.trim()))));
+    } else if let Some(c) = header.get("Comments") {
+        // Old files' comments, read as Latin-1 (latin1_2_utf8_copy).
+        let text: String = quoted_eol(c.trim()).bytes().map(char::from).collect();
+        crate::fontinfo::set(&mut font, "note", Some(plist::Value::String(text)));
     }
     let head_end = text.find("\nBeginChars:").unwrap_or(text.len());
     if let Some(d) = pickle_in(&text[..head_end]) {
