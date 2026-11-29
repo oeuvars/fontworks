@@ -1001,7 +1001,8 @@ impl PyGlyph {
     }
     #[getter]
     fn originalgid(&self) -> PyResult<usize> {
-        self.with(|_, i| i)
+        // orig_pos: an SFD's own numbering, else the glyph's index.
+        self.with(|f, i| f.glyphs[i].lib.get(&format!("{}orig", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_signed_integer).map_or(i, |o| o as usize))
     }
     #[getter]
     fn font(&self) -> PyFont {

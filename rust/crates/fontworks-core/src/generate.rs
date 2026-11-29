@@ -41,7 +41,7 @@ pub fn generate_with(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crat
         "ufo2" => return crate::save_ufo2(font, path).map_err(|e| e.to_string()),
         "ttf" if name.ends_with(".strikes.ttf") => crate::ebdt::embed(&ttf()?, &strikes(), false, false)?,
         "ttf" | "gai" => ttf()?,
-        "otf" => ufo().and_then(|(u, _g)| crate::cff_write::otf(&u)).and_then(|b| crate::pfminfo::patch_sfnt(font, &b))?,
+        "otf" => crate::cff_write::otf_font(font).and_then(|b| crate::pfminfo::patch_sfnt(font, &b))?,
         "ttc" => crate::sfnt::collection(&[ttf()?])?,
         "woff" => {
             let mut w = crate::sfnt::woff(&finish_sfnt(font, ttf()?, "ttf", &name, pfed)?)?;
@@ -51,7 +51,7 @@ pub fn generate_with(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crat
             w
         }
         "woff2" => ttf2woff2::encode(&finish_sfnt(font, ttf()?, "ttf", &name, pfed)?, ttf2woff2::BrotliQuality::default()).map_err(|e| e.to_string())?,
-        "cff" => ufo().and_then(|(u, _g)| crate::cff_write::bare(&u))?,
+        "cff" => crate::cff_write::bare_font(font),
         "svg" => crate::svgfont::save(font).into_bytes(),
         // A Multiple Master font writes its masters.
         "pfa" | "pfb" if font.mm.is_some() => {

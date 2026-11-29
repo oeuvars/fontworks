@@ -628,6 +628,13 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                     if let (Some(t), 6) = (target, m.len()) {
                         raw.refs.push((t, key == "Refer", [m[0], m[1], m[2], m[3], m[4], m[5]]));
                         // Whether the reference is selected (S), in reference order.
+                        // Then the TrueType flags: 1 use my metrics, 2 round
+                        // to the grid, 4 point matching with its two points.
+                        let flags: Vec<i64> = toks.iter().skip(matrix_at + 6).take(3).filter_map(|t| t.parse().ok()).collect();
+                        let fattr = format!("{}refflags", crate::ufo::ATTR_PREFIX);
+                        if let plist::Value::Array(a) = raw.glyph.lib.entry(fattr).or_insert_with(|| plist::Value::Array(Vec::new())) {
+                            a.push(plist::Value::Array(flags.iter().map(|f| plist::Value::Integer((*f).into())).collect()));
+                        }
                         let selected = flag_at.and_then(|k| toks.get(k)) == Some(&"S");
                         let attr = format!("{}refselected", crate::ufo::ATTR_PREFIX);
                         if let plist::Value::Array(a) = raw.glyph.lib.entry(attr).or_insert_with(|| plist::Value::Array(Vec::new())) {
@@ -685,6 +692,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         });
         let (contours, implied, flat) = splines_marked(&fore, quadratic);
         raw.glyph.contours = contours;
+        crate::splinesave::stash_sfd(&mut raw.glyph, block, &fore);
         if let Some(v) = point_types(&fore, quadratic) {
             raw.glyph.lib.insert(crate::splineutil::POINT_TYPES.to_string(), v);
         }
@@ -770,6 +778,12 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     });
     let raw_types: HashMap<String, Vec<(String, String)>> = raws.iter().filter(|r| r.anchor_types.iter().any(|(_, t)| t == "baselig")).map(|r| (r.glyph.name.clone(), r.anchor_types.clone())).collect();
     raws.sort_by_key(|r| r.orig.unwrap_or(usize::MAX));
+    // The glyph's place in FontForge's glyph array, which may have holes.
+    raws.iter_mut().for_each(|r| {
+        if let Some(o) = r.orig {
+            r.glyph.lib.insert(format!("{}orig", crate::ufo::ATTR_PREFIX), plist::Value::Integer((o as i64).into()));
+        }
+    });
     let glyphs: Vec<Glyph> = raws.into_iter().map(|r| r.glyph).collect();
     // Class kerning (KernClass, KernClass2, VKernClass…) as kerning groups.
     let (mut groups, mut vgroups) = (BTreeMap::new(), BTreeMap::new());
@@ -908,6 +922,20 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     info.x_height = x.unwrap_or(info.x_height);
     info.cap_height = h.unwrap_or(info.cap_height);
     font.set_info(info);
+    // A reference that uses its glyph's metrics binds the width to it
+    // (SFDFixupRefs), in glyph order.
+    let fattr = format!("{}refflags", crate::ufo::ATTR_PREFIX);
+    for i in 0..font.glyphs.len() {
+        let flags = font.glyphs[i].lib.get(&fattr).and_then(plist::Value::as_array).cloned().unwrap_or_default();
+        let bound = font.glyphs[i].components.iter().zip(&flags).find(|(_, f)| f.as_array().and_then(|a| a.first()).and_then(plist::Value::as_signed_integer).is_some_and(|v| v & 1 != 0)).and_then(|(c, _)| font.index_of(&c.base));
+        if let Some(b) = bound {
+            let (w, bw) = (font.glyphs[i].advance, font.glyphs[b].advance);
+            if w != bw {
+                eprintln!("Bad sfd file. Glyph {} has width {} even though it should be\n  bound to the width of {} which is {}.", font.glyphs[i].name, w, font.glyphs[b].name, bw);
+                font.glyphs[i].advance = bw;
+            }
+        }
+    }
     // A glyph that is only an unmoved reference to a glyph of its own name
     // is another encoding of that glyph (SCDuplicate): FontForge drops it
     // and gives the glyph its code point as an alternate.
@@ -934,6 +962,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         }
         font.reindex();
     }
+    crate::splinesave::stash_dupenc(&mut font, &lines);
     // TrueType tables kept in the file (SFDGetTtfTable, SFDGetShortTable,
     // SFDGetTtTable): fpgm, prep, cvt and maxp are the font's programs;
     // any other is a table saved to be written out as it is.
@@ -1671,7 +1700,8 @@ pub fn write(font: &Font) -> String {
             if let Some(t) = font.index_of(&c.base) {
                 let [a, b, cc, d, e, f] = c.transform;
                 let s = if selected.get(k).and_then(plist::Value::as_boolean) == Some(true) { "S" } else { "N" };
-                o += &format!("Refer: {t} {} {s} {} {} {} {} {} {} 2\n", font.glyphs[t].unicode().map_or(-1, |u| u as i64), fmt(a), fmt(b), fmt(cc), fmt(d), fmt(e), fmt(f));
+                let flags = gattr("refflags").and_then(plist::Value::as_array).and_then(|a| a.get(k)).and_then(plist::Value::as_array).map(|a| a.iter().filter_map(plist::Value::as_signed_integer).map(|v| v.to_string()).collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()).unwrap_or_else(|| "2".into());
+                o += &format!("Refer: {t} {} {s} {} {} {} {} {} {} {flags}\n", font.glyphs[t].unicode().map_or(-1, |u| u as i64), fmt(a), fmt(b), fmt(cc), fmt(d), fmt(e), fmt(f));
             }
         });
         if let Some(lines) = ot.glyph_lines.get(&g.name) {

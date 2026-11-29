@@ -2571,7 +2571,6 @@ impl Splines {
         }
         let new = self.p[from].next.unwrap();
         let good = (1..fp.len()).rev().all(|i| self.near_point(new, fp[i].p, err) != -1.0);
-        if std::env::var_os("FWTRACE").is_some() { eprintln!("TRACE between ({},{})-({},{}) good={good}", self.p[from].me.x, self.p[from].me.y, self.p[to].me.x, self.p[to].me.y); }
         if good {
             if !self.is_linear_make(new) {
                 self.categorize(from);
@@ -2691,10 +2690,7 @@ impl Splines {
                 changed1 = self.spline2_interpolate(mid, err);
             }
         }
-        let me0 = self.p[mid].me;
-        let r = self.remove_mid_maybe_inner(mid, flags, err, lenmax2);
-        if std::env::var_os("FWTRACE").is_some() { eprintln!("TRACE mid ({},{}) interp={changed1} removed={r}", me0.x, me0.y); }
-        r || changed1
+        self.remove_mid_maybe_inner(mid, flags, err, lenmax2) || changed1
     }
 
     /// Calls `f` on each spline of a set, from its first point's.
@@ -3741,6 +3737,8 @@ impl Splines {
                         p.nextcp = p.me;
                     }
                 }
+                // The C reads coordinates through its point pointers.
+                pts[i].0 = p.me.get(k);
                 cspace[i].cnt = 0;
             }
             if let Some(h) = hints.as_deref_mut() {
@@ -3931,8 +3929,7 @@ fn leftmost(sp: &Splines) -> Vec<Bp> {
 
 /// CanonicalContours over the glyph's foreground layers: contours ordered
 /// by their leftmost point, then its distance from the baseline. Nothing
-/// moves unless some layer has two contours, and a layer is reordered only
-/// when its first contour changes (the C compares just the first).
+/// moves unless some layer has two contours.
 pub fn canonical_contours(g: &mut Glyph) {
     if std::iter::once(&g.contours).chain(g.layers.values()).all(|l| l.len() <= 1) {
         return;
@@ -3941,7 +3938,9 @@ pub fn canonical_contours(g: &mut Glyph) {
         let keys = leftmost(&Splines::from_contours(cs, false));
         let mut order: Vec<usize> = (0..cs.len()).collect();
         order.sort_by(|&i, &j| keys[i].x.total_cmp(&keys[j].x).then(keys[i].y.abs().total_cmp(&keys[j].y.abs())));
-        (order.first().is_some_and(|f| *f != 0)).then_some(order)
+        // The C's check for a change compares every contour with the first
+        // sorted one, so two or more contours always count as changed.
+        (order.len() > 1).then_some(order)
     };
     if let Some(order) = reorder(&g.contours) {
         g.contours = order.iter().map(|&i| g.contours[i].clone()).collect();
@@ -4020,4 +4019,39 @@ pub fn cluster(g: &mut Glyph, all_layers: bool, within: f64, max: f64, order2: b
         let made = out.by_ref().take(n).collect();
         g.layers.insert(k.clone(), made);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pt(x: f32, y: f32, typ: PointType) -> Point {
+        Point::new(x, y, typ)
+    }
+
+    #[test]
+    fn extrema_rounding_and_contour_order_follow_fontforge() {
+        use PointType::*;
+        // An arch: its top is an extremum mid-curve, long enough to keep.
+        let arch = Contour { points: vec![pt(0., 0., Line), pt(0., 100., OffCurve), pt(100., 100., OffCurve), pt(100., 0., Curve)] };
+        let mut g = Glyph { contours: vec![arch], ..Default::default() };
+        add_extrema(&mut g, Extrema::OnlyGood, 1000.0, false);
+        let on: Vec<(f32, f32)> = g.contours[0].points.iter().filter(|p| p.on_curve()).map(|p| (p.x, p.y)).collect();
+        assert_eq!(on, vec![(0., 0.), (50., 75.), (100., 0.)]);
+
+        // A point on a stem edge follows the rounded stem (50 + 50), not
+        // its own coordinate (100.6 would round to 101).
+        let mut g = Glyph { contours: vec![Contour { points: vec![pt(0., 0., Line), pt(10., 100.6, Line), pt(20., 0., Line)] }], ..Default::default() };
+        g.stems.h = vec![(50.3, 50.3)];
+        round_glyph(&mut g, 1.0, false);
+        assert_eq!(g.contours[0].points[1].y, 100.0);
+        assert_eq!(g.stems.h, vec![(50.0, 50.0)]);
+
+        // CanonicalContours reorders whenever there are two contours, even
+        // when the first stays first.
+        let square = |x: f32| Contour { points: vec![pt(x, 0., Line), pt(x, 10., Line), pt(x + 10., 10., Line), pt(x + 10., 0., Line)] };
+        let mut g = Glyph { contours: vec![square(0.), square(50.), square(20.)], ..Default::default() };
+        canonical_contours(&mut g);
+        assert_eq!(g.contours.iter().map(|c| c.points[0].x).collect::<Vec<_>>(), vec![0., 20., 50.]);
+    }
 }

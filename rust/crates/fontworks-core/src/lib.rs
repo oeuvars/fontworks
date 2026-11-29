@@ -62,6 +62,7 @@ pub mod sfd;
 pub mod sfnt;
 pub mod sfntnames;
 pub mod splineutil;
+pub mod splinesave;
 pub mod svgfont;
 pub mod winfonts;
 pub mod tables;

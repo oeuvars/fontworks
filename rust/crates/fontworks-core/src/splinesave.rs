@@ -1986,8 +1986,8 @@ fn u_isupper(c: i32) -> bool {
 /// `unialt(enc)` names more than one character.
 fn has_alt(c: i32) -> bool {
     char::from_u32(c as u32).is_some_and(|ch| {
-        let d = icu_normalizer::DecomposingNormalizerBorrowed::new_nfkd().normalize(&ch.to_string());
-        d.chars().count() > 1
+        let s = ch.to_string();
+        icu_normalizer::DecomposingNormalizerBorrowed::new_nfkd().normalize(&s).chars().count() > 1
     })
 }
 
@@ -2203,4 +2203,34 @@ pub(crate) fn blue_scale_figure(private: &[(String, String)], blues: Option<&[f6
         return -1.0;
     }
     rint(240.0 * 0.99 / max) / 240.0
+}
+
+/// Keeps an SFD's `DupEnc: slot orig` lines: further encoding slots of a
+/// glyph (by its SFD position), which FontForge's map holds and output
+/// glyph order follows.
+pub fn stash_dupenc(font: &mut Font, lines: &[&str]) {
+    let v: Vec<plist::Value> = lines
+        .iter()
+        .filter_map(|l| l.strip_prefix("DupEnc:"))
+        .filter_map(|r| {
+            let n: Vec<i64> = r.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+            (n.len() >= 2).then(|| plist::Value::Array(vec![plist::Value::Integer(n[0].into()), plist::Value::Integer(n[1].into())]))
+        })
+        .collect();
+    if !v.is_empty() {
+        font.extra.lib.insert(format!("{}dupenc", crate::ufo::ATTR_PREFIX), plist::Value::Array(v));
+    }
+}
+
+/// The DupEnc slots: (slot, glyph index).
+pub(crate) fn dup_slots(font: &Font) -> Vec<(usize, usize)> {
+    font.extra.lib.get(&format!("{}dupenc", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_array).map_or(Vec::new(), |a| {
+        a.iter()
+            .filter_map(|e| {
+                let e = e.as_array()?;
+                Some((e.first()?.as_signed_integer()? as usize, e.get(1)?.as_signed_integer()? as usize))
+            })
+            .filter(|(_, g)| *g < font.glyphs.len())
+            .collect()
+    })
 }
