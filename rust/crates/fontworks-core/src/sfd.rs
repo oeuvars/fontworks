@@ -654,7 +654,6 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     let resolve = |t: usize, orig: bool, has_orig: bool| -> Option<String> {
         if orig || has_orig { by_orig.get(&t).cloned() } else { by_enc.get(&(t as i64)).cloned() }
     };
-    let has_orig = raws.iter().any(|r| r.orig.is_some());
     // OpenType lookups, from the glyphs in file order.
     let glyph_ins: Vec<crate::sfd_lookups::GlyphIn> = raws
         .iter()

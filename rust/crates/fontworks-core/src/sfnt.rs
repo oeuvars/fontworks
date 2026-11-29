@@ -87,7 +87,7 @@ pub fn woff(sfnt: &[u8]) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     let start = 44 + 20 * tables.len();
     tables.iter().try_for_each(|(tag, raw)| {
-        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         z.write_all(raw).map_err(|e| e.to_string())?;
         let packed = z.finish().map_err(|e| e.to_string())?;
         let stored = if packed.len() < raw.len() { packed } else { raw.clone() };
