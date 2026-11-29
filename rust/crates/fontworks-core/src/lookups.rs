@@ -597,7 +597,25 @@ fn named_lists(font: &Font, key: &str) -> Vec<(String, Vec<String>)> {
 /// FontForge's `ScriptFromUnicode`: the OpenType script of a code point,
 /// `DFLT` when it has none.
 pub fn script_of(u: u32) -> &'static str {
-    crate::ot_names::SCRIPTS.iter().find(|(_, ranges)| ranges.iter().any(|(a, b)| (*a..=*b).contains(&u))).map_or("DFLT", |(t, _)| t)
+    let script = crate::ot_names::SCRIPTS.iter().find(|(_, ranges)| ranges.iter().any(|(a, b)| (*a..=*b).contains(&u))).map_or("DFLT", |(t, _)| t);
+    // With UseNewIndicScripts (on by default) Indic scripts take the tags
+    // of Microsoft's newer shaper.
+    let second = !matches!(crate::prefs::get("UseNewIndicScripts"), Some(crate::prefs::Pref::Int(0)));
+    if !second {
+        return script;
+    }
+    match script {
+        "beng" => "bng2",
+        "deva" => "dev2",
+        "gujr" => "gjr2",
+        "guru" => "gur2",
+        "knda" => "knd2",
+        "mlym" => "mlm2",
+        "orya" => "ory2",
+        "taml" => "tml2",
+        "telu" => "tel2",
+        other => other,
+    }
 }
 
 /// FontForge's `SCScriptFromUnicode`: a glyph's script from its code

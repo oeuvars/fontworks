@@ -994,9 +994,23 @@ fn synchronize_width(font: &mut Font, index: usize, new: f64, old: f64, selected
     });
 }
 
+/// `_BpTransform` for a move: FontForge trims moved points to 1/1024.
+fn moved(v: f32, off: f64) -> f32 {
+    (rint(1024.0 * (v as f64 + off)) / 1024.0) as f32
+}
+
+/// Moves a glyph's outlines, the references `keep` accepts and its
+/// vertical hints by `off`.
+fn shift(g: &mut crate::font::Glyph, off: f64, keep: impl Fn(&str) -> bool) {
+    g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| p.x = moved(p.x, off));
+    g.components.iter_mut().filter(|c| keep(&c.base)).for_each(|c| c.transform[4] = (c.transform[4] as f64 + off) as f32);
+    g.stems.v.iter_mut().for_each(|s| s.0 = (s.0 as f64 + off) as f32);
+    g.edited = true;
+}
+
 /// `SCSynchronizeLBearing` past the glyph itself: dependents of a base
 /// letter with its width move with it.
-fn synchronize_lbearing(font: &mut Font, index: usize, off: f32, depth: usize) {
+fn synchronize_lbearing(font: &mut Font, index: usize, off: f64, depth: usize) {
     let g = &font.glyphs[index];
     if depth > 16 || !is_probably_base(g.unicode()) {
         return;
@@ -1006,11 +1020,7 @@ fn synchronize_lbearing(font: &mut Font, index: usize, off: f32, depth: usize) {
         if font.glyphs[d].advance != width {
             return;
         }
-        let dg = &mut font.glyphs[d];
-        dg.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| p.x += off);
-        dg.components.iter_mut().filter(|c| c.base != name).for_each(|c| c.transform[4] += off);
-        dg.stems.v.iter_mut().for_each(|s| s.0 += off);
-        dg.edited = true;
+        shift(&mut font.glyphs[d], off, |base| base != name);
         synchronize_lbearing(font, d, off, depth + 1);
     });
 }
@@ -1026,10 +1036,8 @@ fn move_glyph(font: &mut Font, index: usize, tx: f64, selected: &[bool]) {
         font.glyphs[index].lib.insert(key, v);
     }
     let g = &mut font.glyphs[index];
-    let tx = tx as f32;
-    g.anchors.iter_mut().for_each(|a| a.x += tx);
-    crate::ops::transform(g, [1.0, 0.0, 0.0, 1.0, tx, 0.0]);
-    g.edited = true;
+    g.anchors.iter_mut().for_each(|a| a.x = moved(a.x, tx));
+    shift(g, tx, |_| true);
     if tx != 0.0 && is_alpha(g.unicode()) {
         synchronize_lbearing(font, index, tx, 0);
     }
@@ -1289,28 +1297,38 @@ impl PairTable {
         if self.vertical { &mut font.vkerning } else { &mut font.kerning }
     }
 
-    /// Drops the subtable's pairs `gone` accepts.
+    /// Drops the subtable's kerns `gone` accepts. Pairs that move more than
+    /// the first glyph's advance are FontForge PSTs, which kerning leaves.
     fn remove(&self, font: &mut Font, gone: impl Fn(&str, &str) -> bool) {
-        let pair = |r: &Rule| match r {
-            Rule::Pair { glyph, other, .. } => Some((glyph.clone(), other.clone())),
+        let vertical = self.vertical;
+        let kern = move |r: &Rule| match r {
+            Rule::Pair { glyph, other, first, second } if *second == [0; 4] && (if vertical { first[..3] == [0; 3] } else { first[0] == 0 && first[1] == 0 && first[3] == 0 }) => Some((glyph.clone(), other.clone())),
             _ => None,
         };
         if self.backed {
-            let current: Vec<(String, String)> = crate::lookups::kerning_rules(font, self.lookup, self.sub).iter().filter_map(pair).filter(|(l, r)| gone(l, r)).collect();
+            let current: Vec<(String, String)> = crate::lookups::kerning_rules(font, self.lookup, self.sub).iter().filter_map(kern).filter(|(l, r)| gone(l, r)).collect();
             let k = self.kerning(font);
             current.iter().for_each(|(l, r)| k.set(l, r, None));
         }
-        font.lookups[self.lookup].subtables[self.sub].rules.retain(|r| pair(r).is_none_or(|(l, o)| !gone(&l, &o)));
+        font.lookups[self.lookup].subtables[self.sub].rules.retain(|r| kern(r).is_none_or(|(l, o)| !gone(&l, &o)));
     }
 
-    /// Adds pairs at the front, `pairs[0]` first.
-    fn prepend(&self, font: &mut Font, pairs: Vec<(String, String, i32)>) {
+    /// Adds kerns so each glyph lists them first, `pairs[0]` foremost. A
+    /// binary font's own rules are kept in file order and listed newest
+    /// first (as parsettfatt.c prepends), so there they go at the end.
+    fn prepend(&self, font: &mut Font, mut pairs: Vec<(String, String, i32)>) {
         if self.backed {
             let k = self.kerning(font);
             pairs.iter().for_each(|(l, r, v)| k.set(l, r, Some(*v as f32)));
         }
+        let at_end = !self.backed && matches!(font.source, crate::Source::Binary { .. });
+        if at_end {
+            pairs.reverse();
+        }
         let rules: Vec<Rule> = pairs.into_iter().map(|(l, r, v)| self.rule(l, r, v)).collect();
-        font.lookups[self.lookup].subtables[self.sub].rules.splice(0..0, rules);
+        let list = &mut font.lookups[self.lookup].subtables[self.sub].rules;
+        let at = if at_end { list.len() } else { 0 };
+        list.splice(at..at, rules);
     }
 }
 

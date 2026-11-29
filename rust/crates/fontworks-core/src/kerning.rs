@@ -208,11 +208,12 @@ mod tests {
     }
 }
 
-/// Auto kerning from glyph profiles, after FontForge's Auto Kern: the gap
-/// between two glyphs is measured band by band across their shared height,
-/// each band's open space capped so a long open side does not dominate, and
-/// the pair is kerned toward the gap of a reference pair (HH for capitals,
-/// nn for lowercase).
+/// The app's quick auto kerning and spacing against a reference glyph:
+/// the gap between two glyphs is measured band by band across their shared
+/// height, each band's open space capped so a long open side does not
+/// dominate, and the pair is kerned toward the gap of a reference pair (HH
+/// for capitals, nn for lowercase). FontForge's own algorithms, which the
+/// scripting interfaces run, are in [`crate::autowidth`].
 pub mod auto {
     use crate::font::Font;
     use crate::outline::PathEl;
@@ -332,8 +333,8 @@ pub mod auto {
     }
 
     /// New sidebearings for `glyphs` so each side's mean optical space
-    /// matches the reference glyph's (FontForge's Auto Width, measured
-    /// between the baseline and `top`): `(index, left, right)`, rounded.
+    /// matches the reference glyph's, measured between the baseline and
+    /// `top`: `(index, left, right)`, rounded.
     pub fn width(font: &Font, glyphs: &[usize], reference: usize, top: f32) -> Vec<(usize, f32, f32)> {
         let Some((rx0, _, rx1, _)) = font.bounds(reference) else { return Vec::new() };
         let Some((dl, dr)) = side_depths(font, reference, 0.0, top) else { return Vec::new() };

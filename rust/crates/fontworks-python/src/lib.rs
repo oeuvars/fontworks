@@ -26,9 +26,7 @@ fn err(e: impl std::fmt::Display) -> PyErr {
 /// The font's encoding name: as set or read from an SFD, else what
 /// FontForge gives a font of its kind.
 fn encoding_name(f: &Font) -> String {
-    f.extra.lib.get(&format!("{}encoding", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_string).map(str::to_string).unwrap_or_else(|| {
-        if f.glyphs.iter().any(|g| g.unicodes.iter().any(|c| *c as u32 > 0xFFFF)) { "UnicodeFull".into() } else { "UnicodeBmp".into() }
-    })
+    fontworks_core::encoding::encoding_name(f)
 }
 
 /// Each glyph's slot in the font's encoding (FontForge's glyph.encoding):
@@ -75,40 +73,7 @@ fn anchor_from_tuple(t: &Bound<'_, PyTuple>) -> PyResult<(fontworks_core::Anchor
 }
 
 fn encoding_slots(f: &Font) -> Vec<i64> {
-    let name = encoding_name(f);
-    let low = name.to_lowercase();
-    let attr = format!("{}slot", fontworks_core::ATTR_PREFIX);
-    if low == "custom" || low == "original" || low.starts_with("compacted") {
-        // SFD slots when the file gave them, else glyph order.
-        let given: Vec<Option<i64>> = f.glyphs.iter().map(|g| g.lib.get(&attr).and_then(plist::Value::as_signed_integer).filter(|v| *v >= 0)).collect();
-        return if given.iter().all(Option::is_some) { given.into_iter().flatten().collect() } else { (0..f.glyphs.len() as i64).collect() };
-    }
-    let table: Option<Vec<char>> = (!low.starts_with("unicode") && !low.starts_with("iso10646")).then(|| fontworks_core::encoding::code_page(&name).map(|(_, e)| e.chars())).flatten();
-    let size = match &table {
-        Some(_) => 256,
-        None if low.contains("full") || low.contains("4") => 0x110000,
-        None => 0x10000,
-    };
-    let mut next = size;
-    // In an 8-bit encoding the slots an SFD gave stand (FontForge keeps the
-    // file's map); the rest follow the encoding.
-    f.glyphs
-        .iter()
-        .map(|g| {
-            if let Some(given) = g.lib.get(&attr).and_then(plist::Value::as_signed_integer).filter(|v| *v >= 0 && table.is_some()) {
-                return given;
-            }
-            let slot = match (&table, g.unicode()) {
-                (Some(t), Some(c)) => t.iter().position(|x| *x == c).map(|p| p as i64 + 0x20).filter(|_| (c as u32) >= 0x20),
-                (None, Some(c)) if (c as i64) < size => Some(c as i64),
-                _ => None,
-            };
-            slot.unwrap_or_else(|| {
-                next += 1;
-                next - 1
-            })
-        })
-        .collect()
+    fontworks_core::encoding::encoding_slots(f)
 }
 
 /// An open font, its selection, and what the Python API keeps beside it.
@@ -173,9 +138,7 @@ struct PyPoint {
     x: f64,
     #[pyo3(get, set)]
     y: f64,
-    #[pyo3(get, set)]
     on_curve: bool,
-    #[pyo3(get, set)]
     selected: bool,
     #[pyo3(get, set)]
     name: Option<String>,
@@ -206,6 +169,26 @@ impl PyPoint {
 
 #[pymethods]
 impl PyPoint {
+    // FontForge's on_curve and selected are byte members: they read as ints.
+    #[getter]
+    fn on_curve(&self) -> u8 {
+        u8::from(self.on_curve)
+    }
+    #[setter]
+    fn set_on_curve(&mut self, v: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.on_curve = v.is_truthy()?;
+        Ok(())
+    }
+    #[getter]
+    fn selected(&self) -> u8 {
+        u8::from(self.selected)
+    }
+    #[setter]
+    fn set_selected(&mut self, v: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.selected = v.is_truthy()?;
+        Ok(())
+    }
+
     #[new]
     #[pyo3(signature = (*args))]
     fn py_new(args: &Bound<'_, PyTuple>) -> PyResult<Self> {
@@ -693,7 +676,7 @@ impl PyLayer {
     /// one that cannot become splines is an error (the layer is left as is).
     fn correctDirection(&mut self) -> PyResult<()> {
         self.check()?;
-        self.with(fontworks_core::ops::correct_direction);
+        self.with(|g, _| drop(fontworks_core::ops::ff_correct_direction(g)));
         Ok(())
     }
     #[pyo3(signature = (*args, **kw))]
@@ -1006,7 +989,7 @@ impl PyGlyph {
         self.edit(|_, g, _| drop(fontworks_core::ops::add_extrema(g)))
     }
     fn correctDirection(&self) -> PyResult<()> {
-        self.edit(|_, g, q| fontworks_core::ops::correct_direction(g, q))
+        self.edit(|_, g, _| drop(fontworks_core::ops::ff_correct_direction(g)))
     }
     fn canonicalStart(&self) -> PyResult<()> {
         self.edit(|_, g, _| fontworks_core::ops::canonical_start(g))
@@ -1036,8 +1019,14 @@ impl PyGlyph {
         self.edit(|_, g, q| out = fontworks_core::ops::stroke_nib(g, &nib, &opts, q))?;
         out.map_err(err)
     }
-    fn unlinkRef(&self) -> PyResult<()> {
-        self.edit(|f, g, _| fontworks_core::ops::decompose(f, g))
+    #[pyo3(signature = (name = None))]
+    fn unlinkRef(&self, name: Option<String>) -> PyResult<()> {
+        let mut found = true;
+        self.edit(|f, g, _| found = fontworks_core::ops::unlink_refs(f, g, name.as_deref()))?;
+        match name {
+            Some(n) if !found => Err(pyo3::exceptions::PyEnvironmentError::new_err(format!("No reference named {n} found in glyph {}", self.name))),
+            _ => Ok(()),
+        }
     }
     fn build(&self) -> PyResult<()> {
         let built = self.with(|f, i| fontworks_core::ops::build_composite(f, &f.glyphs[i].name.clone()))?;
@@ -1055,11 +1044,7 @@ impl PyGlyph {
     fn isWorthOutputting(&self) -> PyResult<bool> {
         // SCWorthOutputting: it draws, its width was set, it has anchors,
         // or other glyphs use it.
-        self.with(|f, i| {
-            let g = &f.glyphs[i];
-            let width_set = g.lib.get(&format!("{}widthset", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_boolean) != Some(false);
-            !f.outline(i).is_empty() || g.image.is_some() || width_set || !g.anchors.is_empty() || !f.used_by(&g.name).is_empty()
-        })
+        self.with(|f, i| f.worth_outputting(i))
     }
     #[pyo3(name = "import")]
     fn import_(&self, file: PathBuf) -> PyResult<()> {
@@ -1338,20 +1323,28 @@ impl PyFont {
         info.family = v;
         s.font.set_info(info);
     }
+    /// `sf->weight`, the PostScript weight name.
     #[getter]
     fn weight(&self) -> String {
-        self.f.lock().unwrap().font.info.style.clone()
+        let s = self.f.lock().unwrap();
+        fontworks_core::pfminfo::weight_name(&s.font).unwrap_or_else(|| s.font.info.style.clone())
     }
     #[setter]
     fn set_weight(&self, v: String) {
         let mut s = self.f.lock().unwrap();
+        fontworks_core::fontinfo::set(&mut s.font, "postscriptWeightName", Some(plist::Value::String(v.clone())));
         let mut info = s.font.info.clone();
         info.style = v;
         s.font.set_info(info);
     }
+    /// A binary font's copyright is ASCII, as SFFillFromTTF strips it.
     #[getter]
     fn copyright(&self) -> String {
-        self.f.lock().unwrap().font.info.copyright.clone()
+        let s = self.f.lock().unwrap();
+        match s.font.source {
+            fontworks_core::Source::Binary { .. } => fontworks_core::sfntnames::strip_to_ascii(&s.font.info.copyright),
+            _ => s.font.info.copyright.clone(),
+        }
     }
     #[setter]
     fn set_copyright(&self, v: String) {
@@ -1382,9 +1375,10 @@ impl PyFont {
         info.italic_angle = v as f32;
         s.font.set_info(info);
     }
+    /// SFCapHeight: from the capitals' tops, -1e23 when there are none.
     #[getter]
     fn capHeight(&self) -> f64 {
-        self.f.lock().unwrap().font.info.cap_height as f64
+        fontworks_core::metricsfiles::cap_and_x_height(&self.f.lock().unwrap().font).0.unwrap_or(-1e23)
     }
     #[setter]
     fn set_capHeight(&self, v: f64) {
@@ -1393,9 +1387,10 @@ impl PyFont {
         info.cap_height = v as f32;
         s.font.set_info(info);
     }
+    /// SFXHeight: from the lowercase tops, -1e23 when there are none.
     #[getter]
     fn xHeight(&self) -> f64 {
-        self.f.lock().unwrap().font.info.x_height as f64
+        fontworks_core::metricsfiles::cap_and_x_height(&self.f.lock().unwrap().font).1.unwrap_or(-1e23)
     }
     #[setter]
     fn set_xHeight(&self, v: f64) {
@@ -1405,119 +1400,25 @@ impl PyFont {
         s.font.set_info(info);
     }
     #[getter]
-    fn os2_weight(&self) -> f64 {
-        self.f.lock().unwrap().font.info.weight_class as f64
-    }
-    #[setter]
-    fn set_os2_weight(&self, v: f64) {
-        let mut s = self.f.lock().unwrap();
-        let mut info = s.font.info.clone();
-        info.weight_class = v as f32;
-        s.font.set_info(info);
-    }
-    #[getter]
-    fn os2_typoascent(&self) -> f64 {
-        self.f.lock().unwrap().font.info.typo_ascender as f64
-    }
-    #[setter]
-    fn set_os2_typoascent(&self, v: f64) {
-        let mut s = self.f.lock().unwrap();
-        let mut info = s.font.info.clone();
-        info.typo_ascender = v as f32;
-        s.font.set_info(info);
-    }
-    #[getter]
-    fn os2_typodescent(&self) -> f64 {
-        self.f.lock().unwrap().font.info.typo_descender as f64
-    }
-    #[setter]
-    fn set_os2_typodescent(&self, v: f64) {
-        let mut s = self.f.lock().unwrap();
-        let mut info = s.font.info.clone();
-        info.typo_descender = v as f32;
-        s.font.set_info(info);
-    }
-    #[getter]
-    fn os2_typolinegap(&self) -> f64 {
-        self.f.lock().unwrap().font.info.typo_line_gap as f64
-    }
-    #[setter]
-    fn set_os2_typolinegap(&self, v: f64) {
-        let mut s = self.f.lock().unwrap();
-        let mut info = s.font.info.clone();
-        info.typo_line_gap = v as f32;
-        s.font.set_info(info);
-    }
-    #[getter]
-    fn os2_winascent(&self) -> f64 {
-        self.f.lock().unwrap().font.info.win_ascent as f64
-    }
-    #[setter]
-    fn set_os2_winascent(&self, v: f64) {
-        let mut s = self.f.lock().unwrap();
-        let mut info = s.font.info.clone();
-        info.win_ascent = v as f32;
-        s.font.set_info(info);
-    }
-    #[getter]
-    fn os2_windescent(&self) -> f64 {
-        self.f.lock().unwrap().font.info.win_descent as f64
-    }
-    #[setter]
-    fn set_os2_windescent(&self, v: f64) {
-        let mut s = self.f.lock().unwrap();
-        let mut info = s.font.info.clone();
-        info.win_descent = v as f32;
-        s.font.set_info(info);
-    }
-    #[getter]
-    fn hhea_ascent(&self) -> f64 {
-        self.f.lock().unwrap().font.info.hhea_ascender as f64
-    }
-    #[setter]
-    fn set_hhea_ascent(&self, v: f64) {
-        let mut s = self.f.lock().unwrap();
-        let mut info = s.font.info.clone();
-        info.hhea_ascender = v as f32;
-        s.font.set_info(info);
-    }
-    #[getter]
-    fn hhea_descent(&self) -> f64 {
-        self.f.lock().unwrap().font.info.hhea_descender as f64
-    }
-    #[setter]
-    fn set_hhea_descent(&self, v: f64) {
-        let mut s = self.f.lock().unwrap();
-        let mut info = s.font.info.clone();
-        info.hhea_descender = v as f32;
-        s.font.set_info(info);
-    }
-    #[getter]
-    fn hhea_linegap(&self) -> f64 {
-        self.f.lock().unwrap().font.info.hhea_line_gap as f64
-    }
-    #[setter]
-    fn set_hhea_linegap(&self, v: f64) {
-        let mut s = self.f.lock().unwrap();
-        let mut info = s.font.info.clone();
-        info.hhea_line_gap = v as f32;
-        s.font.set_info(info);
-    }
-    #[getter]
     fn fullname(&self) -> String {
         let s = self.f.lock().unwrap();
-        s.font.extra.lib.get(&format!("{}fullname", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_string).map(str::to_string).unwrap_or_else(|| format!("{} {}", s.font.info.family, s.font.info.style))
+        let text = |v: Option<plist::Value>| v.and_then(|v| v.as_string().map(str::to_string));
+        text(fontworks_core::fontinfo::get(&s.font, "postscriptFullName"))
+            .or_else(|| text(s.font.extra.lib.get(&format!("{}fullname", fontworks_core::ATTR_PREFIX)).cloned()))
+            .unwrap_or_else(|| format!("{} {}", s.font.info.family, s.font.info.style))
     }
     #[setter]
     fn set_fullname(&self, v: String) {
         let mut s = self.f.lock().unwrap();
         s.font.extra.lib.insert(format!("{}fullname", fontworks_core::ATTR_PREFIX), plist::Value::String(v.clone()));
+        fontworks_core::fontinfo::set(&mut s.font, "postscriptFullName", Some(plist::Value::String(v.clone())));
         fontworks_core::fontinfo::set(&mut s.font, "openTypeNamePreferredFamilyName", None);
         let _ = v;
     }
     #[getter]
-    fn em(&self) -> f64 {
-        self.f.lock().unwrap().font.info.units_per_em as f64
+    fn em(&self) -> i64 {
+        let s = self.f.lock().unwrap();
+        (fontworks_core::pfminfo::ascent(&s.font) + fontworks_core::pfminfo::descent(&s.font)) as i64
     }
     /// Scales the font to a new em, as FontForge's em setter does.
     #[setter]
@@ -1527,6 +1428,7 @@ impl PyFont {
         if (k - 1.0).abs() < 1e-6 {
             return;
         }
+        let pfm = fontworks_core::pfminfo::scale_to_em(&mut s.font, em as i32);
         s.font.glyphs.iter_mut().for_each(|g| {
             fontworks_core::ops::transform(g, [k, 0.0, 0.0, k, 0.0, 0.0]);
             g.advance *= k;
@@ -1540,14 +1442,16 @@ impl PyFont {
             *v *= k;
         }
         s.font.set_info(info);
+        fontworks_core::pfminfo::store(&mut s.font, &pfm);
+    }
+    /// `sf->ascent`: the em's split, not the typo ascender.
+    #[getter]
+    fn ascent(&self) -> i64 {
+        fontworks_core::pfminfo::ascent(&self.f.lock().unwrap().font) as i64
     }
     #[getter]
-    fn ascent(&self) -> f64 {
-        self.f.lock().unwrap().font.info.typo_ascender as f64
-    }
-    #[getter]
-    fn descent(&self) -> f64 {
-        -self.f.lock().unwrap().font.info.typo_descender as f64
+    fn descent(&self) -> i64 {
+        fontworks_core::pfminfo::descent(&self.f.lock().unwrap().font) as i64
     }
     #[getter]
     fn path(&self) -> String {
@@ -1567,21 +1471,19 @@ impl PyFont {
         });
         s.font.extra.lib.insert(format!("{}order2", fontworks_core::ATTR_PREFIX), plist::Value::Boolean(q));
     }
+    /// The font's name strings, English first with FontForge's defaults
+    /// for those it lacks (DefaultTTFEnglishNames).
     #[getter]
     fn sfnt_names(&self) -> Vec<(String, String, String)> {
         let s = self.f.lock().unwrap();
-        let i = &s.font.info;
-        [("Copyright", &i.copyright), ("Family", &i.family), ("SubFamily", &i.style), ("Version", &i.version), ("PostScriptName", &i.postscript_name), ("Designer", &i.designer), ("License", &i.license)]
-            .iter()
-            .filter(|(_, v)| !v.is_empty())
-            .map(|(k, v)| ("English (US)".to_string(), k.to_string(), v.to_string()))
-            .chain(fontworks_core::fontinfo::get(&s.font, "openTypeNameRecords").and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(|r| {
-                let d = r.as_dictionary()?;
-                let id = d.get("nameID")?.as_signed_integer()?;
-                let lang = d.get("languageID")?.as_signed_integer()?;
-                let name = ["Copyright", "Family", "SubFamily", "UniqueID", "Fullname", "Version", "PostScriptName", "Trademark", "Manufacturer", "Designer", "Descriptor", "Vendor URL", "Designer URL", "License", "License URL", "", "Preferred Family", "Preferred Styles", "Compatible Full", "Sample Text", "CID findfont Name", "WWS Family", "WWS Subfamily"].get(id as usize).map_or(id.to_string(), |n| n.to_string());
-                Some((langs::LANGUAGES.iter().find(|(_, id)| *id as i64 == lang).map_or(format!("{lang:#x}"), |(n, _)| n.to_string()), name, d.get("string")?.as_string()?.to_string()))
-            }))
+        const IDS: [&str; 26] = [
+            "Copyright", "Family", "SubFamily", "UniqueID", "Fullname", "Version", "PostScriptName", "Trademark", "Manufacturer", "Designer", "Descriptor", "Vendor URL", "Designer URL", "License",
+            "License URL", "", "Preferred Family", "Preferred Styles", "Compatible Full", "Sample Text", "CID findfont Name", "WWS Family", "WWS Subfamily", "Light Background", "Dark Background",
+            "Variations PostScript Name Prefix",
+        ];
+        fontworks_core::sfntnames::sfnt_names(&s.font)
+            .into_iter()
+            .map(|(lang, id, text)| (langs::LANGUAGES.iter().find(|(_, l)| *l == lang).map_or(format!("{lang:#x}"), |(n, _)| n.to_string()), IDS[id].to_string(), text))
             .collect()
     }
     #[getter]
@@ -1796,7 +1698,7 @@ impl PyFont {
         self.each_selected(|_, g, _| drop(fontworks_core::ops::add_extrema(g)));
     }
     fn correctDirection(&self) {
-        self.each_selected(|_, g, q| fontworks_core::ops::correct_direction(g, q));
+        self.each_selected(|f, g, _| fontworks_core::ops::ff_correct_direction_unlinking(f, g));
     }
     fn autoHint(&self) {
         let mut s = self.f.lock().unwrap();
@@ -1846,51 +1748,94 @@ impl PySelection {
     fn invert(&self) {
         self.f.lock().unwrap().selected.iter_mut().for_each(|b| *b = !*b);
     }
-    /// Selects glyphs by name, Unicode or glyph object; flag strings
-    /// ("more", "less", "unicode", "ranges") as FontForge takes them.
+    /// PyFFSelection_select: names, glyphs and integers (encoding slots, or
+    /// code points after the "unicode" flag), with flag tuples ("more",
+    /// "less", "unicode", "encoding", "singletons", "ranges") changing how
+    /// what follows is taken. The selection is by encoding slot.
     #[pyo3(signature = (*items))]
     fn select(&self, items: &Bound<'_, PyTuple>) -> PyResult<()> {
         let mut s = self.f.lock().unwrap();
-        let mut value = true;
-        let mut merge = false;
-        let mut picked = Vec::new();
-        for item in items.iter() {
-            let things: Vec<Bound<'_, PyAny>> = if item.is_instance_of::<PyTuple>() { item.try_iter()?.collect::<PyResult<_>>()? } else { vec![item.clone()] };
-            for t in things {
-                if let Ok(word) = t.extract::<String>() {
-                    match word.as_str() {
-                        "more" => merge = true,
-                        "less" => {
-                            merge = true;
-                            value = false;
-                        }
-                        "unicode" | "encoding" | "singletons" | "ranges" => {}
-                        name => picked.extend(s.font.index_of(name)),
-                    }
-                } else if let Ok(g) = t.extract::<PyRef<PyGlyph>>() {
-                    picked.extend(s.font.index_of(&g.name));
-                } else if let Ok(u) = t.extract::<u32>() {
-                    picked.extend(char::from_u32(u).and_then(|c| s.font.index_of_char(c)));
+        let slots = encoding_slots(&s.font);
+        let enc_count = slots.iter().copied().max().map_or(0, |m| m + 1).max(encoding_size(&s.font));
+        let (mut less, mut unicode, mut ranges) = (false, false, false);
+        let mut range_first: Option<i64> = None;
+        let mut mark = |s: &mut State, enc: i64, less: bool| {
+            if let Some(i) = slots.iter().position(|e| *e == enc) {
+                s.selected[i] = !less;
+            }
+        };
+        for (k, item) in items.iter().enumerate() {
+            if !item.is_instance_of::<pyo3::types::PyString>() && item.cast::<pyo3::types::PySequence>().is_ok() {
+                // FlagsFromTuple skips None entries.
+                let words: Vec<String> = item.try_iter()?.filter(|w| w.as_ref().map_or(true, |w| !w.is_none())).map(|w| w?.extract::<String>()).collect::<PyResult<_>>()?;
+                let has = |w: &str| words.iter().any(|x| x == w);
+                if let Some(bad) = words.iter().find(|w| !["more", "less", "unicode", "encoding", "singletons", "ranges"].contains(&w.as_str())) {
+                    return Err(PyValueError::new_err(format!("Unknown select flag: {bad}")));
+                }
+                if has("more") || has("less") {
+                    less = has("less");
+                } else if k == 0 {
+                    s.selected.iter_mut().for_each(|b| *b = false);
+                }
+                if has("unicode") || has("encoding") {
+                    unicode = has("unicode");
+                }
+                if has("singletons") || has("ranges") {
+                    ranges = has("ranges");
+                }
+                range_first = None;
+                continue;
+            }
+            if k == 0 {
+                s.selected.iter_mut().for_each(|b| *b = false);
+            }
+            let enc: i64 = if let Ok(name) = item.extract::<String>() {
+                s.font.index_of(&name).map_or(-1, |i| slots[i])
+            } else if let Ok(g) = item.extract::<PyRef<PyGlyph>>() {
+                s.font.index_of(&g.name).map_or(-1, |i| slots[i])
+            } else if let Ok(n) = item.extract::<i64>() {
+                if unicode { char::from_u32(n as u32).and_then(|c| s.font.index_of_char(c)).map_or(-1, |i| slots[i]) } else { n }
+            } else {
+                return Err(pyo3::exceptions::PyTypeError::new_err("Unexpected argument type"));
+            };
+            if enc < 0 || enc >= enc_count {
+                return Err(PyValueError::new_err("Encoding is out of range"));
+            }
+            mark(&mut s, enc, less);
+            if ranges {
+                match range_first {
+                    None => range_first = Some(enc),
+                    Some(first) => (first.min(enc)..=first.max(enc)).for_each(|e| mark(&mut s, e, less)),
                 }
             }
         }
-        if !merge {
-            s.selected.iter_mut().for_each(|b| *b = false);
-        }
-        picked.into_iter().for_each(|i| s.selected[i] = value);
         Ok(())
     }
     #[getter]
     fn byGlyphs(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let s = self.f.lock().unwrap();
-        let glyphs = s.selected.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| Py::new(py, PyGlyph { f: self.f.clone(), name: s.font.glyphs[i].name.clone() })).collect::<PyResult<Vec<_>>>()?;
+        let glyphs = selected_by_slot(&s).into_iter().map(|(_, i)| Py::new(py, PyGlyph { f: self.f.clone(), name: s.font.glyphs[i].name.clone() })).collect::<PyResult<Vec<_>>>()?;
         Ok(pyo3::types::PyList::new(py, glyphs)?.call_method0("__iter__")?.unbind())
     }
+    /// The selected encoding slots, in order.
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let s = self.f.lock().unwrap();
-        let idx: Vec<usize> = s.selected.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| i).collect();
+        let idx: Vec<i64> = selected_by_slot(&s).into_iter().map(|(e, _)| e).collect();
         Ok(pyo3::types::PyList::new(py, idx)?.call_method0("__iter__")?.unbind())
     }
+}
+
+/// Selected glyphs as (encoding slot, glyph index), by slot.
+fn selected_by_slot(s: &State) -> Vec<(i64, usize)> {
+    let slots = encoding_slots(&s.font);
+    let mut v: Vec<(i64, usize)> = s.selected.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| (slots[i], i)).collect();
+    v.sort();
+    v
+}
+
+/// The number of slots the font's encoding has before unencoded glyphs.
+fn encoding_size(f: &Font) -> i64 {
+    fontworks_core::encoding::encoding_size(f)
 }
 
 // ------------------------------------------------------- module functions

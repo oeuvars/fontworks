@@ -32,7 +32,8 @@ pub fn generate_with(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crat
         crate::save_ufo(font, &ufo).map_err(|e| e.to_string())?;
         Ok((ufo, tempdir::Guard(dir)))
     };
-    let ttf = || ufo().and_then(|(u, _g)| crate::export::compile_hinted_with(&u, true));
+    // OS/2, hhea and post as tottf.c fills them from the font's pfminfo.
+    let ttf = || ufo().and_then(|(u, _g)| crate::export::compile_hinted_with(&u, true)).and_then(|b| crate::pfminfo::patch_sfnt(font, &b));
     let bytes: Vec<u8> = match ext.as_str() {
         "sfd" => crate::sfd::write(font).into_bytes(),
         "sfdir" => return crate::sfd::write_dir(font, path).map_err(|e| e.to_string()),
@@ -40,7 +41,7 @@ pub fn generate_with(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crat
         "ufo2" => return crate::save_ufo2(font, path).map_err(|e| e.to_string()),
         "ttf" if name.ends_with(".strikes.ttf") => crate::ebdt::embed(&ttf()?, &strikes(), false, false)?,
         "ttf" | "gai" => ttf()?,
-        "otf" => ufo().and_then(|(u, _g)| crate::cff_write::otf(&u))?,
+        "otf" => ufo().and_then(|(u, _g)| crate::cff_write::otf(&u)).and_then(|b| crate::pfminfo::patch_sfnt(font, &b))?,
         "ttc" => crate::sfnt::collection(&[ttf()?])?,
         "woff" => {
             let mut w = crate::sfnt::woff(&ttf()?)?;

@@ -547,7 +547,7 @@ const DESCENDER: &[(u32, u32)] = &[(0x67, 0x67), (0x6a, 0x6a), (0x70, 0x70), (0x
 
 /// SFCapHeight and SFXHeight with their errors: None when no glyph of
 /// the list is in the font.
-pub(crate) fn cap_and_x_height(font: &Font) -> (Option<f64>, Option<f64>) {
+pub fn cap_and_x_height(font: &Font) -> (Option<f64>, Option<f64>) {
     (standard_height(font, true, CAPHEIGHT), standard_height(font, true, XHEIGHT))
 }
 
@@ -650,7 +650,7 @@ fn quick_xheight(font: &Font) -> f64 {
 /// Python form: kind name, then values in font units; or SetTeXParams'
 /// arguments: kind number, design size in points, slant in percent, then
 /// font units), defaulted by TeXDefaultParams when unset.
-pub(crate) fn tex_data(font: &Font) -> (u8, [i32; 22], i32) {
+pub fn tex_data(font: &Font) -> (u8, [i32; 22], i32) {
     let attr = |k: &str| font.extra.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
     let num = |v: &plist::Value| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)).unwrap_or(0.0);
     let em = em(font) as f64;

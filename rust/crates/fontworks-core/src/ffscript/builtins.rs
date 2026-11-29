@@ -95,7 +95,14 @@ pub fn font_variable(session: &mut Session, name: &str) -> R {
         "ascent" => Value::Int(i.typo_ascender as i64),
         "descent" => Value::Int(-i.typo_descender as i64),
         "italicangle" => Value::Real(i.italic_angle as f64),
-        "selection" => Value::Arr(open.selected.iter().map(|b| Value::Int(*b as i64)).collect()),
+        // One entry per encoding slot, as FontForge's fv->selected.
+        "selection" => {
+            let slots = crate::encoding::encoding_slots(&open.font);
+            let count = slots.iter().copied().max().map_or(0, |m| m + 1).max(crate::encoding::encoding_size(&open.font));
+            let mut v = vec![Value::Int(0); count as usize];
+            slots.iter().zip(&open.selected).filter(|(_, b)| **b).for_each(|(e, _)| v[*e as usize] = Value::Int(1));
+            Value::Arr(v)
+        }
         "macstyle" => Value::Int(((i.weight_class >= 600.0) as i64) | ((i.italic_angle != 0.0) as i64) << 1),
         "mmcount" => Value::Int(0),
         "panose" => Value::Arr(vec![Value::Int(0); 10]),
@@ -135,40 +142,68 @@ fn open_font(session: &mut Session, path: &str) -> R {
     Ok(Value::Void)
 }
 
-fn select(session: &mut Session, args: &[Value], value: bool, clear: bool) -> R {
+/// bDoSelect: arguments in pairs select ranges of encoding slots (or one
+/// at a time with `by_ranges` off); an array sets the whole selection.
+/// Names, integers (slots) and 0uXXXX code points are taken as
+/// ParseCharIdent takes them. The count selected, or -1/-2 for a failure
+/// after or before any, when errors are not raised.
+fn select(session: &mut Session, args: &[Value], value: bool, clear: bool, by_ranges: bool, signal: bool) -> R {
     let open = session.font()?;
+    let slots = crate::encoding::encoding_slots(&open.font);
+    let enc_count = slots.iter().copied().max().map_or(0, |m| m + 1).max(crate::encoding::encoding_size(&open.font));
     if clear {
         open.selected.iter_mut().for_each(|b| *b = false);
     }
+    if let [Value::Arr(items)] = args {
+        let mut any = 0;
+        for (i, v) in items.iter().enumerate().take(enc_count as usize) {
+            let Value::Int(n) = v else {
+                return if signal { Err("Bad type within selection array".into()) } else { Ok(Value::Int(if any > 0 { -1 } else { -2 })) };
+            };
+            slots.iter().enumerate().filter(|(_, e)| **e == i as i64).for_each(|(g, _)| open.selected[g] = *n != 0);
+            any += 1;
+        }
+        return Ok(Value::Int(any));
+    }
+    let ident = |v: &Value| -> Result<i64, String> {
+        let slot = match v {
+            Value::Int(n) => *n,
+            Value::Unicode(u) => char::from_u32(*u as u32).and_then(|c| open.font.index_of_char(c)).map_or(-1, |g| slots[g]),
+            // A name, or a one-character string for that character (UniFromName).
+            Value::Str(n) => open.font.index_of(n).or_else(|| {
+                let mut ch = n.chars();
+                match (ch.next(), ch.next()) {
+                    (Some(c), None) => open.font.index_of_char(c),
+                    _ => None,
+                }
+            }).map_or(-1, |g| slots[g]),
+            _ => return Err("Bad type for argument".into()),
+        };
+        if slot < 0 || slot >= enc_count {
+            let name = match v {
+                Value::Int(n) => n.to_string(),
+                Value::Unicode(u) => format!("U+{u:04X}"),
+                other => s(other),
+            };
+            return Err(format!("{}: {name}", if slot == -1 { "Character not found" } else { "Character is not in font" }));
+        }
+        Ok(slot)
+    };
+    let mut any = 0i64;
+    let step = if by_ranges { 2 } else { 1 };
     let mut k = 0;
     while k < args.len() {
-        // A pair of numbers or characters selects a range.
-        let first = glyph_index(&open.font, &args[k]);
-        let range_end = args.get(k + 1).filter(|v| !matches!(v, Value::Str(_)) && !matches!(args[k], Value::Str(_)));
-        match (first, range_end) {
-            (Some(a), Some(b)) => {
-                let a_code = args[k].as_i64().unwrap_or(0);
-                let b_code = b.as_i64().unwrap_or(0);
-                if matches!(args[k], Value::Unicode(_)) {
-                    (a_code..=b_code).filter_map(|u| char::from_u32(u as u32)).filter_map(|c| open.font.index_of_char(c)).for_each(|i| open.selected[i] = value);
-                } else {
-                    (a..=(b_code as usize).min(open.font.glyphs.len().saturating_sub(1))).for_each(|i| open.selected[i] = value);
-                }
-                k += 2;
-            }
-            (Some(a), None) => {
-                open.selected[a] = value;
-                k += 1;
-            }
-            (None, _) => {
-                if let Value::Arr(items) = &args[k] {
-                    items.iter().filter_map(|it| glyph_index(&open.font, it)).collect::<Vec<_>>().into_iter().for_each(|i| open.selected[i] = value);
-                }
-                k += 1;
-            }
-        }
+        let bottom = ident(&args[k]);
+        let top = if by_ranges && k + 1 < args.len() { ident(&args[k + 1]) } else { bottom.clone() };
+        let (bottom, top) = match (bottom, top) {
+            (Ok(b), Ok(t)) => (b.min(t), b.max(t)),
+            (Err(e), _) | (_, Err(e)) => return if signal { Err(e) } else { Ok(Value::Int(if any > 0 { -1 } else { -2 })) },
+        };
+        slots.iter().enumerate().filter(|(_, e)| (bottom..=top).contains(*e)).for_each(|(g, _)| open.selected[g] = value);
+        any += top - bottom + 1;
+        k += step;
     }
-    Ok(Value::Int(selected(open).len() as i64))
+    Ok(Value::Int(any))
 }
 
 /// The first selected glyph.
@@ -674,7 +709,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(())
         }),
         "UnlinkReference" => each(session, |f, g, _| {
-            crate::ops::decompose(f, g);
+            crate::ops::unlink_refs(f, g, None);
             Ok(())
         }),
 
@@ -694,15 +729,33 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             open.selected.iter_mut().for_each(|b| *b = !*b);
             Ok(Value::Void)
         }
-        "Select" | "SelectSingletons" => select(session, &a, true, true),
-        "SelectMore" | "SelectMoreSingletons" => select(session, &a, true, false),
-        "SelectFewer" | "SelectFewerSingletons" => select(session, &a, false, false),
-        "SelectIf" | "SelectSingletonsIf" => {
-            let count = select(session, &a, true, true)?;
-            Ok(Value::Int(count.as_i64().unwrap_or(0)))
+        "Select" => select(session, &a, true, true, true, true).map(|_| Value::Void),
+        "SelectSingletons" => select(session, &a, true, true, false, true).map(|_| Value::Void),
+        "SelectMore" | "SelectMoreSingletons" | "SelectFewer" | "SelectFewerSingletons" => {
+            if a.is_empty() {
+                return Err(format!("{} needs at least one argument", if name.starts_with("SelectMore") { "SelectMore" } else { "SelectFewer" }));
+            }
+            select(session, &a, name.starts_with("SelectMore"), false, !name.ends_with("Singletons"), true).map(|_| Value::Void)
         }
-        "SelectMoreIf" | "SelectMoreSingletonsIf" => select(session, &a, true, false),
-        "SelectAllInstancesOf" => select(session, &a, true, true),
+        "SelectIf" | "SelectSingletonsIf" => select(session, &a, true, true, name == "SelectIf", false),
+        "SelectMoreIf" | "SelectMoreSingletonsIf" => {
+            if a.is_empty() {
+                return Err("SelectMore needs at least one argument".into());
+            }
+            select(session, &a, true, false, name == "SelectMoreIf", false)
+        }
+        "SelectAllInstancesOf" => {
+            let open = session.font()?;
+            open.selected.iter_mut().for_each(|b| *b = false);
+            for v in &a {
+                match v {
+                    Value::Unicode(u) => open.font.glyphs.iter().enumerate().filter(|(_, g)| g.unicodes.iter().any(|c| *c as i64 == *u as i64)).map(|(i, _)| i).collect::<Vec<_>>().into_iter().for_each(|i| open.selected[i] = true),
+                    Value::Str(n) => open.font.glyphs.iter().enumerate().filter(|(_, g)| g.name == *n).map(|(i, _)| i).collect::<Vec<_>>().into_iter().for_each(|i| open.selected[i] = true),
+                    _ => return Err("Bad type for argument".into()),
+                }
+            }
+            Ok(Value::Void)
+        }
         "SelectChanged" | "SelectHintingNeeded" | "SelectWorthOutputting" | "SelectGlyphsSplines" | "SelectGlyphsReferences" | "SelectGlyphsBoth" | "SelectByColor" | "SelectByColour" => {
             let merge = n(arg(1), 0.0);
             let color = arg(0).map(s).unwrap_or_default();
@@ -711,7 +764,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                 let hit = match name {
                     "SelectChanged" => g.edited,
                     "SelectHintingNeeded" => g.stems.is_empty() && !g.contours.is_empty(),
-                    "SelectWorthOutputting" => !g.contours.is_empty() || !g.components.is_empty() || g.advance != 0.0,
+                    "SelectWorthOutputting" => open.font.worth_outputting(i),
                     "SelectGlyphsSplines" => !g.contours.is_empty() && g.components.is_empty(),
                     "SelectGlyphsReferences" => g.contours.is_empty() && !g.components.is_empty(),
                     "SelectGlyphsBoth" => !g.contours.is_empty() && !g.components.is_empty(),
@@ -894,17 +947,22 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             let int = |v: i64| plist::Value::Integer(v.into());
             match name {
                 "SetOS2Value" => set_os2(&mut open.font, &arg(0).map(s).unwrap_or_default(), arg(1).cloned().unwrap_or(Value::Int(0)))?,
+                // bSetPanose: SFDefaultOS2Info, then the digits.
                 "SetPanose" => {
-                    let mut p: Vec<i64> = match crate::fontinfo::get(&open.font, "openTypeOS2Panose") {
-                        Some(plist::Value::Array(v)) => v.iter().filter_map(plist::Value::as_signed_integer).collect(),
-                        _ => vec![0; 10],
-                    };
-                    p.resize(10, 0);
+                    let mut p = crate::pfminfo::effective(&open.font, &crate::pfminfo::state(&open.font));
                     match arg(0) {
-                        Some(Value::Arr(v)) => v.iter().take(10).enumerate().for_each(|(k, x)| p[k] = x.as_i64().unwrap_or(0)),
-                        _ => p[(n(arg(0), 0.0) as usize).min(9)] = n(arg(1), 0.0) as i64,
+                        Some(Value::Arr(v)) if v.len() == 10 => v.iter().enumerate().for_each(|(k, x)| p.panose[k] = x.as_i64().unwrap_or(0) as i8),
+                        Some(Value::Arr(_)) => return Err("Wrong size of array".into()),
+                        _ => {
+                            let k = n(arg(0), 0.0) as i64;
+                            if !(0..10).contains(&k) {
+                                return Err("Bad argument value must be between [0,9]".into());
+                            }
+                            p.panose[k as usize] = n(arg(1), 0.0) as i8;
+                        }
                     }
-                    crate::fontinfo::set(&mut open.font, "openTypeOS2Panose", Some(plist::Value::Array(p.into_iter().map(int).collect())));
+                    (p.pfmset, p.panose_set) = (true, true);
+                    crate::pfminfo::store(&mut open.font, &p);
                 }
                 "SetUniqueID" => crate::fontinfo::set(&mut open.font, "postscriptUniqueID", Some(int(n(arg(0), 0.0) as i64))),
                 "SetGasp" => {
@@ -1290,8 +1348,8 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             }
             Ok(())
         }),
-        "CorrectDirection" => each(session, |_, g, q| {
-            crate::ops::correct_direction(g, q);
+        "CorrectDirection" => each(session, |f, g, _| {
+            crate::ops::ff_correct_direction_unlinking(f, g);
             Ok(())
         }),
         "MakeLine" => each(session, |_, g, _| {
@@ -1967,15 +2025,19 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Int(arg(0).and_then(|v| glyph_index(&open.font, v)).is_some() as i64))
         }
         "DrawsSomething" | "WorthOutputting" => {
+            if a.len() > 1 {
+                return Err("Wrong number of arguments".into());
+            }
             let open = session.font()?;
+            // An integer is an encoding slot; a name or code point finds its glyph.
             let i = match arg(0) {
-                Some(v) => glyph_index(&open.font, v),
+                Some(Value::Int(e)) => crate::encoding::encoding_slots(&open.font).iter().position(|s| s == e),
+                Some(v @ (Value::Str(_) | Value::Unicode(_))) => glyph_index(&open.font, v),
+                Some(_) => return Err("Bad type of argument".into()),
+                // An empty slot selected is not worth outputting.
                 None => selected(open).first().copied(),
             };
-            Ok(Value::Int(i.is_some_and(|i| {
-                let g = &open.font.glyphs[i];
-                !g.contours.is_empty() || !g.components.is_empty() || name == "WorthOutputting" && g.advance != 0.0
-            }) as i64))
+            Ok(Value::Int(i.is_some_and(|i| if name == "WorthOutputting" { open.font.worth_outputting(i) } else { open.font.draws_something(i) }) as i64))
         }
         "CharInfo" | "GlyphInfo" => {
             let what = arg(0).map(s).unwrap_or_default();
@@ -2056,104 +2118,111 @@ fn maxp_index(name: &str) -> Option<usize> {
     ["Zones", "TwilightPntCnt", "StorageCnt", "FDEFs", "IDEFs", "MaxStackDepth"].iter().position(|n| n.eq_ignore_ascii_case(name))
 }
 
-/// SetOS2Value's names: model fields, or fontinfo keys for the rest.
-const OS2_INFO: [(&str, &str); 13] = [
-    ("Width", "openTypeOS2WidthClass"),
-    ("VendorID", "openTypeOS2VendorID"),
-    ("SubXSize", "openTypeOS2SubscriptXSize"),
-    ("SubYSize", "openTypeOS2SubscriptYSize"),
-    ("SubXOffset", "openTypeOS2SubscriptXOffset"),
-    ("SubYOffset", "openTypeOS2SubscriptYOffset"),
-    ("SupXSize", "openTypeOS2SuperscriptXSize"),
-    ("SupYSize", "openTypeOS2SuperscriptYSize"),
-    ("SupXOffset", "openTypeOS2SuperscriptXOffset"),
-    ("SupYOffset", "openTypeOS2SuperscriptYOffset"),
-    ("StrikeOutSize", "openTypeOS2StrikeoutSize"),
-    ("StrikeOutPos", "openTypeOS2StrikeoutPosition"),
-    ("FSType", "openTypeOS2Type"),
+/// SetOS2Value's and GetOS2Value's names over pfminfo fields (scripting.cpp).
+const OS2_FIELDS: [(&str, &str); 25] = [
+    ("Weight", "weight"),
+    ("Width", "width"),
+    ("StyleMap", "stylemap"),
+    ("FSType", "fstype"),
+    ("IBMFamily", "os2_family_class"),
+    ("WinAscent", "os2_winascent"),
+    ("WinDescent", "os2_windescent"),
+    ("typoAscent", "os2_typoascent"),
+    ("typoDescent", "os2_typodescent"),
+    ("typoLineGap", "os2_typolinegap"),
+    ("hheadAscent", "hhead_ascent"),
+    ("hheadDescent", "hhead_descent"),
+    ("LineGap", "linegap"),
+    ("HHeadLineGap", "linegap"),
+    ("VLineGap", "vlinegap"),
+    ("VHeadLineGap", "vlinegap"),
+    ("SubXSize", "os2_subxsize"),
+    ("SubYSize", "os2_subysize"),
+    ("SubXOffset", "os2_subxoff"),
+    ("SubYOffset", "os2_subyoff"),
+    ("supXSize", "os2_supxsize"),
+    ("supYSize", "os2_supysize"),
+    ("supXOffset", "os2_supxoff"),
+    ("supYOffset", "os2_supyoff"),
+    ("StrikeOutSize", "os2_strikeysize"),
 ];
 
+/// The rest of the 16-bit fields, and the offset flags.
+const OS2_MORE: [(&str, &str); 3] = [("StrikeOutPos", "os2_strikeypos"), ("CapHeight", "os2_capheight"), ("XHeight", "os2_xheight")];
+const OS2_FLAGS: [(&str, &str); 6] = [
+    ("WinAscentIsOffset", "winascent_add"),
+    ("WinDescentIsOffset", "windescent_add"),
+    ("typoAscentIsOffset", "typoascent_add"),
+    ("typoDescentIsOffset", "typodescent_add"),
+    ("hheadAscentIsOffset", "hheadascent_add"),
+    ("hheadDescentIsOffset", "hheaddescent_add"),
+];
+
+fn os2_field(name: &str) -> Option<&'static str> {
+    OS2_FIELDS.iter().chain(&OS2_MORE).find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, f)| *f)
+}
+
+/// bSetOS2Value: FontForge's defaults filled in first (SFDefaultOS2Info),
+/// then the raw field set, and the pfminfo marked set.
 fn set_os2(font: &mut Font, name: &str, v: Value) -> Result<(), String> {
-    let x = v.as_f64().unwrap_or(0.0) as f32;
-    let mut info = font.info.clone();
-    match name.to_ascii_lowercase().as_str() {
-        "weight" => info.weight_class = x,
-        "winascent" => info.win_ascent = x,
-        "windescent" => info.win_descent = x,
-        "typoascent" => info.typo_ascender = x,
-        "typodescent" => info.typo_descender = x,
-        "typolinegap" => info.typo_line_gap = x,
-        "hheadascent" => info.hhea_ascender = x,
-        "hheaddescent" => info.hhea_descender = x,
-        "hheadlinegap" => info.hhea_line_gap = x,
-        "vheadlinegap" => info.vhea = Some({
-            let mut h = info.vhea.unwrap_or([info.units_per_em / 2.0, -info.units_per_em / 2.0, 0.0]);
-            h[2] = x;
-            h
-        }),
-        "capheight" => info.cap_height = x,
-        "xheight" => info.x_height = x,
-        "usetypometrics" => info.use_typo_metrics = x != 0.0,
-        // Fontworks keeps absolute values; offsets were applied when read.
-        n if n.ends_with("isoffset") => {}
-        "ibmfamily" => {
-            let c = x as i64;
-            crate::fontinfo::set(font, "openTypeOS2FamilyClass", Some(plist::Value::Array(vec![plist::Value::Integer((c >> 8).into()), plist::Value::Integer((c & 255).into())])));
+    let mut p = crate::pfminfo::effective(font, &crate::pfminfo::state(font));
+    let int = || v.as_i64().ok_or_else(|| "Bad argument type".to_string());
+    if let Some(field) = os2_field(name) {
+        let x = int()?;
+        if field == "stylemap" && !(0..0x400).contains(&x) {
+            return Err("StyleMap value should be a positive value less than 0x400".into());
         }
-        "panose" => {
-            let Value::Arr(p) = v else { return Err("Panose needs an array".into()) };
-            crate::fontinfo::set(font, "openTypeOS2Panose", Some(plist::Value::Array(p.iter().map(|x| plist::Value::Integer(x.as_i64().unwrap_or(0).into())).collect())));
+        *p.int_mut(field).unwrap() = x as i16;
+        // setss16: the sub- and superscript and strikeout sizes, and the
+        // cap and x heights, mark the sub/super values set.
+        if field.starts_with("os2_sub") || field.starts_with("os2_sup") || field.starts_with("os2_strike") || field == "os2_capheight" || field == "os2_xheight" {
+            p.subsuper_set = true;
         }
-        n => {
-            let (_, key) = OS2_INFO.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).ok_or_else(|| format!("unknown OS/2 value {name}"))?;
-            let value = match (*key, &v) {
-                ("openTypeOS2VendorID", Value::Str(t)) => plist::Value::String(t.chars().take(4).collect()),
-                ("openTypeOS2Type", _) => plist::Value::Array((0..16).filter(|b| (x as i64) >> b & 1 == 1).map(|b| plist::Value::Integer(b.into())).collect()),
-                _ => plist::Value::Integer((x.round() as i64).into()),
-            };
-            crate::fontinfo::set(font, key, Some(value));
-            return Ok(());
+    } else if let Some((_, field)) = OS2_FLAGS.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+        *p.flag_mut(field).unwrap() = int()? & 1 == 1;
+    } else if name.eq_ignore_ascii_case("VendorID") {
+        let Value::Str(t) = &v else { return Err("Bad argument type".into()) };
+        if t.len() > 4 {
+            return Err("VendorID string limited to 4 (ASCII) characters".into());
         }
+        p.os2_vendor = *b"    ";
+        t.bytes().enumerate().for_each(|(k, b)| p.os2_vendor[k] = b);
+    } else if name.eq_ignore_ascii_case("Panose") {
+        let Value::Arr(a) = &v else { return Err("Bad argument type".into()) };
+        if a.len() != 10 {
+            return Err("Wrong size of array".into());
+        }
+        a.iter().enumerate().for_each(|(k, x)| p.panose[k] = x.as_i64().unwrap_or(0) as i8);
+        p.panose_set = true;
+    } else if name.eq_ignore_ascii_case("UseTypoMetrics") {
+        // Not one of FontForge's names; kept for scripts written for Fontworks.
+        let mut info = font.info.clone();
+        info.use_typo_metrics = int()? != 0;
+        font.set_info(info);
+        return Ok(());
+    } else {
+        return Err(format!("Unknown OS/2 field: {name}"));
     }
-    font.set_info(info);
+    p.pfmset = true;
+    crate::pfminfo::store(font, &p);
     Ok(())
 }
 
+/// bGetOS2Value: the raw fields, without defaults.
 fn get_os2(font: &Font, name: &str) -> R {
-    let i = &font.info;
-    let num = |v: f32| Value::Int(v.round() as i64);
-    Ok(match name.to_ascii_lowercase().as_str() {
-        "weight" => num(i.weight_class),
-        "winascent" => num(i.win_ascent),
-        "windescent" => num(i.win_descent),
-        "typoascent" => num(i.typo_ascender),
-        "typodescent" => num(i.typo_descender),
-        "typolinegap" => num(i.typo_line_gap),
-        "hheadascent" => num(i.hhea_ascender),
-        "hheaddescent" => num(i.hhea_descender),
-        "hheadlinegap" => num(i.hhea_line_gap),
-        "vheadlinegap" => num(i.vhea.map_or(0.0, |v| v[2])),
-        "capheight" => num(i.cap_height),
-        "xheight" => num(i.x_height),
-        "usetypometrics" => Value::Int(i.use_typo_metrics as i64),
-        n if n.ends_with("isoffset") => Value::Int(0),
-        "ibmfamily" => match crate::fontinfo::get(font, "openTypeOS2FamilyClass") {
-            Some(plist::Value::Array(v)) => Value::Int(v.first().and_then(plist::Value::as_signed_integer).unwrap_or(0) << 8 | v.get(1).and_then(plist::Value::as_signed_integer).unwrap_or(0)),
-            _ => Value::Int(0),
-        },
-        "panose" => match crate::fontinfo::get(font, "openTypeOS2Panose") {
-            Some(plist::Value::Array(v)) => Value::Arr(v.iter().map(|x| Value::Int(x.as_signed_integer().unwrap_or(0))).collect()),
-            _ => Value::Arr(vec![Value::Int(0); 10]),
-        },
-        n => {
-            let (_, key) = OS2_INFO.iter().find(|(k, _)| k.eq_ignore_ascii_case(n)).ok_or_else(|| format!("unknown OS/2 value {name}"))?;
-            match crate::fontinfo::get(font, key) {
-                Some(plist::Value::String(t)) => Value::Str(t),
-                Some(plist::Value::Array(bits)) => Value::Int(bits.iter().filter_map(plist::Value::as_signed_integer).fold(0, |a, b| a | 1 << b)),
-                Some(v) => Value::Int(v.as_signed_integer().unwrap_or(0)),
-                None => Value::Int(if *key == "openTypeOS2Type" { 8 } else if *key == "openTypeOS2WidthClass" { 5 } else { 0 }),
-            }
-        }
+    let mut p = crate::pfminfo::state(font);
+    Ok(if let Some(field) = os2_field(name) {
+        Value::Int(*p.int_mut(field).unwrap() as i64)
+    } else if let Some((_, field)) = OS2_FLAGS.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+        Value::Int(*p.flag_mut(field).unwrap() as i64)
+    } else if name.eq_ignore_ascii_case("VendorID") {
+        Value::Str(p.os2_vendor.iter().take_while(|c| **c != 0).map(|c| *c as char).collect())
+    } else if name.eq_ignore_ascii_case("Panose") {
+        Value::Arr(p.panose.iter().map(|x| Value::Int(*x as i64)).collect())
+    } else if name.eq_ignore_ascii_case("UseTypoMetrics") {
+        Value::Int(font.info.use_typo_metrics as i64)
+    } else {
+        return Err(format!("Unknown OS/2 field: {name}"));
     })
 }
 

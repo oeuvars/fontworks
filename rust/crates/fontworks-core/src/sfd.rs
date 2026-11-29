@@ -271,7 +271,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         version: header.get("Version").map_or("1.000".to_string(), |v| v.trim().to_string()),
         postscript_name: header.get("FontName").map_or("", |s| s.trim()).to_string(),
         designer: String::new(),
-        copyright: header.get("Copyright").map_or("", |s| s.trim()).to_string(),
+        copyright: header.get("Copyright").map_or(String::new(), |s| quoted_eol(s.trim())),
         license: String::new(),
         weight_class: 400.0,
         units_per_em: upm,
@@ -841,8 +841,132 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         classes.into_iter().for_each(|(n, c)| drop(cats.insert(n, plist::Value::String(c.into()))));
         font.extra.lib.insert("public.openTypeCategories".into(), plist::Value::Dictionary(cats));
     }
+    read_header(&lines, &mut font);
     crate::lookups::sync(&mut font);
     Ok(font)
+}
+
+/// getquotedeol: `\n` is a newline, a backslash keeps the next character.
+fn quoted_eol(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some(x) => out.push(x),
+                None => {}
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The header values FontForge keeps beside the outlines: its pfminfo
+/// (see [`crate::pfminfo`]), the em split, PostScript names and numbers,
+/// TeX parameters and the OS/2 switches.
+fn read_header(lines: &[&str], font: &mut Font) {
+    let head: Vec<&str> = lines.iter().take_while(|l| !l.starts_with("BeginChars:")).copied().collect();
+    let field = |k: &str| head.iter().find_map(|l| l.strip_prefix(k)).map(str::trim);
+    let attr = |k: &str| format!("{}{k}", crate::ufo::ATTR_PREFIX);
+    let real = |k: &str| field(k).and_then(|v| v.split_whitespace().next()?.parse::<f64>().ok());
+    // Ascent and descent stay as written; a file without them has none.
+    for k in ["ascent", "descent"] {
+        let v = real(if k == "ascent" { "Ascent:" } else { "Descent:" }).unwrap_or(0.0);
+        font.extra.lib.insert(attr(k), plist::Value::Integer((v as i64).into()));
+    }
+    if let Some(v) = field("FullName:") {
+        crate::fontinfo::set(font, "postscriptFullName", Some(plist::Value::String(v.to_string())));
+    }
+    if let Some(v) = field("Weight:") {
+        crate::fontinfo::set(font, "postscriptWeightName", Some(plist::Value::String(v.to_string())));
+    }
+    if let Some(v) = real("UnderlinePosition:") {
+        crate::fontinfo::set(font, "postscriptUnderlinePosition", Some(plist::Value::Real(v)));
+    }
+    if let Some(v) = real("UnderlineWidth:") {
+        crate::fontinfo::set(font, "postscriptUnderlineThickness", Some(plist::Value::Real(v)));
+    }
+    if let Some(v) = real("UniqueID:").filter(|v| *v != 0.0) {
+        crate::fontinfo::set(font, "postscriptUniqueID", Some(plist::Value::Integer((v as i64).into())));
+    }
+    if let Some(v) = field("XUID:") {
+        font.extra.lib.insert(attr("xuid"), plist::Value::String(v.to_string()));
+    }
+    if let Some(v) = real("MacStyle:") {
+        font.extra.lib.insert(attr("macstyle"), plist::Value::Integer((v as i64).into()));
+    }
+    if let Some(v) = real("OS2Version:") {
+        font.extra.lib.insert(attr("os2_version"), plist::Value::Integer((v as i64).into()));
+    }
+    let mut info = font.info.clone();
+    info.use_typo_metrics = real("OS2_UseTypoMetrics:").is_some_and(|v| v != 0.0);
+    font.set_info(info);
+    if let Some(v) = real("DesignSize:").filter(|v| *v != 0.0) {
+        font.extra.lib.insert(attr("design_size"), plist::Value::Real(v / 10.0));
+    }
+    // TeXData: kind, design size (a fix_word of decipoints) and 22 fix_words,
+    // kept in Python's form: the kind's name and values in font units.
+    if let Some(v) = field("TeXData:") {
+        let n: Vec<i64> = v.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+        let em = real("Ascent:").unwrap_or(0.0) + real("Descent:").unwrap_or(0.0);
+        if let Some(kind) = ["unset", "text", "mathsym", "mathext"].get(n.first().copied().unwrap_or(0) as usize).filter(|k| **k != "unset") {
+            let mut t = vec![plist::Value::String(kind.to_string())];
+            t.extend((0..22).map(|i| plist::Value::Real((n.get(i + 2).copied().unwrap_or(0) as f64 * em / (1 << 20) as f64).round_ties_even())));
+            font.extra.lib.insert(attr("texparameters"), plist::Value::Array(t));
+        }
+        if !font.extra.lib.contains_key(&attr("design_size")) && let Some(d) = n.get(1) {
+            let size = (5 * d + (1 << 18)) >> 19;
+            if size != 0 {
+                font.extra.lib.insert(attr("design_size"), plist::Value::Real(size as f64 / 10.0));
+            }
+        }
+    }
+    // Strikes by pixel size, a greymap's depth in the high word, as
+    // Python lists them; kept only when a strike is grey, since the model
+    // holds one strike per size.
+    let strikes: Vec<i64> = lines.iter().filter_map(|l| l.strip_prefix("BitmapFont: ")).filter_map(|l| {
+        let v: Vec<i64> = l.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+        let depth = v.get(4).copied().unwrap_or(1);
+        Some(if depth == 1 { *v.first()? } else { v.first()? | depth << 16 })
+    }).collect();
+    if strikes.iter().any(|s| *s >> 16 != 0) {
+        font.extra.lib.insert(attr("bitmapSizes"), plist::Value::Array(strikes.into_iter().map(|s| plist::Value::Integer(s.into())).collect()));
+    }
+    // The encoding by FontForge's name for it (_FindOrMakeEncoding).
+    if let Some(e) = field("Encoding:") {
+        font.extra.lib.insert(attr("encoding"), plist::Value::String(encoding_name(e)));
+    }
+    // SFD_Read: a font of nothing but bitmaps is a bitmap font.
+    match real("OnlyBitmaps:") {
+        Some(v) if v != 0.0 => drop(font.extra.lib.insert(attr("onlybitmaps"), plist::Value::Integer(1.into()))),
+        None if font.layers.is_empty() && font.glyphs.iter().all(|g| g.contours.is_empty() && g.components.is_empty()) => {
+            font.extra.lib.insert(attr("onlybitmaps"), plist::Value::Integer(1.into()));
+        }
+        _ => {}
+    }
+    let p = crate::pfminfo::from_sfd(&head);
+    crate::pfminfo::store(font, &p);
+}
+
+/// An encoding name as FontForge's encoding list spells it: old ISO 8859
+/// spellings fixed, built-in encodings by their own names.
+fn encoding_name(name: &str) -> String {
+    let low = name.to_ascii_lowercase();
+    let fixed = if let Some(n) = low.strip_prefix("iso8859_").or_else(|| low.strip_prefix("iso-8859-")).or_else(|| low.strip_prefix("iso8859-")) { format!("iso8859-{n}") } else { name.to_string() };
+    match fixed.to_ascii_lowercase().as_str() {
+        // The default encoding, made at start-up under this name.
+        "iso8859-1" | "isolatin1" => "ISO8859-1".into(),
+        "custom" => "Custom".into(),
+        "original" => "Original".into(),
+        "unicodebmp" | "unicode" | "iso10646" | "iso10646-1" => "UnicodeBmp".into(),
+        "unicodefull" | "unicode4" | "ucs4" => "UnicodeFull".into(),
+        "adobestandard" | "adobestandardencoding" | "adobe" => "AdobeStandard".into(),
+        "symbol" => "Symbol".into(),
+        "tex-base-encoding" => "TeX-Base-Encoding".into(),
+        _ => fixed,
+    }
 }
 
 #[cfg(test)]
@@ -873,8 +997,28 @@ mod tests {
             });
             assert_eq!(back.kerning.value("A", "V"), font.kerning.value("A", "V"), "{src}");
             assert_eq!(back.info.family, font.info.family);
+            // FontForge's OS/2 state, offsets and all, survives the trip,
+            // and the font info's metrics resolve the same.
+            // (SFDs do not keep hheadset and vheadset; FontForge's lose them too.)
+            let flags = |mut p: crate::pfminfo::PfmInfo| {
+                (p.hheadset, p.vheadset) = (false, false);
+                p
+            };
+            assert_eq!(flags(crate::pfminfo::state(&back)), flags(crate::pfminfo::output_state(&font)), "{src}");
+            let m = |f: &Font| (f.info.typo_ascender, f.info.typo_descender, f.info.hhea_ascender, f.info.win_descent, crate::pfminfo::ascent(f));
+            assert_eq!(m(&back), m(&font), "{src}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+        // Caliban sets PfmFamily but no ascents, which stay offsets of zero
+        // from the bounds; an edit on the screen makes one absolute.
+        let mut font = crate::open(&format!("{DIR}Caliban.sfd")).unwrap();
+        let p = crate::pfminfo::state(&font);
+        assert!(p.pfmset && p.hheadascent_add && p.hhead_ascent == 0 && &p.os2_vendor == b"PfEd" && p.linegap == 90);
+        let mut info = font.info.clone();
+        info.hhea_ascender = 1234.0;
+        font.set_info(info);
+        let p = crate::pfminfo::state(&font);
+        assert!(!p.hheadascent_add && p.hhead_ascent == 1234 && p.typoascent_add);
     }
 
     #[test]
@@ -1046,7 +1190,8 @@ mod tests {
         assert_eq!(vk.kerning.value("A", "V"), -246.0);
         assert_eq!(vk.vkerning.value("A.vert", "V.vert"), -246.0);
         assert!(vk.vkerning.pairs().values().all(|v| *v < 0.0));
-        assert_eq!(vk.info.vhea, Some([500.0, -500.0, 0.0]));
+        // No VLineGap: FontForge's default, 9% of the em.
+        assert_eq!(vk.info.vhea, Some([500.0, -500.0, 90.0]));
         assert!(vk.glyphs.iter().all(|g| g.height.is_some() && g.vertical_origin == Some(800.0)));
         let dir = std::env::temp_dir().join(format!("fontworks-test-{}-vkern", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1085,16 +1230,30 @@ pub fn write(font: &Font) -> String {
     let fmt = |v: f32| if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") };
     let ps = if i.postscript_name.is_empty() { format!("{}-{}", i.family, i.style).replace(' ', "") } else { i.postscript_name.clone() };
     let mut o = String::from("SplineFontDB: 3.0\n");
-    o += &format!("FontName: {ps}\nFullName: {} {}\nFamilyName: {}\nWeight: {}\n", i.family, i.style, i.family, i.style);
+    let text = |k: &str| crate::fontinfo::get(font, k).and_then(|v| v.as_string().map(str::to_string));
+    let number = |k: &str| crate::fontinfo::get(font, k).and_then(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)));
+    let full = text("postscriptFullName").or_else(|| font.extra.lib.get(&format!("{}fullname", crate::ufo::ATTR_PREFIX)).and_then(|v| v.as_string().map(str::to_string))).unwrap_or_else(|| format!("{} {}", i.family, i.style));
+    let weight = crate::pfminfo::weight_name(font).unwrap_or_else(|| i.style.clone());
+    o += &format!("FontName: {ps}\nFullName: {full}\nFamilyName: {}\nWeight: {weight}\n", i.family);
     if !i.copyright.is_empty() {
-        o += &format!("Copyright: {}\n", i.copyright.replace('\n', "\\n"));
+        o += &format!("Copyright: {}\n", i.copyright.replace('\\', "\\\\").replace('\n', "\\n"));
     }
-    let ascent = i.typo_ascender.round();
-    let descent = (i.units_per_em - ascent).round();
-    o += &format!("Version: {}\nItalicAngle: {}\nUnderlinePosition: {}\nUnderlineWidth: {}\nAscent: {}\nDescent: {}\n", i.version, fmt(i.italic_angle), fmt(-i.units_per_em / 10.0), fmt(i.units_per_em / 20.0), fmt(ascent), fmt(descent));
+    let (ascent, descent) = (crate::pfminfo::ascent(font), crate::pfminfo::descent(font));
+    // %g, as FontForge prints reals.
+    let g = |v: f64| if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") };
+    let em = i.units_per_em as f64;
+    let (upos, uwidth) = (number("postscriptUnderlinePosition").unwrap_or(-em / 10.0), number("postscriptUnderlineThickness").unwrap_or(em / 20.0));
+    o += &format!("Version: {}\nItalicAngle: {}\nUnderlinePosition: {}\nUnderlineWidth: {}\nAscent: {ascent}\nDescent: {descent}\n", i.version, fmt(i.italic_angle), g(upos), g(uwidth));
     o += &format!("Order2: {}\nLayerCount: 2\nLayer: 0 {} \"Back\" 1\nLayer: 1 {} \"Fore\" 0\n", quadratic as u8, quadratic as u8, quadratic as u8);
-    o += &format!("OS2Version: 0\nOS2_WeightWidthSlopeOnly: 0\nOS2_UseTypoMetrics: 1\nPfmFamily: 17\nTTFWeight: {}\nTTFWidth: 5\n", i.weight_class.round());
-    o += &format!("HheadAscent: {}\nHheadDescent: {}\nOS2TypoAscent: {}\nOS2TypoDescent: {}\nOS2TypoLinegap: {}\nOS2WinAscent: {}\nOS2WinDescent: {}\n", fmt(i.hhea_ascender), fmt(i.hhea_descender), fmt(i.typo_ascender), fmt(i.typo_descender), fmt(i.typo_line_gap), fmt(i.win_ascent), fmt(i.win_descent));
+    if let Some(v) = number("postscriptUniqueID").filter(|v| *v != 0.0) {
+        o += &format!("UniqueID: {}\n", v as i64);
+    }
+    let lib_int = |k: &str| font.extra.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_signed_integer);
+    let wwso = crate::fontinfo::get(font, "openTypeOS2Selection").and_then(|v| v.as_array().map(|a| a.iter().any(|b| b.as_signed_integer() == Some(8)))).unwrap_or(false);
+    o += &crate::pfminfo::sfd_lines(&crate::pfminfo::output_state(font), (lib_int("os2_version").unwrap_or(0) as i32, wwso, i.use_typo_metrics), "");
+    if let Some(v) = lib_int("macstyle").filter(|v| *v != -1) {
+        o += &format!("MacStyle: {v}\n");
+    }
     if !i.ps.blue_values.is_empty() {
         let arr = |v: &[f32]| v.iter().map(|x| fmt(*x)).collect::<Vec<_>>().join(" ");
         o += &format!("BeginPrivate: 2\nBlueValues {} [{}]\nStdVW {} [{}]\nEndPrivate\n", arr(&i.ps.blue_values).len() + 2, arr(&i.ps.blue_values), i.ps.stem_snap_v.first().map_or(1, |v| fmt(*v).len() + 2), i.ps.stem_snap_v.first().map_or(String::new(), |v| fmt(*v)));

@@ -180,10 +180,11 @@ pub(crate) fn save(font: &Font, path: &Path) -> Result<(), SaveError> {
         Source::Binary { .. } | Source::Imported => (new_ufo(font), true),
     };
     font.info.write_ufo(&mut ufo.font_info);
-    if !font.extra.info.is_empty() {
+    if !font.extra.info.is_empty() || crate::pfminfo::stored(font) {
         let mut v = plist::to_value(&ufo.font_info).map_err(|e| SaveError::Write(e.to_string()))?;
         if let Some(d) = v.as_dictionary_mut() {
             font.extra.info.iter().for_each(|(k, x)| drop(d.insert(k.clone(), x.clone())));
+            crate::pfminfo::write_fontinfo(font, d);
         }
         ufo.font_info = plist::from_value(&v).map_err(|e| SaveError::Write(format!("font info: {e}")))?;
     }

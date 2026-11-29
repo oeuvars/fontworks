@@ -537,6 +537,20 @@ impl Font {
     }
 
 
+    /// SCDrawsSomething: the glyph has outlines, an image, or references
+    /// that bring outlines.
+    pub fn draws_something(&self, index: usize) -> bool {
+        !self.outline(index).is_empty() || self.glyphs[index].image.is_some()
+    }
+
+    /// SCWorthOutputting: it draws, its width was set, it has anchors, or
+    /// other glyphs use it.
+    pub fn worth_outputting(&self, index: usize) -> bool {
+        let g = &self.glyphs[index];
+        let width_set = g.lib.get(&format!("{}widthset", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_boolean) != Some(false);
+        self.draws_something(index) || width_set || !g.anchors.is_empty() || !self.used_by(&g.name).is_empty()
+    }
+
     /// Glyphs that use `name` as a component.
     pub fn used_by(&self, name: &str) -> Vec<usize> {
         (0..self.glyphs.len()).filter(|&i| self.glyphs[i].components.iter().any(|c| c.base == name)).collect()

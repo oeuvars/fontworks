@@ -277,6 +277,54 @@ pub fn correct_direction(g: &mut Glyph, quadratic: bool) {
     });
 }
 
+/// FontForge's Correct Direction (SplineSetsCorrect): the outermost
+/// contours run clockwise and each contour inside runs the other way to
+/// the one around it, whatever the curve order. A reversed closed contour
+/// keeps its first point (SplineSetReverse).
+pub fn ff_correct_direction(g: &mut Glyph) -> bool {
+    let paths: Vec<BezPath> = g.contours.iter().map(|c| to_kurbo(std::slice::from_ref(c))).collect();
+    let depths: Vec<usize> = g
+        .contours
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let Some(p) = c.points.iter().find(|p| p.on_curve()) else { return 0 };
+            let probe = KPoint::new(p.x as f64, p.y as f64);
+            (0..paths.len()).filter(|&j| j != i && paths[j].winding(probe) != 0).count()
+        })
+        .collect();
+    let mut changed = false;
+    g.contours.iter_mut().zip(depths).filter(|(c, _)| c.is_closed()).for_each(|(c, depth)| {
+        let area = signed_area(c);
+        // Positive area is counter-clockwise with y up.
+        let want_ccw = depth % 2 == 1;
+        if area != 0.0 && (area > 0.0) != want_ccw {
+            let first = (c.points[0].x, c.points[0].y);
+            crate::problems::reverse(c);
+            // Back to the same first point.
+            if let Some(k) = c.points.iter().position(|p| p.on_curve() && (p.x, p.y) == first) {
+                c.points.rotate_left(k);
+            }
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// FVCorrectDir: references flipped by their transform cannot be
+/// corrected, so they are unlinked first, then the contours corrected.
+pub fn ff_correct_direction_unlinking(font: &Font, g: &mut Glyph) {
+    let flipped = |c: &Component| {
+        let t = c.transform;
+        t[0] * t[3] < 0.0 || (t[0] == 0.0 && t[1] * t[2] > 0.0)
+    };
+    let (flip, keep): (Vec<Component>, Vec<Component>) = std::mem::take(&mut g.components).into_iter().partition(|c| flipped(c));
+    g.components = flip;
+    unlink_refs(font, g, None);
+    g.components = keep;
+    ff_correct_direction(g);
+}
+
 pub fn round(g: &mut Glyph) {
     g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| {
         p.x = p.x.round();
@@ -468,6 +516,21 @@ pub fn decompose(font: &Font, g: &mut Glyph) {
     }
     let comps = std::mem::take(&mut g.components);
     comps.iter().for_each(|c| g.contours.extend(contours_of(font, &c.base, c.transform, 0)));
+}
+
+/// FontForge's unlinking (SCRefToSplines for each reference, or each one
+/// naming `only`): a reference's contours go in front of the glyph's own,
+/// so after several the last one unlinked comes first. Whether any was.
+pub fn unlink_refs(font: &Font, g: &mut Glyph, only: Option<&str>) -> bool {
+    let (unlink, keep): (Vec<Component>, Vec<Component>) = std::mem::take(&mut g.components).into_iter().partition(|c| only.is_none_or(|n| c.base == n));
+    g.components = keep;
+    unlink.iter().for_each(|c| {
+        let mut one = Glyph { components: vec![c.clone()], ..Default::default() };
+        decompose(font, &mut one);
+        let own = std::mem::take(&mut g.contours);
+        g.contours = one.contours.into_iter().chain(own).collect();
+    });
+    !unlink.is_empty()
 }
 
 /// Mark names that build accented letters: `aacute` is `a` + `acute`.

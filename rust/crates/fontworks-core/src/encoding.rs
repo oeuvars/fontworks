@@ -180,3 +180,70 @@ mod tests {
         assert!(koi.contains(&'Ж') && koi.contains(&'─'));
     }
 }
+
+/// The font's encoding name, as FontForge reports it.
+pub fn encoding_name(f: &crate::font::Font) -> String {
+    f.extra.lib.get(&format!("{}encoding", crate::ATTR_PREFIX)).and_then(plist::Value::as_string).map(str::to_string).unwrap_or_else(|| {
+        if f.glyphs.iter().any(|g| g.unicodes.iter().any(|c| *c as u32 > 0xFFFF)) { "UnicodeFull".into() } else { "UnicodeBmp".into() }
+    })
+}
+
+/// Each glyph's slot in the font's encoding (FontForge's glyph.encoding):
+/// the glyph index for Custom and Original, the code point for Unicode,
+/// the code-page position for 8-bit encodings; glyphs the encoding has
+/// no slot for follow in glyph order.
+pub fn encoding_slots(f: &crate::font::Font) -> Vec<i64> {
+    let name = encoding_name(f);
+    let low = name.to_lowercase();
+    let attr = format!("{}slot", crate::ATTR_PREFIX);
+    if low == "custom" || low == "original" || low.starts_with("compacted") {
+        // SFD slots when the file gave them, else glyph order.
+        let given: Vec<Option<i64>> = f.glyphs.iter().map(|g| g.lib.get(&attr).and_then(plist::Value::as_signed_integer).filter(|v| *v >= 0)).collect();
+        return if given.iter().all(Option::is_some) { given.into_iter().flatten().collect() } else { (0..f.glyphs.len() as i64).collect() };
+    }
+    let table: Option<Vec<char>> = (!low.starts_with("unicode") && !low.starts_with("iso10646")).then(|| crate::encoding::code_page(&name).map(|(_, e)| e.chars())).flatten();
+    let size = match &table {
+        Some(_) => 256,
+        None if low.contains("full") || low.contains("4") => 0x110000,
+        None => 0x10000,
+    };
+    let mut next = size;
+    // A slot holds one glyph: a second glyph mapping to it (a duplicate
+    // code point) goes with the unencoded glyphs, as FontForge's map does.
+    let mut taken = std::collections::HashSet::new();
+    // In an 8-bit encoding the slots an SFD gave stand (FontForge keeps the
+    // file's map); the rest follow the encoding.
+    f.glyphs
+        .iter()
+        .map(|g| {
+            if let Some(given) = g.lib.get(&attr).and_then(plist::Value::as_signed_integer).filter(|v| *v >= 0 && table.is_some() && !taken.contains(v)) {
+                taken.insert(given);
+                return given;
+            }
+            let slot = match (&table, g.unicode()) {
+                (Some(t), Some(c)) => t.iter().position(|x| *x == c).map(|p| p as i64 + 0x20).filter(|_| (c as u32) >= 0x20),
+                (None, Some(c)) if (c as i64) < size => Some(c as i64),
+                _ => None,
+            };
+            match slot.filter(|s| taken.insert(*s)) {
+                Some(s) => s,
+                None => {
+                    next += 1;
+                    next - 1
+                }
+            }
+        })
+        .collect()
+}
+
+/// The number of slots the encoding has before unencoded glyphs.
+pub fn encoding_size(f: &crate::font::Font) -> i64 {
+    let low = encoding_name(f).to_lowercase();
+    if low.starts_with("unicode") || low.starts_with("iso10646") {
+        if low.contains("full") || low.contains("4") { 0x110000 } else { 0x10000 }
+    } else if crate::encoding::code_page(&encoding_name(f)).is_some() {
+        256
+    } else {
+        0
+    }
+}

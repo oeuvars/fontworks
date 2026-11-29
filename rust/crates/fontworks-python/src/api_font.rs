@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use fontworks_core::lookups::{self, Context, KernClass, Lookup, Rule, Subtable};
-use fontworks_core::{fontinfo, Font, Glyph, ATTR_PREFIX};
+use fontworks_core::{fontinfo, pfminfo, Font, Glyph, ATTR_PREFIX};
 use plist::Value;
 use pyo3::exceptions::{PyAttributeError, PyEnvironmentError, PyTypeError};
 use pyo3::types::{PyList, PyString};
@@ -17,27 +17,51 @@ use crate::convert::{bit_list, bits, from_py, int, real, to_py};
 pub(crate) static CLIPBOARD: Mutex<Vec<Glyph>> = Mutex::new(Vec::new());
 
 /// fontinfo integers with FontForge's defaults as fractions of the em.
-const INFO_INTS: [(&str, &str, f64); 14] = [
-    ("os2_subxsize", "openTypeOS2SubscriptXSize", 0.65),
-    ("os2_subysize", "openTypeOS2SubscriptYSize", 0.7),
-    ("os2_subxoff", "openTypeOS2SubscriptXOffset", 0.0),
-    ("os2_subyoff", "openTypeOS2SubscriptYOffset", 0.14),
-    ("os2_supxsize", "openTypeOS2SuperscriptXSize", 0.65),
-    ("os2_supysize", "openTypeOS2SuperscriptYSize", 0.7),
-    ("os2_supxoff", "openTypeOS2SuperscriptXOffset", 0.0),
-    ("os2_supyoff", "openTypeOS2SuperscriptYOffset", 0.48),
-    ("os2_strikeysize", "openTypeOS2StrikeoutSize", 102.0 / 2048.0),
-    ("os2_strikeypos", "openTypeOS2StrikeoutPosition", 530.0 / 2048.0),
-    ("upos", "postscriptUnderlinePosition", -0.1),
-    ("uwidth", "postscriptUnderlineThickness", 0.05),
-    ("uniqueid", "postscriptUniqueID", 0.0),
-    ("os2_width", "openTypeOS2WidthClass", 0.0),
+const INFO_INTS: [(&str, &str, f64); 1] = [("uniqueid", "postscriptUniqueID", 0.0)];
+
+/// python.cpp's OS/2, hhea and vhea attributes over pfminfo fields.
+const PFM_INTS: [(&str, &str); 26] = [
+    ("os2_weight", "weight"),
+    ("os2_width", "width"),
+    ("os2_stylemap", "stylemap"),
+    ("os2_fstype", "fstype"),
+    ("hhea_linegap", "linegap"),
+    ("vhea_linegap", "vlinegap"),
+    ("hhea_ascent", "hhead_ascent"),
+    ("hhea_descent", "hhead_descent"),
+    ("os2_typoascent", "os2_typoascent"),
+    ("os2_typodescent", "os2_typodescent"),
+    ("os2_typolinegap", "os2_typolinegap"),
+    ("os2_winascent", "os2_winascent"),
+    ("os2_windescent", "os2_windescent"),
+    ("os2_subxsize", "os2_subxsize"),
+    ("os2_subxoff", "os2_subxoff"),
+    ("os2_subysize", "os2_subysize"),
+    ("os2_subyoff", "os2_subyoff"),
+    ("os2_supxsize", "os2_supxsize"),
+    ("os2_supxoff", "os2_supxoff"),
+    ("os2_supysize", "os2_supysize"),
+    ("os2_supyoff", "os2_supyoff"),
+    ("os2_strikeysize", "os2_strikeysize"),
+    ("os2_strikeypos", "os2_strikeypos"),
+    ("os2_capheight", "os2_capheight"),
+    ("os2_xheight", "os2_xheight"),
+    ("os2_family_class", "os2_family_class"),
+];
+
+/// The offset flags, as ints the way python.cpp's ff_gs_os2bit gives them.
+const PFM_FLAGS: [(&str, &str); 6] = [
+    ("os2_winascent_add", "winascent_add"),
+    ("os2_windescent_add", "windescent_add"),
+    ("hhea_ascent_add", "hheadascent_add"),
+    ("hhea_descent_add", "hheaddescent_add"),
+    ("os2_typoascent_add", "typoascent_add"),
+    ("os2_typodescent_add", "typodescent_add"),
 ];
 
 /// Attributes kept in the font lib, with no effect on the model.
-const LIB_ATTRS: [&str; 25] = [
+const LIB_ATTRS: [&str; 19] = [
     "fontlog", "xuid", "woffMetadata", "sfntRevision", "vertical_origin", "design_size", "size_feature", "gasp_version", "os2_version",
-    "hhea_ascent_add", "hhea_descent_add", "os2_typoascent_add", "os2_typodescent_add", "os2_winascent_add", "os2_windescent_add",
     "strokedfont", "strokewidth", "multilayer", "style_set_names", "markSets", "default_base_filename", "texparameters", "macstyle", "guide", "persistent",
 ];
 
@@ -159,18 +183,47 @@ impl PyFont {
     fn attr(&self, py: Python<'_>, name: &str) -> PyResult<Option<Py<PyAny>>> {
         let em = self.f.lock().unwrap().font.info.units_per_em as f64;
         if let Some((_, k, d)) = INFO_INTS.iter().find(|(n, _, _)| *n == name) {
-            let italic = self.f.lock().unwrap().font.info.italic_angle as f64;
-            let default = match name {
-                "os2_supxoff" => (italic.to_radians().sin() * 0.48 * em).round(),
-                "os2_subxoff" => (-italic.to_radians().sin() * 0.14 * em).round(),
-                "os2_width" => 5.0,
-                _ => (d * em).round(),
-            };
-            return Ok(Some(int(self.info_value(k).as_ref()).unwrap_or(default as i64).into_pyobject(py)?.into_any().unbind()));
+            return Ok(Some(int(self.info_value(k).as_ref()).unwrap_or((d * em).round() as i64).into_pyobject(py)?.into_any().unbind()));
+        }
+        // SFDefaultOS2 first, as every OS/2 getter in python.cpp does.
+        if let Some((_, field)) = PFM_INTS.iter().find(|(n, _)| *n == name) {
+            let mut p = pfminfo::ensure(&mut self.f.lock().unwrap().font);
+            return Ok(Some((*p.int_mut(field).unwrap() as i64).into_pyobject(py)?.into_any().unbind()));
+        }
+        if let Some((_, field)) = PFM_FLAGS.iter().find(|(n, _)| *n == name) {
+            let mut p = pfminfo::ensure(&mut self.f.lock().unwrap().font);
+            return Ok(Some((*p.flag_mut(field).unwrap() as i64).into_pyobject(py)?.into_any().unbind()));
         }
         let s_info = |k: &str| self.info_value(k);
         Ok(Some(match name {
-            "os2_vendor" => s_info("openTypeOS2VendorID").and_then(|v| v.as_string().map(str::to_string)).unwrap_or_else(|| "PfEd".into()).into_pyobject(py)?.into_any().unbind(),
+            "os2_vendor" => {
+                let p = pfminfo::ensure(&mut self.f.lock().unwrap().font);
+                p.os2_vendor.iter().take_while(|c| **c != 0).map(|c| *c as char).collect::<String>().into_pyobject(py)?.into_any().unbind()
+            }
+            "os2_panose" => {
+                let p = {
+                    let mut s = self.f.lock().unwrap();
+                    let p = pfminfo::state(&s.font);
+                    if p.panose_set { p } else { pfminfo::ensure(&mut s.font) }
+                };
+                tuple_of(py, p.panose.iter().map(|v| *v as i64))?
+            }
+            // Figured from the glyphs when unset, without setting them; C
+            // builds the unsigned words as ints.
+            "os2_codepages" => {
+                let s = self.f.lock().unwrap();
+                let p = pfminfo::state(&s.font);
+                tuple_of(py, (if p.hascodepages { p.codepages } else { pfminfo::code_pages(&s.font) }).map(|v| v as i32))?
+            }
+            "os2_unicoderanges" => {
+                let s = self.f.lock().unwrap();
+                let p = pfminfo::state(&s.font);
+                tuple_of(py, (if p.hasunicoderanges { p.unicoderanges } else { pfminfo::unicode_ranges(&s.font) }).map(|v| v as i32))?
+            }
+            "upos" | "uwidth" => {
+                let (upos, uwidth) = pfminfo::underline(&self.f.lock().unwrap().font);
+                (if name == "upos" { upos } else { uwidth }).into_pyobject(py)?.into_any().unbind()
+            }
             "fondname" => match s_info("macintoshFONDName") {
                 Some(Value::String(s)) => s.into_pyobject(py)?.into_any().unbind(),
                 _ => py.None(),
@@ -189,33 +242,6 @@ impl PyFont {
                 Some(v) => v.into_pyobject(py)?.into_any().unbind(),
                 None => py.None(),
             },
-            "os2_fstype" => (if s_info("openTypeOS2Type").is_some() { bits(s_info("openTypeOS2Type").as_ref()) } else { 8 }).into_pyobject(py)?.into_any().unbind(),
-            "os2_panose" => {
-                let p: Vec<i64> = s_info("openTypeOS2Panose").and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_signed_integer()).collect())).unwrap_or_else(|| vec![0; 10]);
-                tuple_of(py, p)?
-            }
-            "os2_family_class" => {
-                let fc: Vec<i64> = s_info("openTypeOS2FamilyClass").and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_signed_integer()).collect())).unwrap_or_default();
-                (fc.first().copied().unwrap_or(0) << 8 | fc.get(1).copied().unwrap_or(0)).into_pyobject(py)?.into_any().unbind()
-            }
-            "os2_codepages" => {
-                let b = bits(s_info("openTypeOS2CodePageRanges").as_ref());
-                tuple_of(py, [b & 0xFFFF_FFFF, b >> 32])?
-            }
-            "os2_unicoderanges" => {
-                let set: Vec<i64> = s_info("openTypeOS2UnicodeRanges").and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_signed_integer()).collect())).unwrap_or_default();
-                tuple_of(py, (0..4).map(|w| set.iter().filter(|b| **b / 32 == w).fold(0u32, |acc, b| acc | 1 << (b % 32))))?
-            }
-            "os2_stylemap" => {
-                let v = match s_info("styleMapStyleName").and_then(|v| v.as_string().map(str::to_string)).as_deref() {
-                    Some("regular") => 0x40,
-                    Some("bold") => 0x20,
-                    Some("italic") => 0x01,
-                    Some("bold italic") => 0x21,
-                    _ => 0i64,
-                };
-                v.into_pyobject(py)?.into_any().unbind()
-            }
             "os2_weight_width_slope_only" => PyBool::new(py, bits(s_info("openTypeOS2Selection").as_ref()) >> 8 & 1 == 1).to_owned().into_any().unbind(),
             "head_optimized_for_cleartype" => PyBool::new(py, bits(s_info("openTypeHeadFlags").as_ref()) >> 13 & 1 == 1).to_owned().into_any().unbind(),
             "gasp" => {
@@ -230,10 +256,7 @@ impl PyFont {
                     }),
                 )?
             }
-            "os2_capheight" => (self.f.lock().unwrap().font.info.cap_height as i64).into_pyobject(py)?.into_any().unbind(),
-            "os2_xheight" => (self.f.lock().unwrap().font.info.x_height as i64).into_pyobject(py)?.into_any().unbind(),
             "os2_use_typo_metrics" => PyBool::new(py, self.f.lock().unwrap().font.info.use_typo_metrics).to_owned().into_any().unbind(),
-            "vhea_linegap" => (self.f.lock().unwrap().font.info.vhea.map_or(0.0, |v| v[2]) as i64).into_pyobject(py)?.into_any().unbind(),
             "hasvmetrics" => PyBool::new(py, self.f.lock().unwrap().font.info.vhea.is_some()).to_owned().into_any().unbind(),
             "maxp_zones" | "maxp_twilightPtCnt" | "maxp_storageCnt" | "maxp_FDEFs" | "maxp_IDEFs" | "maxp_maxStackDepth" => {
                 let i = ["maxp_zones", "maxp_twilightPtCnt", "maxp_storageCnt", "maxp_FDEFs", "maxp_IDEFs", "maxp_maxStackDepth"].iter().position(|n| *n == name).unwrap();
@@ -241,7 +264,11 @@ impl PyFont {
                 v.into_pyobject(py)?.into_any().unbind()
             }
             "activeLayer" => self.f.lock().unwrap().active_layer.into_pyobject(py)?.into_any().unbind(),
-            "bitmapSizes" => tuple_of(py, self.f.lock().unwrap().font.strikes.keys().copied().collect::<Vec<_>>())?,
+            // Pixel sizes, with a greymap's depth in the high word.
+            "bitmapSizes" => match self.lib("bitmapSizes") {
+                Some(v) => to_py(py, &v)?,
+                None => tuple_of(py, self.f.lock().unwrap().font.strikes.keys().copied().collect::<Vec<_>>())?,
+            },
             "horizontalBaseline" | "verticalBaseline" => {
                 let s = self.f.lock().unwrap();
                 let axis = s.font.base.as_ref().and_then(|b| if name == "horizontalBaseline" { b.horizontal.clone() } else { b.vertical.clone() });
@@ -294,7 +321,10 @@ impl PyFont {
             },
             "markClasses" => {
                 let marks = lookups::mark_classes(&self.f.lock().unwrap().font);
-                if marks.is_empty() {
+                // A font with only class 0 has an empty tuple, not None.
+                if marks.is_empty() && self.lib("markClasses").is_some() {
+                    PyTuple::empty(py).into_any().unbind()
+                } else if marks.is_empty() {
                     py.None()
                 } else {
                     tuple_of(py, marks.iter().map(|(n, g)| PyTuple::new(py, [n.into_pyobject(py).unwrap().into_any(), PyTuple::new(py, g).unwrap().into_any()]).unwrap()))?
@@ -348,16 +378,17 @@ impl PyFont {
                 let contours = s.font.extra.lib.get(&key("guide")).map(crate::api_glyph::contours_from_plist).unwrap_or_default();
                 Py::new(py, PyLayer::from_core(&contours, quadratic(&s.font)))?.into_any()
             }
-            "texparameters" => match self.lib(name) {
-                Some(v) => to_py(py, &v)?,
-                None => {
-                    let s = self.f.lock().unwrap();
-                    let f = &s.font;
-                    let space = f.glyph("space").map_or(em / 4.0, |g| g.advance as f64);
-                    let slant = -(f.info.italic_angle as f64).to_radians().tan();
-                    tuple_of(py, [("text".into_pyobject(py)?.into_any()), (slant * em).round().into_pyobject(py)?.into_any(), space.into_pyobject(py)?.into_any(), (space / 2.0).round().into_pyobject(py)?.into_any(), (space / 3.0).round().into_pyobject(py)?.into_any(), (f.info.x_height as f64).into_pyobject(py)?.into_any(), em.into_pyobject(py)?.into_any(), (space / 3.0).round().into_pyobject(py)?.into_any()])?
-                }
-            },
+            // The kind, then 22 values in font units; TeXDefaultParams
+            // fills an unset font's.
+            "texparameters" => {
+                let s = self.f.lock().unwrap();
+                let (kind, params, _) = fontworks_core::metricsfiles::tex_data(&s.font);
+                let em = (pfminfo::ascent(&s.font) + pfminfo::descent(&s.font)) as f64;
+                let name = ["unset", "text", "mathsym", "mathext"].get(kind as usize).copied().unwrap_or("unset");
+                let mut items: Vec<Py<PyAny>> = vec![name.into_pyobject(py)?.into_any().unbind()];
+                items.extend(params.iter().map(|p| (*p as f64 * em / (1 << 20) as f64).round_ties_even().into_pyobject(py).unwrap().into_any().unbind()));
+                tuple_of(py, items)?
+            }
             n if LIB_ATTRS.contains(&n) => match self.lib(n) {
                 Some(v) => to_py(py, &v)?,
                 None => {
@@ -373,7 +404,7 @@ impl PyFont {
                         "vertical_origin" => 0i64.into_pyobject(py)?.into_any().unbind(),
                         "macstyle" => (-1i64).into_pyobject(py)?.into_any().unbind(),
                         "design_size" | "strokewidth" => 0.0f64.into_pyobject(py)?.into_any().unbind(),
-                        "strokedfont" | "multilayer" | "hhea_ascent_add" | "hhea_descent_add" | "os2_typoascent_add" | "os2_typodescent_add" | "os2_winascent_add" | "os2_windescent_add" => PyBool::new(py, false).to_owned().into_any().unbind(),
+                        "strokedfont" | "multilayer" => PyBool::new(py, false).to_owned().into_any().unbind(),
                         "style_set_names" => PyTuple::empty(py).into_any().unbind(),
                         _ => py.None(),
                     }
@@ -389,6 +420,24 @@ impl PyFont {
             self.set_info_value(k, Some(Value::Integer((v.extract::<f64>()?.round() as i64).into())));
             return Ok(true);
         }
+        // SFDefaultOS2, then the C field takes the value as its int16 (or
+        // its one-bit flag) does.
+        let pfm_edit = |f: &dyn Fn(&mut pfminfo::PfmInfo)| {
+            let mut s = self.f.lock().unwrap();
+            let mut p = pfminfo::ensure(&mut s.font);
+            f(&mut p);
+            pfminfo::store(&mut s.font, &p);
+        };
+        if let Some((_, field)) = PFM_INTS.iter().find(|(n, _)| *n == name) {
+            let x = v.extract::<i64>()? as i16;
+            pfm_edit(&|p| *p.int_mut(field).unwrap() = x);
+            return Ok(true);
+        }
+        if let Some((_, field)) = PFM_FLAGS.iter().find(|(n, _)| *n == name) {
+            let x = v.extract::<i64>()? & 1 == 1;
+            pfm_edit(&|p| *p.flag_mut(field).unwrap() = x);
+            return Ok(true);
+        }
         let set_info = |f: &dyn Fn(&mut fontworks_core::info::Info)| {
             let mut s = self.f.lock().unwrap();
             let mut info = s.font.info.clone();
@@ -397,18 +446,35 @@ impl PyFont {
         };
         let text = |v: &Bound<'_, PyAny>| -> PyResult<Option<Value>> { Ok(if v.is_none() { None } else { Some(Value::String(v.extract::<String>()?)) }) };
         match name {
+            // FontForge's centre-line position: fixed in the fontinfo first,
+            // so a binary font's post reading no longer applies.
+            "upos" | "uwidth" => {
+                let x: f64 = v.extract()?;
+                let (upos, _) = pfminfo::underline(&self.f.lock().unwrap().font);
+                self.set_info_value("postscriptUnderlinePosition", Some(Value::Real(if name == "upos" { x } else { upos })));
+                if name == "uwidth" {
+                    self.set_info_value("postscriptUnderlineThickness", Some(Value::Real(x)));
+                }
+            }
             "sfnt_names" => {
                 // Replaces every name record not kept in the font info.
-                fontinfo::set(&mut self.f.lock().unwrap().font, "openTypeNameRecords", None);
+                fontinfo::set(&mut self.f.lock().unwrap().font, "openTypeNameRecords", Some(Value::Array(Vec::new())));
                 for e in v.try_iter()? {
                     let e = e?;
                     self.appendSFNTName(&e.get_item(0)?, &e.get_item(1)?, e.get_item(2)?.extract()?)?;
                 }
             }
             "os2_vendor" => {
-                let mut vendor: String = v.extract()?;
-                vendor.truncate(4);
-                self.set_info_value("openTypeOS2VendorID", Some(Value::String(vendor)));
+                let vendor: String = v.extract()?;
+                if vendor.len() > 4 {
+                    return Err(PyTypeError::new_err("OS2 vendor is limited to 4 characters"));
+                }
+                // python.cpp marks panose set here too.
+                pfm_edit(&|p| {
+                    p.os2_vendor = [0; 4];
+                    vendor.bytes().enumerate().for_each(|(k, b)| p.os2_vendor[k] = b);
+                    p.panose_set = true;
+                });
             }
             "fondname" => self.set_info_value("macintoshFONDName", text(v)?),
             "comment" => self.set_info_value("note", text(v)?),
@@ -421,30 +487,32 @@ impl PyFont {
             }
             "woffMajor" => self.set_info_value("woffMajorVersion", if v.is_none() { None } else { Some(Value::Integer(v.extract::<i64>()?.into())) }),
             "woffMinor" => self.set_info_value("woffMinorVersion", if v.is_none() { None } else { Some(Value::Integer(v.extract::<i64>()?.into())) }),
-            "os2_fstype" => self.set_info_value("openTypeOS2Type", Some(bit_list(v.extract::<u64>()?, 16))),
-            "os2_panose" => self.set_info_value("openTypeOS2Panose", Some(Value::Array(v.extract::<Vec<i64>>()?.into_iter().map(|x| Value::Integer(x.into())).collect()))),
-            "os2_family_class" => {
-                let c: i64 = v.extract()?;
-                self.set_info_value("openTypeOS2FamilyClass", Some(Value::Array(vec![Value::Integer((c >> 8).into()), Value::Integer((c & 255).into())])));
+            "os2_panose" => {
+                let pan: Vec<i64> = v.extract()?;
+                if pan.len() != 10 {
+                    return Err(PyTypeError::new_err("panose takes 10 integers"));
+                }
+                let mut s = self.f.lock().unwrap();
+                let mut p = pfminfo::state(&s.font);
+                if !p.panose_set {
+                    p = pfminfo::ensure(&mut s.font);
+                }
+                pan.iter().enumerate().for_each(|(k, x)| p.panose[k] = *x as i8);
+                p.panose_set = true;
+                pfminfo::store(&mut s.font, &p);
             }
-            "os2_codepages" => {
-                let c: Vec<u64> = v.extract()?;
-                self.set_info_value("openTypeOS2CodePageRanges", Some(bit_list(c.first().copied().unwrap_or(0) | c.get(1).copied().unwrap_or(0) << 32, 64)));
-            }
-            "os2_unicoderanges" => {
-                let r: Vec<u64> = v.extract()?;
-                let set: Vec<Value> = r.iter().enumerate().flat_map(|(w, word)| (0..32).filter(move |b| word >> b & 1 == 1).map(move |b| Value::Integer(((w * 32 + b) as i64).into()))).collect();
-                self.set_info_value("openTypeOS2UnicodeRanges", Some(Value::Array(set)));
-            }
-            "os2_stylemap" => {
-                let style = match v.extract::<i64>()? {
-                    0x40 => Some("regular"),
-                    0x20 => Some("bold"),
-                    0x01 => Some("italic"),
-                    0x21 => Some("bold italic"),
-                    _ => None,
-                };
-                self.set_info_value("styleMapStyleName", style.map(|s| Value::String(s.into())));
+            "os2_codepages" | "os2_unicoderanges" => {
+                let words: Vec<i64> = v.extract()?;
+                let mut s = self.f.lock().unwrap();
+                let mut p = pfminfo::state(&s.font);
+                if name == "os2_codepages" {
+                    (0..2).for_each(|k| p.codepages[k] = words.get(k).copied().unwrap_or(0) as u32);
+                    p.hascodepages = true;
+                } else {
+                    (0..4).for_each(|k| p.unicoderanges[k] = words.get(k).copied().unwrap_or(0) as u32);
+                    p.hasunicoderanges = true;
+                }
+                pfminfo::store(&mut s.font, &p);
             }
             "os2_weight_width_slope_only" | "head_optimized_for_cleartype" => {
                 let (k, bit) = if name == "head_optimized_for_cleartype" { ("openTypeHeadFlags", 13) } else { ("openTypeOS2Selection", 8) };
@@ -468,25 +536,9 @@ impl PyFont {
                     .collect::<PyResult<Vec<_>>>()?;
                 self.set_info_value("openTypeGaspRangeRecords", Some(Value::Array(records)));
             }
-            "os2_capheight" => {
-                let x: f32 = v.extract()?;
-                set_info(&|i| i.cap_height = x);
-            }
-            "os2_xheight" => {
-                let x: f32 = v.extract()?;
-                set_info(&|i| i.x_height = x);
-            }
             "os2_use_typo_metrics" => {
                 let x = v.is_truthy()?;
                 set_info(&|i| i.use_typo_metrics = x);
-            }
-            "vhea_linegap" => {
-                let x: f32 = v.extract()?;
-                set_info(&|i| i.vhea = Some({
-                    let mut h = i.vhea.unwrap_or([i.typo_ascender, i.typo_descender, 0.0]);
-                    h[2] = x;
-                    h
-                }));
             }
             "hasvmetrics" => {
                 let on = v.is_truthy()?;
@@ -506,6 +558,7 @@ impl PyFont {
             }
             "bitmapSizes" => {
                 let sizes: Vec<u16> = v.extract::<Vec<i64>>()?.into_iter().map(|p| (p & 0xFFFF) as u16).collect();
+                self.set_lib("bitmapSizes", None);
                 let mut s = self.f.lock().unwrap();
                 s.font.strikes.retain(|p, _| sizes.contains(p));
                 sizes.iter().for_each(|p| {
@@ -725,12 +778,18 @@ impl PyFont {
             }
         };
         let mut s = self.f.lock().unwrap();
-        if lang_id == 0x409 && [0, 1, 2, 5, 6, 9, 13].contains(&id) {
+        // The English subfamily is also kept as a name of its own: the
+        // default sfnt_names gives in its place comes from the font name.
+        if lang_id == 0x409 && id == 2 {
+            let mut info = s.font.info.clone();
+            info.style = string.clone();
+            s.font.set_info(info);
+        }
+        if lang_id == 0x409 && [0, 1, 5, 6, 9, 13].contains(&id) {
             let mut info = s.font.info.clone();
             match id {
                 0 => info.copyright = string,
                 1 => info.family = string,
-                2 => info.style = string,
                 5 => info.version = string.trim_start_matches("Version ").split_whitespace().next().unwrap_or("1.000").to_string(),
                 6 => info.postscript_name = string,
                 9 => info.designer = string,
@@ -992,11 +1051,21 @@ impl PyFont {
     #[pyo3(signature = (lookup, subtable, after = None))]
     fn addLookupSubtable(&self, lookup: String, subtable: String, after: Option<String>) -> PyResult<()> {
         self.lookups_edit(|ls| {
+            let env = |m: String| PyEnvironmentError::new_err(m);
+            let li = ls.iter().position(|l| l.name == lookup).ok_or_else(|| env(format!("No lookup named {lookup}")))?;
+            // A subtable named as `after` goes after it; else the new one is first.
+            let at = match &after {
+                Some(a) => match lookups::find_subtable(ls, a) {
+                    None => return Err(env(format!("No lookup subtable named {a}"))),
+                    Some((l, _)) if l != li => return Err(env(format!("Subtable, {a}, is not in lookup {lookup}."))),
+                    Some((_, s)) => s + 1,
+                },
+                None => 0,
+            };
             if lookups::find_subtable(ls, &subtable).is_some() {
-                return Err(PyValueError::new_err(format!("a subtable named {subtable} already exists")));
+                return Err(env(format!("A lookup subtable named {subtable} already exists")));
             }
-            let lk = ls.iter_mut().find(|l| l.name == lookup).ok_or_else(|| PyKeyError::new_err(format!("no lookup named {lookup}")))?;
-            let at = after.and_then(|a| lk.subtables.iter().position(|s| s.name == a)).map_or(lk.subtables.len(), |i| i + 1);
+            let lk = &mut ls[li];
             lk.subtables.insert(at, Subtable { name: subtable, ..Default::default() });
             Ok(())
         })
@@ -1387,7 +1456,7 @@ impl PyFont {
     // ---- outline operations on the selection ----
 
     fn unlinkReferences(&self) {
-        self.each_selected(|f, g, _| fontworks_core::ops::decompose(f, g));
+        self.each_selected(|f, g, _| drop(fontworks_core::ops::unlink_refs(f, g, None)));
     }
     fn correctReferences(&self) {
         self.each_selected(|f, g, _| fontworks_core::ops::correct_references(f, g));
