@@ -1322,15 +1322,23 @@ impl PyLayerInfo {
     fn is_quadratic(&self) -> bool {
         self.flags().0
     }
-    /// For the foreground and background this converts the font's outlines.
+    /// Converts the layer's outlines in every glyph when its order differs
+    /// (SFConvertLayerToOrder2 / SFConvertLayerToOrder3). The foreground
+    /// and background share the font's order.
     #[setter]
     fn set_is_quadratic(&self, v: &Bound<'_, PyAny>) -> PyResult<()> {
         let v = v.is_truthy()?;
-        if self.index < 2 {
-            crate::PyFont { f: self.f.clone() }.set_is_quadratic(v);
+        let (q, bg) = self.flags();
+        if q == v {
             return Ok(());
         }
-        let bg = self.flags().1;
+        let name = layer_name(&self.f.lock().unwrap().font, self.index).unwrap_or_default();
+        let layer = match self.index {
+            0 => fontworks_core::order2::Layer::Back,
+            1 => fontworks_core::order2::Layer::Fore,
+            _ => fontworks_core::order2::Layer::Named(&name),
+        };
+        fontworks_core::order2::convert_font_layer(&mut self.f.lock().unwrap().font, layer, v);
         self.set_flags(v, bg);
         Ok(())
     }
@@ -1908,6 +1916,13 @@ pub fn store_layer(font: &Font, g: &mut Glyph, li: i64, layer: &PyLayer, flags: 
         converted.push(PyContour::from_points(pts, c.closed, c.is_quadratic));
     }
     let made = Python::attach(|py| PyLayer { contours: converted.into_iter().map(|c| Py::new(py, c).unwrap()).collect(), is_quadratic: layer.is_quadratic });
+    // Outlines of the other order are approximated in the glyph's.
+    let order = quadratic(font);
+    if layer.is_quadratic != order {
+        set_layer_of(font, g, li, fontworks_core::order2::convert(&made.to_core(), order))?;
+        g.lib.remove(&key(&format!("points.{li}")));
+        return Ok(());
+    }
     set_layer_of(font, g, li, made.to_core())?;
     g.lib.insert(key(&format!("points.{li}")), made.point_info());
     Ok(())

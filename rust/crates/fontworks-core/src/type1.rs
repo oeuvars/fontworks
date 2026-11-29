@@ -350,7 +350,12 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
                     .filter_map(|(code, dx, dy)| Some(Component { base: crate::agl::standard_encoding(code)?.to_string(), transform: [1.0, 0.0, 0.0, 1.0, dx, dy] }))
                     .collect()
             });
-            Glyph { name: name.clone(), unicodes: crate::agl::unicode(name).into_iter().collect(), advance: m.advance, contours: m.contours, components, stems: m.stems, ..Default::default() }
+            Glyph { name: name.clone(), unicodes: crate::agl::unicode(name).into_iter().collect(), advance: m.advance, contours: {
+                // FontForge reverses PostScript outlines to its TrueType direction (psread.c).
+                let mut cs = m.contours;
+                cs.iter_mut().for_each(crate::problems::reverse_keeping_start);
+                cs
+            }, components, stems: m.stems, ..Default::default() }
         })
         .collect();
 

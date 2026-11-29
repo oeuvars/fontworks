@@ -234,7 +234,7 @@ fn private_part(font: &Font, charstrings: &[(String, Vec<u8>)], extra: &str) -> 
 }
 
 fn glyph_charstrings(font: &Font) -> Vec<(String, Vec<u8>)> {
-    let mut v: Vec<(String, Vec<u8>)> = font.glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), charstring(&font.outline(i), g.advance, &g.stems))).collect();
+    let mut v: Vec<(String, Vec<u8>)> = font.glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), charstring(&font.ps_outline(i), g.advance, &g.stems))).collect();
     if !v.iter().any(|(n, _)| n == ".notdef") {
         v.insert(0, (".notdef".into(), charstring(&[], 0.0, &Default::default())));
     }
@@ -364,7 +364,7 @@ pub fn cid(font: &Font) -> Vec<u8> {
                 by_cid.resize(c + 1, None);
             }
             let fd = g.fd.unwrap_or(0).min(fds.len() as u16 - 1) as usize;
-            by_cid[c] = Some((fd, encrypt(&charstring(&font.outline(i), g.advance, &g.stems), CHARSTRING_KEY)));
+            by_cid[c] = Some((fd, encrypt(&charstring(&font.ps_outline(i), g.advance, &g.stems), CHARSTRING_KEY)));
         }
     });
     let count = by_cid.len();

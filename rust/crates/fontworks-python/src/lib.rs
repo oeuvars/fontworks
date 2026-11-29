@@ -133,10 +133,7 @@ type Shared = Arc<Mutex<State>>;
 /// Whether the font's outlines are quadratic: as `font.is_quadratic` set
 /// it, else as the format and outlines say.
 fn quadratic(f: &Font) -> bool {
-    match f.extra.lib.get(&format!("{}order2", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_boolean) {
-        Some(q) => q,
-        None => f.format == fontworks_core::Format::TrueType || f.glyphs.iter().any(fontworks_core::edit::is_quadratic),
-    }
+    fontworks_core::order2::is_quadratic_font(f)
 }
 
 // ---------------------------------------------------------------- points
@@ -253,7 +250,7 @@ struct PyContour {
     points: Vec<Py<PyPoint>>,
     #[pyo3(get, set)]
     closed: bool,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     is_quadratic: bool,
     #[pyo3(get, set)]
     name: Option<String>,
@@ -278,21 +275,20 @@ fn point_kind(c: &Contour, i: usize) -> i64 {
 
 impl PyContour {
     fn from_core(c: &Contour, quadratic: bool) -> Self {
-        // FontForge lists a closed contour from an on-curve start point.
-        let mut c = c.clone();
-        if c.is_closed() {
-            if let Some(i) = c.points.iter().position(|p| p.typ != PointType::OffCurve) {
-                c.points.rotate_left(i);
-            }
-        }
+        // FontForge lists a closed contour from an on-curve start point, and
+        // a quadratic one with its implied on-curve points.
+        let closed = c.is_closed();
+        let listed = fontworks_core::order2::with_implied(c, quadratic);
+        let c = Contour { points: listed.iter().map(|(p, _)| *p).collect() };
         Python::attach(|py| PyContour {
             points: (0..c.points.len())
                 .map(|i| {
                     let p = c.points[i];
-                    Py::new(py, PyPoint::new(dec(p.x), dec(p.y), p.typ != PointType::OffCurve, point_kind(&c, i), false)).unwrap()
+                    let point = PyPoint { interpolated: listed[i].1, ..PyPoint::new(dec(p.x), dec(p.y), p.typ != PointType::OffCurve, point_kind(&c, i), false) };
+                    Py::new(py, point).unwrap()
                 })
                 .collect(),
-            closed: c.is_closed(),
+            closed,
             is_quadratic: quadratic,
             name: None,
         })
@@ -304,7 +300,28 @@ impl PyContour {
         Python::attach(|py| PyContour { points: pts.into_iter().map(|p| Py::new(py, p).unwrap()).collect(), closed, is_quadratic, name: None })
     }
     fn to_core(&self) -> Contour {
-        let pts = self.pts();
+        let mut pts = self.pts();
+        if self.is_quadratic {
+            // Implied points still where TrueType implies them go back to
+            // being implied, so TrueType output keeps the source's points.
+            let n = pts.len();
+            let implied: Vec<bool> = (0..n)
+                .map(|i| {
+                    let (p, a, b) = (&pts[i], &pts[(i + n - 1) % n], &pts[(i + 1) % n]);
+                    p.interpolated && p.on_curve && n > 2 && (self.closed || (i > 0 && i + 1 < n)) && !a.on_curve && !b.on_curve && p.x == (a.x + b.x) / 2.0 && p.y == (a.y + b.y) / 2.0
+                })
+                .collect();
+            let mut k = 0;
+            pts.retain(|_| {
+                k += 1;
+                !implied[k - 1]
+            });
+            // A contour FontForge starts on an implied point starts on the
+            // control before it, so the point comes back first.
+            if self.closed && implied.first() == Some(&true) {
+                pts.rotate_right(1);
+            }
+        }
         let n = pts.len();
         let points = pts
             .iter()
@@ -518,6 +535,22 @@ impl PyContour {
         }
         Ok(slf)
     }
+    /// Converts the points to quadratic or cubic splines, as FontForge
+    /// approximates them.
+    #[setter]
+    fn set_is_quadratic(&mut self, v: &Bound<'_, PyAny>) -> PyResult<()> {
+        let v = v.is_truthy()?;
+        if v == self.is_quadratic {
+            return Ok(());
+        }
+        if !self.points.is_empty() {
+            self.check()?;
+            let c = fontworks_core::order2::convert(&[self.to_core()], v).remove(0);
+            self.points = PyContour::from_core(&c, v).points;
+        }
+        self.is_quadratic = v;
+        Ok(())
+    }
     fn dup(&self) -> Self {
         PyContour { name: self.name.clone(), ..PyContour::from_points(self.pts(), self.closed, self.is_quadratic) }
     }
@@ -533,7 +566,7 @@ impl PyContour {
 #[derive(Clone, Default)]
 struct PyLayer {
     contours: Vec<Py<PyContour>>,
-    #[pyo3(get, set)]
+    #[pyo3(get)]
     is_quadratic: bool,
 }
 
@@ -696,6 +729,20 @@ impl PyLayer {
         let mut out = Ok(());
         self.with(|g, q| out = fontworks_core::ops::stroke_nib(g, &nib, &opts, q));
         out.map_err(err)
+    }
+    /// Converts every contour to quadratic or cubic splines; empty ones
+    /// drop out, as FontForge rebuilds the layer from its splines.
+    #[setter]
+    fn set_is_quadratic(&mut self, v: &Bound<'_, PyAny>) -> PyResult<()> {
+        let v = v.is_truthy()?;
+        if v == self.is_quadratic {
+            return Ok(());
+        }
+        let names: Vec<Option<String>> = self.items().iter().filter(|c| !c.points.is_empty()).map(|c| c.name.clone()).collect();
+        let cs = fontworks_core::order2::convert(&self.to_core(), v);
+        *self = PyLayer::from_core(&cs, v);
+        Python::attach(|py| self.contours.iter().zip(names).for_each(|(c, n)| c.borrow_mut(py).name = n));
+        Ok(())
     }
     fn dup(&self) -> Self {
         Python::attach(|py| PyLayer { contours: self.items().iter().map(|c| Py::new(py, c.dup()).unwrap()).collect(), is_quadratic: self.is_quadratic })
@@ -1479,14 +1526,14 @@ impl PyFont {
     fn is_quadratic(&self) -> bool {
         quadratic(&self.f.lock().unwrap().font)
     }
-    /// Converts every outline to quadratic or cubic splines.
+    /// Converts every layer to quadratic or cubic splines when the font's
+    /// order differs (SFConvertToOrder2 / SFConvertToOrder3).
     #[setter]
     fn set_is_quadratic(&self, q: bool) {
         let mut s = self.f.lock().unwrap();
-        s.font.glyphs.iter_mut().for_each(|g| {
-            fontworks_core::ops::match_curve_type(g, q);
-            g.edited = true;
-        });
+        if quadratic(&s.font) != q {
+            fontworks_core::order2::convert_font(&mut s.font, q);
+        }
         s.font.extra.lib.insert(format!("{}order2", fontworks_core::ATTR_PREFIX), plist::Value::Boolean(q));
     }
     /// The font's name strings, English first with FontForge's defaults

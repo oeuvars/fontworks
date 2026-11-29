@@ -28,6 +28,10 @@ enum Pt {
 /// A `SplinePoint` of a spline set being built. Links are indices into the
 /// set's points; the spline ending at a point is described by `prev` and
 /// `prev_linear` (its `islinear`), which is all the conversion reads back.
+/// `numbered` is a `nextcpindex` below 0xfffe: the control point after it
+/// has a TrueType point number, as SFD and TrueType loading give points
+/// followed by a curve, so a quadratic spline from it keeps a control point
+/// that sits on an end point.
 #[derive(Clone, Copy, Debug)]
 struct Sp {
     me: P,
@@ -39,12 +43,13 @@ struct Sp {
     next: Option<usize>,
     prev: Option<usize>,
     prev_linear: bool,
+    numbered: bool,
 }
 
 impl Sp {
     /// `SplinePointCreate`.
     fn new(me: P) -> Sp {
-        Sp { me, nextcp: me, prevcp: me, nonextcp: true, noprevcp: true, pt: Pt::Curve, next: None, prev: None, prev_linear: false }
+        Sp { me, nextcp: me, prevcp: me, nonextcp: true, noprevcp: true, pt: Pt::Curve, next: None, prev: None, prev_linear: false, numbered: false }
     }
 }
 
@@ -71,11 +76,17 @@ impl Set {
     /// points carry no TrueType number).
     fn make2(&mut self, from: usize, to: usize) {
         let (f, t) = (self.pts[from], self.pts[to]);
-        let none = f.nextcp == f.me || t.prevcp == t.me;
+        let none = !f.numbered && (f.nextcp == f.me || t.prevcp == t.me);
         if none {
             self.pts[from].nextcp = f.me;
             self.pts[to].prevcp = t.me;
-        } else if f.nextcp != t.prevcp {
+        } else if f.nextcp == f.me {
+            self.pts[to].prevcp = f.me;
+        } else if t.prevcp == t.me {
+            self.pts[from].nextcp = t.me;
+        }
+        let (f, t) = (self.pts[from], self.pts[to]);
+        if !none && f.nextcp != t.prevcp {
             let mid = [(f.nextcp[0] + t.prevcp[0]) / 2.0, (f.nextcp[1] + t.prevcp[1]) / 2.0];
             self.pts[from].nextcp = mid;
             self.pts[to].prevcp = mid;
@@ -741,6 +752,50 @@ fn category(o: &Set, i: usize) -> Pt {
 
 // ------------------------------------------------------- spline sets
 
+/// A contour's points in FontForge's order, each with whether it is an
+/// implied on-curve point made real. FontForge holds the on-curve point
+/// TrueType implies between two quadratic control points as a point of its
+/// own (parsettf.c `ttfbuildcontours`), so these are added for every run of
+/// controls ending on a `QCurve` point, or every run when `quadratic`. A
+/// closed contour starts at the first on-curve point, implied or not; the
+/// one implied across the wrap goes last.
+pub fn with_implied(c: &Contour, quadratic: bool) -> Vec<(Point, bool)> {
+    let pts = &c.points;
+    let n = pts.len();
+    let closed = c.is_closed();
+    // Whether the run of controls through `i` ends on a quadratic point.
+    let mut quad_run = vec![quadratic; n];
+    if !quadratic {
+        let mut end = pts.iter().rev().find(|p| p.on_curve()).map(|p| p.typ);
+        if closed {
+            end = pts.iter().find(|p| p.on_curve()).map(|p| p.typ);
+        }
+        for i in (0..n).rev() {
+            if pts[i].on_curve() {
+                end = Some(pts[i].typ);
+            }
+            quad_run[i] = end.is_none_or(|t| t == PointType::QCurve);
+        }
+    }
+    let mid = |a: Point, b: Point| Point { smooth: true, ..Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0, PointType::QCurve) };
+    let mut out = Vec::with_capacity(n + n / 2);
+    for i in 0..n {
+        if i > 0 && !pts[i].on_curve() && !pts[i - 1].on_curve() && quad_run[i] {
+            out.push((mid(pts[i - 1], pts[i]), true));
+        }
+        out.push((pts[i], false));
+    }
+    if closed && n > 1 && !pts[0].on_curve() && !pts[n - 1].on_curve() && quad_run[0] {
+        out.push((mid(pts[n - 1], pts[0]), true));
+    }
+    if closed {
+        if let Some(i) = out.iter().position(|(p, _)| p.on_curve()) {
+            out.rotate_left(i);
+        }
+    }
+    out
+}
+
 /// A contour as FontForge holds it: on-curve points (implied quadratic
 /// points included) with their control points, and per spline whether
 /// it is quadratic.
@@ -756,21 +811,14 @@ fn dec(v: f32) -> f64 {
 }
 
 impl Source {
-    fn of(c: &Contour) -> Option<Source> {
+    /// `numbered`: cubic points followed by a curve carry a number for
+    /// their control point (fonts FontForge read from SFD or TrueType);
+    /// quadratic ones always do.
+    fn of(c: &Contour, numbered: bool) -> Option<Source> {
         let closed = c.is_closed();
-        let mut pts: Vec<Point> = c.points.clone();
-        if pts.is_empty() {
+        let pts: Vec<Point> = with_implied(c, false).into_iter().map(|(p, _)| p).collect();
+        if pts.is_empty() || !pts[0].on_curve() {
             return None;
-        }
-        if closed {
-            match pts.iter().position(Point::on_curve) {
-                Some(i) => pts.rotate_left(i),
-                // A TrueType loop of control points starts at an implied point.
-                None => {
-                    let (a, b) = (pts[pts.len() - 1], pts[0]);
-                    pts.insert(0, Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0, PointType::QCurve));
-                }
-            }
         }
         let at = |p: &Point| [dec(p.x), dec(p.y)];
         let kind = |i: usize| {
@@ -801,6 +849,9 @@ impl Source {
             let last = s.pts.len() - 1;
             let me = at(&p);
             let mut end = Sp { pt: kind(i), ..Sp::new(me) };
+            if !offs.is_empty() {
+                s.pts[last].numbered = numbered || p.typ == PointType::QCurve || offs.len() == 1;
+            }
             match offs.len() {
                 0 => s.quad.push(false),
                 1 => {
@@ -814,7 +865,7 @@ impl Source {
                         let mid = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
                         let l = s.pts.len() - 1;
                         s.pts[l].nextcp = w[0];
-                        s.pts.push(Sp { prevcp: w[0], nextcp: w[1], ..Sp::new(mid) });
+                        s.pts.push(Sp { prevcp: w[0], nextcp: w[1], numbered: true, ..Sp::new(mid) });
                         s.quad.push(true);
                     }
                     let l = s.pts.len() - 1;
@@ -836,16 +887,12 @@ impl Source {
                 s.pts.push(end);
             }
         }
-        // `SplineRefigure`: the no-control flags agree at both ends, and a
-        // quadratic control on an end point is no control.
+        // `SplineRefigure`: the no-control flags agree at both ends; a
+        // quadratic control keeps its number, so it stays even on an end.
         for i in 0..s.quad.len() {
             let j = (i + 1) % s.pts.len();
             let (f, t) = (s.pts[i], s.pts[j]);
-            let none = if s.quad[i] { f.nextcp == f.me || t.prevcp == t.me } else { f.nextcp == f.me && t.prevcp == t.me };
-            if none && s.quad[i] {
-                s.pts[i].nextcp = f.me;
-                s.pts[j].prevcp = t.me;
-            }
+            let none = !s.quad[i] && f.nextcp == f.me && t.prevcp == t.me;
             s.pts[i].nonextcp = none;
             s.pts[j].noprevcp = none;
         }
@@ -884,19 +931,23 @@ fn contour_of(o: &Set, order: &[usize], closed: bool, quadratic: bool) -> Contou
         let sp = o.pts[i];
         let typ = if k == 0 && !closed { PointType::Move } else if prev_off { curve } else { PointType::Line };
         points.push(Point { smooth: sp.pt != Pt::Corner, ..pt(sp.me, typ) });
-        let Some(n) = sp.next else { break };
-        prev_off = if quadratic {
-            !sp.nonextcp && {
+        if quadratic {
+            // A quadratic point lists its control before its spline ends the walk.
+            prev_off = !sp.nonextcp;
+            if prev_off {
                 points.push(pt(sp.nextcp, PointType::OffCurve));
-                true
+            }
+            if sp.next.is_none() {
+                break;
             }
         } else {
-            (!sp.nonextcp || !o.pts[n].noprevcp) && {
+            let Some(n) = sp.next else { break };
+            prev_off = !sp.nonextcp || !o.pts[n].noprevcp;
+            if prev_off {
                 points.push(pt(sp.nextcp, PointType::OffCurve));
                 points.push(pt(o.pts[n].prevcp, PointType::OffCurve));
-                true
             }
-        };
+        }
     }
     if closed && prev_off {
         points[0].typ = curve;
@@ -905,13 +956,14 @@ fn contour_of(o: &Set, order: &[usize], closed: bool, quadratic: bool) -> Contou
 }
 
 /// `SSttfApprox`: a contour as quadratic splines.
-fn ss_ttf_approx(c: &Contour) -> Contour {
-    let Some(src) = Source::of(c) else { return c.clone() };
+fn ss_ttf_approx(c: &Contour, numbered: bool) -> Contour {
+    let Some(src) = Source::of(c, numbered) else { return c.clone() };
     let mut o = Set::default();
     o.pts.push(Sp { next: None, prev: None, ..src.pts[0] });
     let mut last = 0;
     for i in 0..src.quad.len() {
         last = ttf_approx(&mut o, &src.cubic(i), last);
+        o.pts[last].numbered = src.pts[(i + 1) % src.pts.len()].numbered;
     }
     if src.closed && last != 0 {
         let l = o.pts[last];
@@ -926,7 +978,7 @@ fn ss_ttf_approx(c: &Contour) -> Contour {
     ttf_cleanup(&mut o);
     let order = o.walk();
     // `SPLCategorizePoints`: each spline's start, and an open contour's end.
-    let kinds: Vec<Pt> = order.iter().map(|&i| if o.pts[i].next.is_some() || order.len() == 1 || i == *order.last().unwrap() { category(&o, i) } else { o.pts[i].pt }).collect();
+    let kinds: Vec<Pt> = order.iter().map(|&i| if o.pts[i].next.is_some() || (order.len() > 1 && i == *order.last().unwrap()) { category(&o, i) } else { o.pts[i].pt }).collect();
     order.iter().zip(kinds).for_each(|(&i, k)| o.pts[i].pt = k);
     contour_of(&o, &order, src.closed && o.pts[0].prev.is_some(), true)
 }
@@ -978,7 +1030,7 @@ fn improve_b3(from: f64, ncp: &mut f64, pcp: &mut f64, to: f64) {
 
 /// `SSPSApprox`: a contour as cubic splines.
 fn ss_ps_approx(c: &Contour) -> Contour {
-    let Some(src) = Source::of(c) else { return c.clone() };
+    let Some(src) = Source::of(c, false) else { return c.clone() };
     let mut o = Set::default();
     o.pts.push(Sp { next: None, prev: None, ..src.pts[0] });
     let mut last = 0;
@@ -1024,9 +1076,11 @@ fn ss_ps_approx(c: &Contour) -> Contour {
     contour_of(&o, &order, src.closed && o.pts[0].prev.is_some(), false)
 }
 
-/// `SplineSetsTTFApprox`.
-pub fn to_quadratic(cs: &[Contour]) -> Vec<Contour> {
-    cs.iter().map(ss_ttf_approx).collect()
+/// `SplineSetsTTFApprox`. `numbered` says the outlines come from a font
+/// FontForge would have read from SFD or TrueType, whose points carry
+/// TrueType numbers; outlines built in Python do not.
+pub fn to_quadratic(cs: &[Contour], numbered: bool) -> Vec<Contour> {
+    cs.iter().map(|c| ss_ttf_approx(c, numbered)).collect()
 }
 
 /// `SplineSetsPSApprox`.
@@ -1034,9 +1088,15 @@ pub fn to_cubic(cs: &[Contour]) -> Vec<Contour> {
     cs.iter().map(ss_ps_approx).collect()
 }
 
-/// Either conversion, as `SplineSetsConvertOrder`.
+/// Either conversion, as `SplineSetsConvertOrder`, for outlines built in
+/// Python.
 pub fn convert(cs: &[Contour], quadratic: bool) -> Vec<Contour> {
-    if quadratic { to_quadratic(cs) } else { to_cubic(cs) }
+    if quadratic { to_quadratic(cs, false) } else { to_cubic(cs) }
+}
+
+/// Whether a font's points carry TrueType numbers, see [`to_quadratic`].
+pub fn numbered(font: &Font) -> bool {
+    matches!(font.format, crate::Format::Sfd | crate::Format::TrueType)
 }
 
 /// Which outlines of a glyph a layer conversion touches.
@@ -1049,7 +1109,7 @@ pub enum Layer<'a> {
 
 /// `SCConvertLayerToOrder2` / `SCConvertLayerToOrder3`: the point types
 /// the glyph lib kept for the old points no longer apply.
-pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool) {
+pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbered: bool) {
     let cs = match layer {
         Layer::Fore => &mut g.contours,
         Layer::Back => &mut g.background,
@@ -1058,7 +1118,7 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool) {
             None => return,
         },
     };
-    *cs = convert(cs, quadratic);
+    *cs = if quadratic { to_quadratic(cs, numbered) } else { to_cubic(cs) };
     let index = match layer {
         Layer::Back => Some(0),
         Layer::Fore => Some(1),
@@ -1070,7 +1130,16 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool) {
     g.edited = true;
 }
 
-/// The font flag `font.is_quadratic` and the binary formats read.
+/// Whether the font's outlines are quadratic: as a conversion or
+/// `font.is_quadratic` last set it, else as the format and outlines say.
+pub fn is_quadratic_font(font: &Font) -> bool {
+    match font.extra.lib.get(&format!("{}order2", crate::ATTR_PREFIX)).and_then(plist::Value::as_boolean) {
+        Some(q) => q,
+        None => font.format == crate::Format::TrueType || font.glyphs.iter().any(crate::edit::is_quadratic),
+    }
+}
+
+/// The flag [`is_quadratic_font`] reads first.
 fn set_order_flag(font: &mut Font, quadratic: bool) {
     font.extra.lib.insert(format!("{}order2", crate::ATTR_PREFIX), plist::Value::Boolean(quadratic));
 }
@@ -1078,7 +1147,8 @@ fn set_order_flag(font: &mut Font, quadratic: bool) {
 /// `SFConvertLayerToOrder2` / `SFConvertLayerToOrder3` for the foreground
 /// or background, which share the font's order here.
 pub fn convert_font_layer(font: &mut Font, layer: Layer, quadratic: bool) {
-    font.glyphs.iter_mut().for_each(|g| convert_glyph_layer(g, layer, quadratic));
+    let numbered = numbered(font);
+    font.glyphs.iter_mut().for_each(|g| convert_glyph_layer(g, layer, quadratic, numbered));
     if layer == Layer::Fore {
         set_order_flag(font, quadratic);
     }
@@ -1087,10 +1157,11 @@ pub fn convert_font_layer(font: &mut Font, layer: Layer, quadratic: bool) {
 /// `SFConvertToOrder2` / `SFConvertToOrder3`: every layer of every glyph.
 pub fn convert_font(font: &mut Font, quadratic: bool) {
     let names: Vec<String> = font.glyphs.iter().flat_map(|g| g.layers.keys().cloned()).collect();
+    let numbered = numbered(font);
     font.glyphs.iter_mut().for_each(|g| {
-        convert_glyph_layer(g, Layer::Fore, quadratic);
-        convert_glyph_layer(g, Layer::Back, quadratic);
-        names.iter().for_each(|n| convert_glyph_layer(g, Layer::Named(n), quadratic));
+        convert_glyph_layer(g, Layer::Fore, quadratic, numbered);
+        convert_glyph_layer(g, Layer::Back, quadratic, numbered);
+        names.iter().for_each(|n| convert_glyph_layer(g, Layer::Named(n), quadratic, numbered));
     });
     set_order_flag(font, quadratic);
 }
@@ -1110,7 +1181,7 @@ mod tests {
         // arc into quadratics and leaves the lines alone.
         let p = |x, y, t| Point::new(x, y, t);
         let c = Contour { points: vec![p(0., 0., Line), p(0., 100., Line), p(55., 100., OffCurve), p(100., 55., OffCurve), p(100., 0., Curve)] };
-        let q = to_quadratic(std::slice::from_ref(&c)).remove(0);
+        let q = to_quadratic(std::slice::from_ref(&c), true).remove(0);
         assert_eq!(q.points[0].typ, Line);
         assert!(q.points.iter().any(|p| p.typ == QCurve));
         assert!(q.points.iter().all(|p| p.typ != Curve));

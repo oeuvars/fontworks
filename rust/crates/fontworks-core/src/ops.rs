@@ -299,12 +299,7 @@ pub fn ff_correct_direction(g: &mut Glyph) -> bool {
         // Positive area is counter-clockwise with y up.
         let want_ccw = depth % 2 == 1;
         if area != 0.0 && (area > 0.0) != want_ccw {
-            let first = (c.points[0].x, c.points[0].y);
-            crate::problems::reverse(c);
-            // Back to the same first point.
-            if let Some(k) = c.points.iter().position(|p| p.on_curve() && (p.x, p.y) == first) {
-                c.points.rotate_left(k);
-            }
+            crate::problems::reverse_keeping_start(c);
             changed = true;
         }
     });

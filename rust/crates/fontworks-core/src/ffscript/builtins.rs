@@ -26,7 +26,7 @@ fn n(v: Option<&Value>, default: f64) -> f64 {
 }
 
 fn quadratic(font: &Font) -> bool {
-    font.format == crate::Format::TrueType || font.glyphs.iter().any(crate::edit::is_quadratic)
+    crate::order2::is_quadratic_font(font)
 }
 
 /// Indices of selected glyphs.
@@ -1009,8 +1009,11 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                     open.font.set_info(info);
                 }
                 _ => {
-                    let cubic = n(arg(0), 3.0) == 3.0;
-                    open.font.glyphs.iter_mut().for_each(|g| crate::ops::match_curve_type(g, !cubic));
+                    // SetFontOrder: converts every layer when the order differs.
+                    let order2 = n(arg(0), 3.0) == 2.0;
+                    if quadratic(&open.font) != order2 {
+                        crate::order2::convert_font(&mut open.font, order2);
+                    }
                 }
             }
             open.changed = true;

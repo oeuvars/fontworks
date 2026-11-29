@@ -238,7 +238,7 @@ pub fn cff(font: &Font, order: &[String]) -> Result<Vec<u8>, String> {
     let charstrings: Vec<Vec<u8>> = order
         .iter()
         .map(|n| match glyph(n) {
-            Some(i) => charstring(&font.outline(i), font.glyphs[i].advance, &font.glyphs[i].stems),
+            Some(i) => charstring(&font.ps_outline(i), font.glyphs[i].advance, &font.glyphs[i].stems),
             None => charstring(&[], font.info.units_per_em / 2.0, &Default::default()),
         })
         .collect();

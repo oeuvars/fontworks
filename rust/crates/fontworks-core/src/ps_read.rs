@@ -461,6 +461,13 @@ fn type42(path: &Path, text: &[u8]) -> Result<Font, LoadError> {
     Ok(font)
 }
 
+/// PostScript outlines turned to FontForge's (TrueType) direction, as
+/// psread.c reverses them.
+fn reversed(mut cs: Vec<Contour>) -> Vec<Contour> {
+    cs.iter_mut().for_each(crate::problems::reverse_keeping_start);
+    cs
+}
+
 /// Collects charstring output into contours.
 #[derive(Default)]
 pub(crate) struct Pen(pub(crate) Vec<Contour>, Vec<Point>);
@@ -512,7 +519,7 @@ fn cid0(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
             pen.finish();
             pen.0.iter_mut().for_each(crate::outline::infer_smooth);
             let advance = f.advance(gid, None).ok().flatten().unwrap_or(0.0);
-            Some(Glyph { name: if cid == 0 { ".notdef".into() } else { format!("cid{cid:05}") }, advance, contours: pen.0, fd: f.subfont_index(gid).map(|i| i as u16), ..Default::default() })
+            Some(Glyph { name: if cid == 0 { ".notdef".into() } else { format!("cid{cid:05}") }, advance, contours: reversed(pen.0), fd: f.subfont_index(gid).map(|i| i as u16), ..Default::default() })
         })
         .collect();
     let name = field("/CIDFontName").unwrap_or_else(|| f.name().unwrap_or("CIDFont").to_string());
@@ -560,7 +567,7 @@ pub fn cff(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
             let width = sub.as_ref().and_then(|sub| fref.evaluate_charstring(sub, gid, &[], &mut pen).ok().flatten().map(|w| w.to_f32()).or(sub.default_width().map(|w| w.to_f32()))).unwrap_or(0.0);
             pen.finish();
             pen.0.iter_mut().for_each(crate::outline::infer_smooth);
-            Glyph { unicodes: crate::agl::unicode(&name).into_iter().collect(), name, advance: width, contours: pen.0, fd: ros.as_ref().and(fref.subfont_index(gid).map(|i| i as u16)), ..Default::default() }
+            Glyph { unicodes: crate::agl::unicode(&name).into_iter().collect(), name, advance: width, contours: reversed(pen.0), fd: ros.as_ref().and(fref.subfont_index(gid).map(|i| i as u16)), ..Default::default() }
         })
         .collect();
     let upm = fref.upem() as f32;

@@ -709,6 +709,9 @@ fn cff_contours(outlines: &skrifa::outline::OutlineGlyphCollection, id: GlyphId)
         let _ = g.draw(DrawSettings::unhinted(Size::unscaled(), LocationRef::default()), &mut pen);
     }
     pen.contours.iter_mut().for_each(infer_smooth);
+    // PostScript and TrueType disagree on direction; FontForge keeps the
+    // TrueType one and reverses PostScript outlines as it reads them.
+    pen.contours.iter_mut().for_each(crate::problems::reverse_keeping_start);
     pen.contours
 }
 

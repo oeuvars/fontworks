@@ -537,6 +537,23 @@ impl Font {
     }
 
 
+    /// The outline for a PostScript output: every contour, references
+    /// included, reversed to PostScript direction with its first point
+    /// kept, as FontForge's splinesave.c reverses them.
+    pub fn ps_outline(&self, index: usize) -> Vec<PathEl> {
+        let mut g = self.glyphs[index].clone();
+        crate::ops::decompose(self, &mut g);
+        g.contours.iter_mut().for_each(|c| {
+            crate::problems::reverse_keeping_start(c);
+            // path() starts a closed contour at its last on-curve point;
+            // FontForge starts at the first point.
+            if c.is_closed() && c.points.first().is_some_and(|p| p.on_curve()) {
+                c.points.rotate_left(1);
+            }
+        });
+        g.contours.iter().flat_map(|c| c.path()).collect()
+    }
+
     /// SCDrawsSomething: the glyph has outlines, an image, or references
     /// that bring outlines.
     pub fn draws_something(&self, index: usize) -> bool {
