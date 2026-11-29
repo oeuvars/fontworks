@@ -465,7 +465,31 @@ pub fn sync(font: &mut Font) {
     let rest = strip(&font.features);
     let (marks, sets) = (mark_classes(font), mark_sets(font));
     let glyphs: std::collections::HashSet<&str> = font.glyphs.iter().map(|g| g.name.as_str()).collect();
-    let text = to_fea(&font.lookups, &marks, &sets, &|n| glyphs.contains(n)) + size_feature(font).as_str() + style_set_names(font).as_str();
+    // fontc leaves the kerning out when feature code has a `kern` feature,
+    // so once any kern lookup is written as rules, its kerning-backed
+    // subtables are written as rules too.
+    let kern = |l: &Lookup| l.features.iter().any(|(t, _)| t == "kern");
+    let explicit = font.lookups.iter().any(|l| kern(l) && l.subtables.iter().any(|s| !s.kerning && (!s.rules.is_empty() || s.kern_class.is_some())));
+    let lookups: Vec<Lookup> = if explicit {
+        font.lookups
+            .iter()
+            .enumerate()
+            .map(|(li, l)| {
+                let mut l = l.clone();
+                if kern(&l) {
+                    l.subtables.iter_mut().enumerate().filter(|(_, s)| s.kerning && !s.vertical).for_each(|(si, s)| {
+                        s.kern_class = kerning_class(font, li, si);
+                        s.rules = if s.kern_class.is_some() { Vec::new() } else { kerning_rules(font, li, si) };
+                        s.kerning = false;
+                    });
+                }
+                l
+            })
+            .collect()
+    } else {
+        font.lookups.clone()
+    };
+    let text = to_fea(&lookups, &marks, &sets, &|n| glyphs.contains(n)) + size_feature(font).as_str() + style_set_names(font).as_str();
     font.features = if text.is_empty() {
         rest
     } else {

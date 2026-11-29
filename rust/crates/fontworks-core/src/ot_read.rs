@@ -13,6 +13,7 @@ use read_fonts::tables::gsub::{AlternateSubst, LigatureSubst, MultipleSubst, Rev
 use read_fonts::tables::layout::{ChainedSequenceContext, ClassDef, CoverageTable, FeatureList, LookupFlag, ScriptList, SequenceContext};
 use read_fonts::{FontRef, TableProvider};
 
+use crate::font::Font;
 use crate::lookups::{Context, Lookup, Rule, Subtable};
 
 type Features = BTreeMap<u16, Vec<(String, Vec<(String, Vec<String>)>)>>;
@@ -266,7 +267,7 @@ pub fn lookups(font: &FontRef, names: &[String]) -> Vec<Lookup> {
                     Ok(SubstitutionSubtables::Multiple(s)) => s.iter().flatten().for_each(|t: MultipleSubst| {
                         // Format 2 is the 24-bit glyph id form FontForge does not read.
                         let MultipleSubst::Format1(t) = t else { return };
-                        let rules = t.coverage().map_or(Vec::new(), |c| c.iter().zip(t.sequences().iter()).filter_map(|(g, seq)| Some(Rule::Multiple { glyph: name(g.to_u32())?, by: seq.ok()?.substitute_glyph_ids().iter().filter_map(|b| name(b.get().to_u32())).collect() })).collect());
+                        let rules = t.coverage().map_or(Vec::new(), |c| c.iter().zip(t.sequences().iter()).filter_map(|(g, seq)| Some(Rule::Multiple { glyph: name(g.to_u32())?, by: seq.ok()?.substitute_glyph_ids().iter().map(|b| name(b.get().to_u32())).collect::<Option<Vec<_>>>()? })).collect());
                         push(rules, None);
                     }),
                     Ok(SubstitutionSubtables::Alternate(s)) => s.iter().flatten().for_each(|t: AlternateSubst| {
@@ -283,8 +284,8 @@ pub fn lookups(font: &FontRef, names: &[String]) -> Vec<Lookup> {
                             c.iter().zip(t.ligature_sets().iter()).for_each(|(first, set)| {
                                 let Ok(set) = set else { return };
                                 set.ligatures().iter().flatten().for_each(|lig| {
-                                    let parts: Vec<String> = std::iter::once(first).chain(lig.component_glyph_ids().iter().map(|g| g.get().into())).filter_map(|g| name(g.to_u32())).collect();
-                                    if let Some(glyph) = name(lig.ligature_glyph().to_u32()) {
+                                    let parts: Option<Vec<String>> = std::iter::once(first).chain(lig.component_glyph_ids().iter().map(|g| g.get().into())).map(|g| name(g.to_u32())).collect();
+                                    if let (Some(glyph), Some(parts)) = (name(lig.ligature_glyph().to_u32()), parts) {
                                         rules.push(Rule::Ligature { glyph, parts });
                                     }
                                 });
@@ -382,9 +383,15 @@ pub fn lookups(font: &FontRef, names: &[String]) -> Vec<Lookup> {
                             })(),
                             _ => None,
                         };
-                        // Only plain advance adjustments are kerning; pairs
-                        // that also move or adjust the second glyph stay rules.
-                        let plain = rules.iter().all(|r| matches!(r, Rule::Pair { first, second, .. } if *second == [0; 4] && first[0] == 0 && first[1] == 0 && if vertical { first[2] == 0 } else { first[3] == 0 }));
+                        // FontForge keeps a subtable as kerning only when its
+                        // value formats hold just the first glyph's advance
+                        // (gposKernSubTable); any other format stays rules.
+                        let (vf1, vf2) = match &t {
+                            PairPos::Format1(f) => (f.value_format1().bits(), f.value_format2().bits()),
+                            PairPos::Format2(f) => (f.value_format1().bits(), f.value_format2().bits()),
+                            _ => (0, 0),
+                        };
+                        let plain = vf2 == 0 && [if vertical { 0x8 } else { 0x4 }, if vertical { 0x88 } else { 0x44 }].contains(&vf1);
                         let n = subs.len();
                         subs.push(Subtable { name: format!("{}-{n}", lnames[i]), rules, kern_class, kerning: kerning && plain, vertical, ..Default::default() });
                     }),
@@ -407,4 +414,153 @@ pub fn lookups(font: &FontRef, names: &[String]) -> Vec<Lookup> {
         }
     }
     out
+}
+
+/// Merges a feature file into the font's lookups, as FontForge's
+/// mergeFeature (featurefile.c) does: the file is compiled on its own
+/// against the font's glyphs, and each lookup it makes is added under the
+/// name the file gives it. GDEF glyph classes become the glyphs' classes,
+/// and mark filtering sets keep their class names. Other tables the file
+/// sets (name, OS/2, hhea, BASE...) stay in the feature code.
+pub fn merge_feature(font: &mut Font, fea: &str, ignore_invalid: bool) -> Result<(), String> {
+    use fea_rs::compile::{NopFeatureProvider, NopVariationInfo, Opts};
+    let first_error = |set: &fea_rs::DiagnosticSet| set.diagnostics().iter().find(|d| d.level == fea_rs::Level::Error).map(|d| d.message.text.clone());
+    let text: std::sync::Arc<str> = fea.into();
+    // Parsing needs the glyph names: a hyphenated name is otherwise read
+    // as a range. Included files are read from disk.
+    let parse = |glyph_map: &fea_rs::GlyphMap| {
+        let root = text.clone();
+        let resolver = move |p: &std::path::Path| -> Result<std::sync::Arc<str>, fea_rs::parse::SourceLoadError> {
+            if p == std::path::Path::new("mergeFeature") {
+                Ok(root.clone())
+            } else {
+                std::fs::read_to_string(p).map(Into::into).map_err(|e| fea_rs::parse::SourceLoadError::new(p.to_path_buf(), e))
+            }
+        };
+        fea_rs::parse::parse_root("mergeFeature".into(), Some(glyph_map), Box::new(resolver)).map_err(|e| e.to_string())
+    };
+    // With ignore_invalid, glyphs the font lacks get placeholder ids past
+    // its own, and rules using them are dropped when read back.
+    let mut glyph_names: Vec<String> = font.glyphs.iter().map(|g| g.name.clone()).collect();
+    let (tree, validation) = loop {
+        let glyph_map = fea_rs::GlyphMap::new(glyph_names.iter().map(String::as_str)).map_err(|_| "glyph names repeat".to_string())?;
+        let (tree, diags) = parse(&glyph_map)?;
+        if let Some(e) = first_error(&diags) {
+            return Err(e);
+        }
+        let validation = fea_rs::compile::validate::<NopVariationInfo>(&tree, &glyph_map, None);
+        let missing: Vec<String> = validation
+            .diagnostics()
+            .iter()
+            .filter(|d| d.level == fea_rs::Level::Error && d.message.text.contains("not in font"))
+            .filter_map(|d| text.get(d.message.span.range()).map(|t| t.trim_start_matches('\\').to_string()))
+            .filter(|n| !glyph_names.contains(n))
+            .collect();
+        if !ignore_invalid || missing.is_empty() {
+            break (tree, validation);
+        }
+        missing.into_iter().for_each(|n| {
+            if !glyph_names.contains(&n) {
+                glyph_names.push(n);
+            }
+        });
+    };
+    if let Some(e) = first_error(&validation) {
+        return Err(e);
+    }
+    let glyph_map = fea_rs::GlyphMap::new(glyph_names.iter().map(String::as_str)).map_err(|_| "glyph names repeat".to_string())?;
+    // fea-rs panics on some trees it validated; that is a failed merge.
+    let compiled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fea_rs::compile::compile::<NopVariationInfo, NopFeatureProvider>(&tree, &glyph_map, None, None, Opts::new().compile_debg(true))));
+    let (compilation, _) = compiled.map_err(|_| "feature file failed to compile".to_string())?.map_err(|e| first_error(&e).unwrap_or_else(|| "feature file failed to compile".into()))?;
+    let debg = compilation.debg.clone().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let bytes = compilation.to_binary(&glyph_map).map_err(|e| e.to_string())?;
+    let built = FontRef::new(&bytes).map_err(|e| e.to_string())?;
+    let names: Vec<String> = font.glyphs.iter().map(|g| g.name.clone()).collect();
+    let mut merged = lookups(&built, &names);
+    // Lookup names from the Debg table: {"GSUB": {"0": [loc, name, null]}}.
+    let debug_name = |table: &str, index: usize| -> Option<String> {
+        let start = debg.find(&format!("\"{table}\":{{"))?;
+        let section = &debg[start..];
+        let section = &section[..section.find('}').unwrap_or(section.len())];
+        let key = format!("\"{index}\":[\"");
+        let entry = &section[section.find(&key)? + key.len()..];
+        // Past the quoted location, then the name or null.
+        let name = entry[entry.find("\",")? + 2..].strip_prefix('"')?;
+        name.find('"').map(|e| name[..e].to_string())
+    };
+    let gsub_count = merged.iter().filter(|l| !l.is_gpos()).count();
+    // GDEF mark filtering sets by index, named after the classes the file
+    // uses them with, in the order it first does.
+    let mut set_names: Vec<String> = Vec::new();
+    fea.split("UseMarkFilteringSet").skip(1).filter_map(|r| r.trim_start().strip_prefix('@')).map(|r| r.split(|c: char| c == ';' || c.is_whitespace()).next().unwrap_or("").to_string()).for_each(|n| {
+        if !set_names.contains(&n) {
+            set_names.push(n);
+        }
+    });
+    let gdef = built.gdef().ok();
+    let set_glyphs = |i: usize| -> Vec<String> {
+        gdef.as_ref().and_then(|g| g.mark_glyph_sets_def()).and_then(|m| m.ok()).and_then(|m| m.coverages().get(i).ok()).map(|c| glyphs(&c, &names)).unwrap_or_default()
+    };
+    let existing: std::collections::HashSet<String> = font.lookups.iter().map(|l| l.name.clone()).collect();
+    let mut sets = crate::lookups::mark_sets(font);
+    merged.iter_mut().enumerate().for_each(|(i, lk)| {
+        let (table, index) = if i < gsub_count { ("GSUB", i) } else { ("GPOS", i - gsub_count) };
+        if let Some(n) = debug_name(table, index) {
+            lk.name = n;
+        } else if existing.contains(&lk.name) {
+            lk.name = format!("{}-{}", lk.name, existing.len() + i);
+        }
+        lk.flags.iter_mut().for_each(|f| {
+            let Some(k) = f.strip_prefix("MarkSet-").and_then(|k| k.parse::<usize>().ok()) else { return };
+            let name = set_names.get(k).cloned().unwrap_or_else(|| f.clone());
+            if !sets.iter().any(|(n, _)| *n == name) {
+                sets.push((name.clone(), set_glyphs(k)));
+            }
+            *f = name;
+        });
+        // The font's kerning does not hold the file's pairs.
+        lk.subtables.iter_mut().for_each(|s| s.kerning = false);
+        name_subtables(lk);
+    });
+    if !sets.is_empty() {
+        let list = sets.iter().map(|(n, g)| plist::Value::Array(vec![plist::Value::String(n.clone()), plist::Value::Array(g.iter().cloned().map(plist::Value::String).collect())])).collect();
+        font.extra.lib.insert(format!("{}markSets", crate::ufo::ATTR_PREFIX), plist::Value::Array(list));
+    }
+    // GDEF glyph classes become the glyphs' classes.
+    if let Some(cd) = gdef.as_ref().and_then(|g| g.glyph_class_def()).and_then(|c| c.ok()) {
+        let mut cats = font.extra.lib.get("public.openTypeCategories").and_then(|v| v.as_dictionary().cloned()).unwrap_or_default();
+        cd.iter().for_each(|(g, c)| {
+            let kind = match c {
+                1 => "base",
+                2 => "ligature",
+                3 => "mark",
+                4 => "component",
+                _ => return,
+            };
+            if let Some(n) = names.get(g.to_u32() as usize) {
+                cats.insert(n.clone(), plist::Value::String(kind.into()));
+            }
+        });
+        font.extra.lib.insert("public.openTypeCategories".into(), plist::Value::Dictionary(cats));
+    }
+    // GSUB lookups go after the font's GSUB lookups, GPOS after its GPOS.
+    let (gsub, gpos): (Vec<Lookup>, Vec<Lookup>) = merged.into_iter().partition(|l| !l.is_gpos());
+    let at = font.lookups.iter().rposition(|l| !l.is_gpos()).map_or(0, |i| i + 1);
+    font.lookups.splice(at..at, gsub);
+    font.lookups.extend(gpos);
+    // Table blocks other than GDEF are left for the compiler.
+    let tables: String = fea
+        .split("table ")
+        .skip(1)
+        .filter_map(|r| {
+            let tag = r.split_whitespace().next()?;
+            let end = r.find(&format!("}} {tag};"))? + tag.len() + 3;
+            (tag != "GDEF").then(|| format!("table {}\n", &r[..end]))
+        })
+        .collect();
+    if !tables.is_empty() {
+        font.features = format!("{}{tables}", crate::lookups::strip(&font.features));
+    }
+    crate::lookups::sync(font);
+    Ok(())
 }

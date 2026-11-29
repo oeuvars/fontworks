@@ -4,7 +4,7 @@ mod binary;
 mod agl;
 mod ot_names;
 mod sfd_lookups;
-mod ot_read;
+pub mod ot_read;
 pub mod autohint;
 pub mod autotrace;
 pub mod bitfonts;

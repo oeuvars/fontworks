@@ -1639,12 +1639,9 @@ impl PyFont {
     }
     #[pyo3(signature = (file, ignore_invalid = false))]
     fn mergeFeature(&self, file: PathBuf, ignore_invalid: bool) -> PyResult<()> {
-        let _ = ignore_invalid;
         let fea = std::fs::read_to_string(&file).map_err(err)?;
         let mut s = self.f.lock().unwrap();
-        s.font.features.push('\n');
-        s.font.features += &fea;
-        Ok(())
+        fontworks_core::ot_read::merge_feature(&mut s.font, &fea, ignore_invalid).map_err(err)
     }
     fn generateFeatureFile(&self, file: PathBuf) -> PyResult<()> {
         std::fs::write(file, self.f.lock().unwrap().font.features.clone()).map_err(err)

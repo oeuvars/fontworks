@@ -522,8 +522,9 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         "MergeFeature" => {
             let fea = std::fs::read_to_string(arg(0).map(s).ok_or("MergeFeature needs a file name")?).map_err(|e| e.to_string())?;
             let open = session.font()?;
-            open.font.features += "\n";
-            open.font.features += &fea;
+            // FontForge's second argument ignores rules naming missing glyphs.
+            let ignore = arg(1).is_some_and(|v| matches!(v, Value::Int(n) if *n != 0));
+            crate::ot_read::merge_feature(&mut open.font, &fea, ignore)?;
             open.changed = true;
             Ok(Value::Void)
         }

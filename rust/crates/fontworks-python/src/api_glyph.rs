@@ -831,7 +831,7 @@ impl PyGlyph {
     }
     fn getPosSub(&self, py: Python<'_>, subtable: String) -> PyResult<Py<PyAny>> {
         let s = self.f.lock().unwrap();
-        let items: Vec<Py<PyAny>> = s
+        let items: Vec<(bool, String, Rule)> = s
             .font
             .lookups
             .iter()
@@ -841,9 +841,19 @@ impl PyGlyph {
             .flat_map(|(l, i, st)| {
                 // Kerning-backed subtables report the font's kerning.
                 let rules = if st.kerning { lookups::kerning_rules(&s.font, l, i) } else { st.rules.clone() };
-                rules.into_iter().filter(|r| r.glyph() == self.name).map(move |r| (st.name.clone(), r))
+                rules.into_iter().filter(|r| r.glyph() == self.name).map(move |r| (st.kerning, st.name.clone(), r))
             })
-            .map(|(n, r)| crate::api_font::pos_sub_py(py, &n, &r))
+            .collect();
+        // FontForge lists a glyph's own entries, then its kerning pairs. A
+        // binary font's entries come newest first: parsettfatt.c prepends.
+        let (mut own, kerns): (Vec<_>, Vec<_>) = items.into_iter().partition(|(k, _, _)| !k);
+        if matches!(s.font.source, fontworks_core::Source::Binary { .. }) {
+            own.reverse();
+        }
+        let items: Vec<Py<PyAny>> = own
+            .into_iter()
+            .chain(kerns)
+            .map(|(_, n, r)| crate::api_font::pos_sub_py(py, &n, &r))
             .collect::<PyResult<_>>()?;
         obj(py, PyTuple::new(py, items)?)
     }
