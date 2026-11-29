@@ -269,8 +269,7 @@ fn type1_clear(font: &Font, name: &str, enc: &[String], extra_dict: &str) -> Str
 
 /// Type 1: `.pfb` when `binary`, else `.pfa`.
 pub fn type1(font: &Font, binary: bool) -> Vec<u8> {
-    let name = ps_name(font);
-    package(&type1_clear(font, &name, &encoding(font), ""), &private_part(font, &glyph_charstrings(font), ""), binary)
+    crate::dumppfa::type1(font, binary)
 }
 
 /// Type 3: each glyph a PostScript procedure that fills its outline.
@@ -858,4 +857,9 @@ pub fn read_other_subrs_file(path: &std::path::Path) -> Result<(), String> {
 /// Back to FontForge's built-in OtherSubrs.
 pub fn default_other_subrs() {
     *OTHER_SUBRS.lock().unwrap() = None;
+}
+
+/// The OtherSubrs a ReadOtherSubrsFile call put in place of Adobe's, if any.
+pub(crate) fn loaded_other_subrs() -> Option<(String, Vec<String>)> {
+    OTHER_SUBRS.lock().unwrap().clone()
 }

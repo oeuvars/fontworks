@@ -615,6 +615,22 @@ impl PyLayer {
             })
         });
     }
+    /// Marks the points an SFD saved as selected: per contour its point
+    /// count, then the indices.
+    fn apply_selection(&self, sel: &plist::Value) {
+        let Some(cs) = sel.as_array() else { return };
+        Python::attach(|py| {
+            self.contours.iter().zip(cs).for_each(|(c, ci)| {
+                let Some(v) = ci.as_array() else { return };
+                let idx: Vec<usize> = v.iter().filter_map(plist::Value::as_unsigned_integer).map(|i| i as usize).collect();
+                let c = c.borrow(py);
+                if idx.first() != Some(&c.points.len()) {
+                    return;
+                }
+                idx[1..].iter().filter_map(|&i| c.points.get(i)).for_each(|p| p.borrow_mut(py).selected = true);
+            })
+        });
+    }
     /// Runs a core operation on the layer as a glyph.
     fn with(&mut self, f: impl FnOnce(&mut Glyph, bool)) {
         let mut g = Glyph { contours: self.to_core(), ..Default::default() };
@@ -691,7 +707,7 @@ impl PyLayer {
     }
     fn removeOverlap(&mut self) -> PyResult<()> {
         self.check()?;
-        self.with(|g, q| drop(fontworks_core::ops::remove_overlap(g, q)));
+        self.with(|g, q| fontworks_core::splineutil::splineoverlap::overlap(g, fontworks_core::splineutil::splineoverlap::Overlap::Remove, q));
         Ok(())
     }
     #[pyo3(signature = (*args))]
@@ -1045,10 +1061,10 @@ impl PyGlyph {
         Ok(())
     }
     fn removeOverlap(&self) -> PyResult<()> {
-        self.edit(|_, g, q| drop(fontworks_core::ops::remove_overlap(g, q)))
+        self.edit(|_, g, q| fontworks_core::splineutil::splineoverlap::overlap(g, fontworks_core::splineutil::splineoverlap::Overlap::Remove, q))
     }
     fn intersect(&self) -> PyResult<()> {
-        self.edit(|_, g, q| drop(fontworks_core::ops::intersect(g, q)))
+        self.edit(|_, g, q| fontworks_core::splineutil::splineoverlap::overlap(g, fontworks_core::splineutil::splineoverlap::Overlap::Intersect, q))
     }
     #[pyo3(signature = (*args))]
     fn simplify(&self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
@@ -1129,43 +1145,93 @@ impl PyGlyph {
         let r = self.with(|f, i| fontworks_core::autotrace::import(f, &file).map(|img| f.glyphs[i].image = Some(img)))?;
         r.map_err(err)
     }
-    /// Writes the glyph as a drawing chosen by extension: SVG, EPS, GLIF,
-    /// PDF, or an image (PNG, BMP…) at `pixelsize`; references are drawn
-    /// as outlines, as FontForge exports them.
-    #[pyo3(signature = (file, *args))]
-    fn export(&self, py: Python<'_>, file: PathBuf, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let ext = file.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
-        let (contours, glyph, font) = self.with(|f, i| {
-            let mut g = f.glyphs[i].clone();
-            fontworks_core::ops::decompose(f, &mut g);
-            (g.contours.clone(), g, f.clone())
-        })?;
-        match ext.as_str() {
-            "svg" => {
-                let text = self.with(|f, i| fontworks_core::svgexport::export(f, i))?;
-                std::fs::write(&file, text).map_err(err)
+    /// `glyph.export(filename, [pixelsize, bitdepth])` or with keywords
+    /// `layer`, `pixelsize`, `bitdepth`, `usetransform`, `usesystem`,
+    /// `asksystem` (PyFFGlyph_export): an image by extension (`.xbm`
+    /// always 1-bit, `.bmp`, `.png`) through FontForge's rasterizer, else
+    /// a drawing (`.eps` `.ps` `.art`, `.pdf`, `.svg`, `.glif` `.glif2`
+    /// `.glif3`). As in FontForge, the `layer` keyword is read but only
+    /// the positional form chooses the layer of a drawing.
+    #[pyo3(signature = (file, *args, **kw))]
+    fn export(&self, py: Python<'_>, file: PathBuf, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let _ = py;
+        let (mut pixels, mut bits) = (100i64, 8i64);
+        let (mut obj1, mut obj2) = (None, None);
+        // "s|$Oiippp" with keywords; on failure the positional "s|OO".
+        let keyword_form = args.is_empty()
+            && kw.is_none_or(|kw| {
+                kw.iter().all(|(k, v)| match k.extract::<String>().unwrap_or_default().as_str() {
+                    "layer" => true,
+                    "pixelsize" | "bitdepth" => v.extract::<i64>().is_ok(),
+                    "usetransform" | "usesystem" | "asksystem" => v.is_truthy().is_ok(),
+                    _ => false,
+                })
+            });
+        if keyword_form {
+            if let Some(kw) = kw {
+                if let Some(v) = kw.get_item("pixelsize")? {
+                    pixels = v.extract()?;
+                }
+                if let Some(v) = kw.get_item("bitdepth")? {
+                    bits = v.extract()?;
+                }
             }
-            "eps" | "ps" | "glif" => {
-                let layer = PyLayer::from_core(&contours, quadratic(&font));
-                Py::new(py, layer)?.bind(py).call_method1("export", (file,))?;
-                Ok(())
+        } else {
+            if args.len() > 2 {
+                return Err(pyo3::exceptions::PyTypeError::new_err(format!("export() takes at most 3 arguments ({} given)", args.len() + 1)));
             }
-            "pdf" => {
-                let mut one = font.clone();
-                one.glyphs = vec![glyph.clone()];
-                one.reindex();
-                std::fs::write(&file, fontworks_core::print::pdf(&one, &fontworks_core::print::Sheet::Glyphs(vec![glyph.name.clone()]))).map_err(err)
-            }
-            _ => {
-                // An image of the glyph `pixelsize` pixels to the em.
-                let px: u16 = args.get_item(0).ok().and_then(|a| a.extract().ok()).unwrap_or(100);
-                let i = font.index_of(&glyph.name).unwrap_or(0);
-                let bm = fontworks_core::bitmaps::rasterize(&font, i, px);
-                let (w, h) = (bm.width().max(1) as u32, bm.height().max(1) as u32);
-                let img = image::GrayImage::from_fn(w, h, |x, y| image::Luma([if bm.rows.get(y as usize).and_then(|r| r.get(x as usize)).copied().unwrap_or(false) { 0 } else { 255 }]));
-                img.save(&file).map_err(err)
-            }
+            obj1 = args.get_item(0).ok();
+            obj2 = args.get_item(1).ok();
         }
+        let name = file.to_string_lossy().to_string();
+        let ext = name.rfind('.').map_or(name.clone(), |p| name[p..].to_string());
+        let lower = ext.to_lowercase();
+        let format = match lower.as_str() {
+            ".xbm" => {
+                bits = 1;
+                Some(fontworks_core::cvexport::ImageFormat::Xbm)
+            }
+            ".bmp" => Some(fontworks_core::cvexport::ImageFormat::Bmp),
+            ".png" => Some(fontworks_core::cvexport::ImageFormat::Png),
+            _ => None,
+        };
+        let active = self.f.lock().unwrap().active_layer;
+        let to_layer = |l: i64| if l == 0 { fontworks_core::cvexport::Layer::Back } else { fontworks_core::cvexport::Layer::Fore };
+        if let Some(format) = format {
+            let int = |o: &Bound<'_, PyAny>| -> PyResult<i64> {
+                if o.is_instance_of::<pyo3::types::PyInt>() { o.extract() } else { Err(pyo3::exceptions::PySystemError::new_err("error return without exception set")) }
+            };
+            if let Some(o) = &obj1 {
+                pixels = int(o)?;
+            }
+            if let Some(o) = &obj2 {
+                bits = int(o)?;
+            }
+            let ok = self.with(|f, i| fontworks_core::cvexport::export_image(&name, f, i, to_layer(active), format, pixels as i32, bits as i32))?;
+            if !ok {
+                return Err(pyo3::exceptions::PyEnvironmentError::new_err(format!("Could not create image file \"{name}\"")));
+            }
+            return Ok(());
+        }
+        std::fs::File::create(&file).map_err(|e| pyo3::exceptions::PyIOError::new_err(format!("[Errno {}] {}: '{name}'", e.raw_os_error().unwrap_or(0), e)))?;
+        let mut layer = active;
+        if let Some(o) = &obj1 {
+            layer = self.with(|f, _| api_glyph::layer_arg_pub(f, o))??;
+        }
+        let layer_cnt = self.with(|f, _| 2 + f.layer_names().len() as i64)?;
+        if layer < 0 || layer >= layer_cnt {
+            return Err(PyValueError::new_err("Layer is out of range"));
+        }
+        let l = to_layer(layer);
+        let bytes: Vec<u8> = match lower.as_str() {
+            ".eps" | ".ps" | ".art" => self.with(|f, i| fontworks_core::cvexport::eps(f, i, l, true))?.into_bytes(),
+            ".pdf" => self.with(|f, i| fontworks_core::cvexport::pdf(f, i, l))?,
+            ".svg" => self.with(|f, i| fontworks_core::svgexport::export(f, i))?.into_bytes(),
+            ".glif" | ".glif3" => self.with(|f, i| fontworks_core::cvexport::glif(f, i, l, 3))?.into_bytes(),
+            ".glif2" => self.with(|f, i| fontworks_core::cvexport::glif(f, i, l, 2))?.into_bytes(),
+            _ => return Err(pyo3::exceptions::PyTypeError::new_err(format!("Unknown extension to export: {ext}"))),
+        };
+        std::fs::write(&file, bytes).map_err(err)
     }
     /// Draws the glyph to a FontTools-style pen.
     fn draw(&self, pen: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -1751,7 +1817,7 @@ impl PyFont {
         Ok(())
     }
     fn removeOverlap(&self) {
-        self.each_selected(|_, g, q| drop(fontworks_core::ops::remove_overlap(g, q)));
+        self.each_selected(|_, g, q| fontworks_core::splineutil::splineoverlap::overlap(g, fontworks_core::splineutil::splineoverlap::Overlap::Remove, q));
     }
     /// _FVSimplify: glyphs worth outputting only.
     #[pyo3(signature = (*args))]
@@ -1927,6 +1993,12 @@ fn encoding_size(f: &Font) -> i64 {
 #[pyo3(signature = (path, flags = None))]
 fn open(py: Python<'_>, path: PathBuf, flags: Option<i64>) -> PyResult<PyFont> {
     let _ = flags;
+    // LoadSplineFont: a file already open (FontOfFilename) is that font.
+    let abs = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+    let already = api_module::OPEN.lock().unwrap().iter().find(|f| f.lock().is_ok_and(|s| !s.closed && std::path::absolute(&s.font.path).is_ok_and(|p| p == abs))).cloned();
+    if let Some(f) = already {
+        return Ok(PyFont { f });
+    }
     // FontForge reports a file it cannot open as an OSError.
     let font = PyFont { f: shared(fontworks_core::open(&path).map_err(|e| pyo3::exceptions::PyOSError::new_err(e.to_string()))?) };
     font.load_persistent(py);

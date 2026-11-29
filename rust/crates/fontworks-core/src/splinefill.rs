@@ -17,7 +17,7 @@
 //! `real` is a double in the oracle build and clang fuses multiply-adds on
 //! arm64, so the arithmetic below uses `mul_add` where the C contracts.
 
-use crate::autowidth::{Spline as Spl, Spline1, check_extrema_single_bit, find_extrema, iterate_spline_solve, real_near, rint};
+use crate::autowidth::{Spline as Spl, Spline1, check_extrema_single_bit, iterate_spline_solve, real_near, rint};
 use crate::font::Font;
 use crate::splinesave::{self as ss, Sc, Ss};
 
@@ -948,20 +948,25 @@ fn rasterize_sc(sc: &Sc, em: i32, vwidth: i32, pixelsize: f64) -> BdfChar {
     c
 }
 
-/// The FontForge glyphs of a font, built once for several rasterizations.
+/// The FontForge glyphs of a font, built on first use and kept for
+/// several rasterizations.
 pub struct Glyphs {
-    scs: Vec<Sc>,
+    scs: std::cell::OnceCell<Vec<Sc>>,
     em: i32,
 }
 
 impl Glyphs {
     pub fn new(font: &Font) -> Glyphs {
-        Glyphs { scs: ss::build(font), em: em(font) }
+        Glyphs { scs: std::cell::OnceCell::new(), em: em(font) }
+    }
+
+    fn sc<'a>(&'a self, font: &Font, index: usize) -> &'a Sc {
+        &self.scs.get_or_init(|| ss::build(font))[index]
     }
 
     /// `SplineCharRasterize`: a 1-bit bitmap at `pixelsize`.
     pub fn rasterize(&self, font: &Font, index: usize, pixelsize: f64) -> BdfChar {
-        rasterize_sc(&self.scs[index], self.em, vwidth(font, index), pixelsize)
+        rasterize_sc(self.sc(font, index), self.em, vwidth(font, index), pixelsize)
     }
 
     /// `SplineCharAntiAlias`: rendered `linear_scale` times larger, then
@@ -986,9 +991,3 @@ pub fn anti_alias(font: &Font, index: usize, pixelsize: i32, linear_scale: i32) 
     Glyphs::new(font).anti_alias(font, index, pixelsize, linear_scale)
 }
 
-/// `find_extrema` is what SplineFindExtrema computes; kept reachable for
-/// the overlap callers of the edge list.
-#[allow(dead_code)]
-fn extrema(s: &Spline1) -> (f64, f64) {
-    find_extrema(s)
-}

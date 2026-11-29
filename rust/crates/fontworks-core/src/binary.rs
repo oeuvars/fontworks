@@ -155,13 +155,28 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
             })
         })
         .collect::<Result<Vec<_>, read_fonts::ReadError>>()?;
+    let mut glyphs = glyphs;
     let format = if glyf.is_some() { Format::TrueType } else { Format::Cff };
     // Shapers use the legacy `kern` table only when GPOS has no kerning.
     let vkerning = gpos_kerning(&font, &names, true);
     let programs = crate::hinting::Programs::read(&font);
     let (anchors, anchor_classes) = gpos_anchors(&font, count as usize);
     let (math, base, jstf) = (crate::tables::read_math(&font, &names), crate::tables::read_base(&font), crate::jstf::read(&font, &names));
-    let kerning = Some(gpos_kerning(&font, &names, false)).filter(|k| !k.is_empty()).unwrap_or_else(|| legacy_kerning(&font, &names));
+    // GSUB and GPOS, then the AAT tables FontForge reads after them.
+    let layout = crate::ot_read::lookups(&font, &names);
+    let codes: Vec<Option<u32>> = glyphs.iter().map(|g| g.unicode().map(|c| c as u32)).collect();
+    let aat = crate::aat::read(&data, &names, &codes, &layout);
+    let kern_table = |vertical: bool| {
+        aat.kern_pairs.as_ref().map(|pairs| {
+            let mut map = std::collections::BTreeMap::new();
+            pairs.iter().filter(|p| p.3 == vertical).for_each(|(l, r, v, _)| {
+                map.entry((l.clone(), r.clone())).or_insert(*v as f32);
+            });
+            Kerning::new(map, Default::default())
+        })
+    };
+    let vkerning = Some(vkerning).filter(|k| !k.is_empty()).or_else(|| kern_table(true)).unwrap_or_default();
+    let kerning = Some(gpos_kerning(&font, &names, false)).filter(|k| !k.is_empty()).or_else(|| kern_table(false)).unwrap_or_else(|| legacy_kerning(&font, &names));
     // Embedded strikes (EBDT/EBLC, bdat/bloc). A font with bitmaps and no
     // outlines (OTB) is read as a bitmap font.
     let chars: Vec<Option<char>> = glyphs.iter().map(|g| g.unicode()).collect();
@@ -171,7 +186,6 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         bitmap_font.info = Info { units_per_em: bitmap_font.info.units_per_em, ..info };
         return Ok(bitmap_font);
     }
-    let layout = crate::ot_read::lookups(&font, &names);
     let private_bytes = cff_private_bytes(&font);
     // GDEF mark attachment classes ("MarkClass-N", glyphs in glyph order)
     // and mark filtering sets ("MarkSet-N", in coverage order).
@@ -200,6 +214,9 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     // FontForge's full name is the name table's (ID 4).
     let full_name = name(4);
     let pfed = font.table_data(read_fonts::types::Tag::new(b"PfEd")).map(|d| d.as_bytes().to_vec());
+    // CreateBadGid: an em wide and empty.
+    let em = info.units_per_em;
+    glyphs.extend(aat.placeholders.iter().map(|n| Glyph { name: n.clone(), advance: em, height: Some(em), ..Default::default() }));
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning);
     embedded.into_iter().for_each(|s| {
         font.strikes.insert(s.ppem, s.glyphs.into_iter().map(|(n, _, b)| (n, b)).collect());
@@ -262,6 +279,17 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     if let Some(pfed) = pfed {
         crate::pfed::read(&pfed, &mut font);
     }
+    // `lcar` carets replace any the glyph has.
+    aat.carets.iter().for_each(|(g, carets)| {
+        if let Some(g) = font.glyphs.get_mut(*g) {
+            g.anchors.retain(|a| !a.name.starts_with("caret_"));
+            carets.iter().enumerate().for_each(|(k, x)| g.anchors.push(crate::font::Anchor { name: format!("caret_{}", k + 1), x: *x as f32, y: 0.0 }));
+        }
+    });
+    let mut layout = layout;
+    let gsub_count = layout.iter().filter(|l| !l.is_gpos()).count();
+    layout.splice(gsub_count..gsub_count, aat.gsub);
+    layout.extend(aat.gpos);
     // GSUB and GPOS as FontForge's lookups, so generating keeps them.
     if !layout.is_empty() {
         // Pairs kept as rules are not also kerning.
@@ -722,9 +750,11 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
     }
     let src = FontRef::new(data)?;
     let (glyf, loca) = (src.glyf()?, src.loca(None)?);
+    // Glyphs past the source's count (placeholders for the out-of-range
+    // ids `morx` tables use) are not part of the edited font.
+    let glyphs = &font.glyphs[..font.glyphs.len().min(src.maxp()?.num_glyphs() as usize)];
 
-    let built: Vec<WGlyph> = font
-        .glyphs
+    let built: Vec<WGlyph> = glyphs
         .iter()
         .enumerate()
         .map(|(gid, g)| {
@@ -777,8 +807,7 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
     let (new_glyf, new_loca, loca_format) = builder.build();
 
     let bbox_of = |g: &WGlyph| g.bbox();
-    let metrics: Vec<LongMetric> = font
-        .glyphs
+    let metrics: Vec<LongMetric> = glyphs
         .iter()
         .zip(&built)
         .map(|(g, w)| LongMetric { advance: g.advance.round() as u16, side_bearing: bbox_of(w).map_or(0, |b| b.x_min) })
@@ -800,8 +829,7 @@ pub(crate) fn save(font: &Font) -> Result<Vec<u8>, SaveError> {
     // Fonts with vertical metrics get vmtx and vhea rebuilt from the model,
     // the top bearing measured down from each glyph's vertical origin.
     let vertical = src.vmtx().ok().zip(src.vhea().ok()).map(|(old, vhea)| {
-        let metrics: Vec<LongMetric> = font
-            .glyphs
+        let metrics: Vec<LongMetric> = glyphs
             .iter()
             .zip(&built)
             .enumerate()

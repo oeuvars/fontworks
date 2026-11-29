@@ -1,5 +1,6 @@
 //! Font data model for Fontworks, independent of any UI.
 
+mod aat;
 mod binary;
 mod agl;
 mod ot_names;
@@ -12,7 +13,13 @@ pub mod autohint;
 pub mod autowidth;
 pub mod autotrace;
 pub mod bitfonts;
+pub mod bitmapcontrol;
 pub mod bitmaps;
+pub mod bvedit;
+pub mod cvexport;
+pub mod freetype;
+pub mod gimage;
+pub mod splinefill;
 mod document;
 pub mod compare;
 pub mod ebdt;
@@ -63,6 +70,7 @@ pub mod sfnt;
 pub mod sfntnames;
 pub mod splineutil;
 pub mod splinesave;
+pub mod dumppfa;
 pub mod svgfont;
 pub mod winfonts;
 pub mod tables;

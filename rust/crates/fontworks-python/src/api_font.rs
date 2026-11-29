@@ -1008,14 +1008,32 @@ impl PyFont {
         let s = self.f.lock().unwrap();
         fontworks_core::langfreq::paragraph(&script, lang.as_deref(), Some(&s.font))
     }
-    #[pyo3(signature = (sizes = None))]
-    fn regenBitmaps(&self, sizes: Option<Vec<u16>>) {
-        let mut s = self.f.lock().unwrap();
-        let sizes = sizes.unwrap_or_else(|| s.font.strikes.keys().copied().collect());
-        sizes.into_iter().for_each(|p| {
-            let strike = s.font.strikes.entry(p).or_default();
-            strike.clear();
-        });
+    /// `font.regenBitmaps(size, ...)`: the selected glyphs rendered again
+    /// into existing strikes (bitmapper, FVRegenBitmaps). Each argument is
+    /// a pixel size, with the bit depth in its upper 16 bits.
+    #[pyo3(signature = (*args))]
+    fn regenBitmaps<'py>(slf: Bound<'py, Self>, args: &Bound<'py, pyo3::types::PyTuple>) -> PyResult<Bound<'py, Self>> {
+        let sizes = args
+            .iter()
+            .map(|a| {
+                a.extract::<i64>().or_else(|_| match a.cast::<pyo3::types::PyTuple>() {
+                    Ok(t) if t.len() == 1 => t.get_item(0)?.extract::<i64>(),
+                    Ok(t) => Err(pyo3::exceptions::PyTypeError::new_err(format!("function takes exactly 1 argument ({} given)", t.len()))),
+                    Err(_) => Err(pyo3::exceptions::PyTypeError::new_err("an integer is required")),
+                })
+            })
+            .map(|v| v.map(|v| if (v >> 16) == 0 { v | 0x10000 } else { v } as i32))
+            .collect::<PyResult<Vec<i32>>>()?;
+        {
+            let me = slf.borrow();
+            let mut s = me.f.lock().unwrap();
+            let selected: Vec<usize> = (0..s.font.glyphs.len()).filter(|&i| s.selected[i]).collect();
+            if let Err(e) = fontworks_core::bitmapcontrol::regen_bitmaps(&mut s.font, &sizes, &selected) {
+                eprintln!("{e}");
+                return Err(pyo3::exceptions::PyEnvironmentError::new_err("Bitmap operation failed"));
+            }
+        }
+        Ok(slf)
     }
     #[pyo3(signature = (filename, to_background = false))]
     fn importBitmaps(&self, filename: PathBuf, to_background: bool) -> PyResult<()> {

@@ -1001,9 +1001,10 @@ pub(crate) fn read(header: &[&str], glyphs: &[GlyphIn], resolve: &dyn Fn(usize, 
                             };
                             Context { format: format.into(), rule: fp.text(&call_name), classes: fp.classes[0].clone(), back: fp.classes[1].clone(), ahead: fp.classes[2].clone() }
                         });
-                        Subtable { name, rules: s.rules.clone(), kerning: s.kerning || kern_class.is_some(), kern_class, anchor_classes: s.anchors.clone(), context, vertical: s.vertical }
+                        Subtable { name, rules: s.rules.clone(), kerning: s.kerning || kern_class.is_some(), kern_class, anchor_classes: s.anchors.clone(), context, vertical: s.vertical, state_machine: None }
                     })
                     .collect(),
+                gpos: false,
             }
         })
         .collect();

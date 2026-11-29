@@ -30,6 +30,9 @@ pub struct Lookup {
     pub features: Vec<(String, Vec<(String, Vec<String>)>)>,
     pub store_in_afm: bool,
     pub subtables: Vec<Subtable>,
+    /// Listed with the GPOS lookups whatever its type: FontForge types the
+    /// state machines of Apple's `kern` table `morx_insert`.
+    pub gpos: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -47,6 +50,34 @@ pub struct Subtable {
     /// [`kerning_class`]). `rules` and `kern_class` record which pairs and
     /// classes it holds.
     pub kerning: bool,
+    /// An Apple state machine (`morx_*` and `kern_statemachine` lookups),
+    /// which has no feature-file form.
+    pub state_machine: Option<StateMachine>,
+}
+
+/// An Apple state machine as FontForge keeps it (`ASM`): glyph classes
+/// (the first four are Apple's fixed classes and stay empty), then one
+/// transition per state and class, `transitions[state * classes.len() +
+/// class]`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StateMachine {
+    /// The subtable coverage's top 16 bits.
+    pub flags: u16,
+    pub classes: Vec<Vec<String>>,
+    pub transitions: Vec<Transition>,
+}
+
+/// One state machine transition. A contextual machine names the nested
+/// lookups it applies to the marked and current glyphs; an insertion
+/// machine the glyphs it inserts there; a kerning machine the kerning
+/// values it pops.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Transition {
+    pub next_state: u16,
+    pub flags: u16,
+    pub mark: Option<String>,
+    pub current: Option<String>,
+    pub kerns: Vec<i32>,
 }
 
 /// A class kerning table: `offsets[i * second.len() + j]` kerns class i
@@ -91,7 +122,7 @@ impl Rule {
 
 impl Lookup {
     pub fn is_gpos(&self) -> bool {
-        self.kind.starts_with("gpos") || self.kind.starts_with("kern")
+        self.gpos || self.kind.starts_with("gpos") || self.kind.starts_with("kern")
     }
 }
 
@@ -675,14 +706,25 @@ pub fn kind_name(kind: &str) -> &'static str {
 /// script when one stands out, and the lookup's index in its table, as
 /// in "'kern' Horizontal Kerning in Latin lookup 0".
 pub fn lookup_name(kind: &str, features: &[(String, Vec<(String, Vec<String>)>)], index: usize) -> String {
+    lookup_name_with(kind, features, index, &crate::aat::default_setting_name)
+}
+
+/// [`lookup_name`] with the names of Apple feature settings (`<1,2>`)
+/// from `mac_name`; FontForge's TagFullName names them "<1,2> " followed
+/// by the setting's name, if it has one.
+pub fn lookup_name_with(kind: &str, features: &[(String, Vec<(String, Vec<String>)>)], index: usize, mac_name: &dyn Fn(u16, u16) -> Option<String>) -> String {
     let has_dflt = |langs: &[String]| langs.iter().any(|l| l == "dflt");
     let mac = |t: &str| t.starts_with('<');
+    let full_name = |tag: &str| match crate::aat::parse_mac_tag(tag) {
+        Some((f, s)) => Some(format!("{tag} {}", mac_name(f, s).unwrap_or_default())),
+        None => feature_name(tag).filter(|_| !mac(tag)).map(|n| format!("'{tag}' {n}")),
+    };
     let mut chosen = None;
     'search: for k in 0..2 {
         for (i, (tag, scripts)) in features.iter().enumerate() {
             if k == 1 || scripts.iter().any(|(s, l)| s != "DFLT" && has_dflt(l)) {
-                if let Some(n) = feature_name(tag).filter(|_| !mac(tag)) {
-                    chosen = Some((i, format!("'{tag}' {n}")));
+                if let Some(n) = full_name(tag) {
+                    chosen = Some((i, n));
                     break 'search;
                 }
             }
@@ -923,11 +965,19 @@ pub fn to_plist(lookups: &[Lookup]) -> plist::Value {
                                 if let Some(c) = &st.context {
                                     e.insert("context".into(), Value::Array(vec![s(&c.format), s(&c.rule), classes(&c.back), classes(&c.classes), classes(&c.ahead)]));
                                 }
+                                if let Some(sm) = &st.state_machine {
+                                    let opt = |v: &Option<String>| s(v.as_deref().unwrap_or_default());
+                                    let transitions = sm.transitions.iter().map(|t| Value::Array(vec![Value::Integer(t.next_state.into()), Value::Integer(t.flags.into()), opt(&t.mark), opt(&t.current), ints(&t.kerns)])).collect();
+                                    e.insert("stateMachine".into(), Value::Array(vec![Value::Integer(sm.flags.into()), classes(&sm.classes), Value::Array(transitions)]));
+                                }
                                 Value::Dictionary(e)
                             })
                             .collect(),
                     ),
                 );
+                if lk.gpos {
+                    d.insert("gpos".into(), Value::Boolean(true));
+                }
                 Value::Dictionary(d)
             })
             .collect(),
@@ -980,6 +1030,14 @@ pub fn from_plist(v: &plist::Value) -> Vec<Lookup> {
                                 });
                                 let kern_class = e.get("kernClass").and_then(plist::Value::as_array).map(|k| KernClass { first: get_classes(k.first()), second: get_classes(k.get(1)), offsets: get_ints(k.get(2)) });
                                 let context = e.get("context").and_then(plist::Value::as_array).map(|c| Context { format: text(c.first()), rule: text(c.get(1)), back: get_classes(c.get(2)), classes: get_classes(c.get(3)), ahead: get_classes(c.get(4)) });
+                                let state_machine = e.get("stateMachine").and_then(plist::Value::as_array).map(|m| {
+                                    let num = |v: Option<&plist::Value>| v.and_then(plist::Value::as_unsigned_integer).unwrap_or(0) as u16;
+                                    let opt = |v: Option<&plist::Value>| Some(text(v)).filter(|t| !t.is_empty());
+                                    let transitions = m.get(2).and_then(plist::Value::as_array).map_or_else(Vec::new, |ts| {
+                                        ts.iter().filter_map(plist::Value::as_array).map(|t| Transition { next_state: num(t.first()), flags: num(t.get(1)), mark: opt(t.get(2)), current: opt(t.get(3)), kerns: get_ints(t.get(4)) }).collect()
+                                    });
+                                    StateMachine { flags: num(m.first()), classes: get_classes(m.get(1)), transitions }
+                                });
                                 Some(Subtable {
                                     name: text(e.get("name")),
                                     rules,
@@ -988,6 +1046,7 @@ pub fn from_plist(v: &plist::Value) -> Vec<Lookup> {
                                     context,
                                     vertical: e.get("vertical").and_then(plist::Value::as_boolean).unwrap_or(false),
                                     kerning: e.get("kerning").and_then(plist::Value::as_boolean).unwrap_or(false),
+                                    state_machine,
                                 })
                             })
                             .collect()
@@ -999,6 +1058,7 @@ pub fn from_plist(v: &plist::Value) -> Vec<Lookup> {
                         features,
                         store_in_afm: d.get("storeInAfm").and_then(plist::Value::as_boolean).unwrap_or(false),
                         subtables,
+                        gpos: d.get("gpos").and_then(plist::Value::as_boolean).unwrap_or(false),
                     })
                 })
                 .collect()
@@ -1033,6 +1093,7 @@ mod tests {
             features: vec![("liga".into(), vec![("latn".into(), vec!["dflt".into()])])],
             store_in_afm: false,
             subtables: vec![Subtable { name: "ligs-1".into(), rules: vec![Rule::Ligature { glyph: "f_i".into(), parts: vec!["f".into(), "i".into()] }], ..Default::default() }],
+            gpos: false,
         };
         let kern = Lookup {
             name: "kern classes".into(),

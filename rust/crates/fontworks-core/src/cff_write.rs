@@ -744,13 +744,14 @@ fn cid_keyed(font: &Font, mut scs: Vec<Sc>, round: bool) -> Built {
     dict_int(&mut top, strings.sid(&cid.ordering));
     dict_int(&mut top, cid.supplement);
     op(&mut top, ESC | 30);
-    let cidversion = crate::fontinfo::get(font, "cidversion").and_then(|v| v.as_real()).or_else(|| font.extra.lib.get(&format!("{}cidversion", crate::ufo::ATTR_PREFIX)).and_then(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)))).unwrap_or(0.0);
+    let lib_str = |k: &str| font.extra.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX)).and_then(|v| v.as_string().map(str::to_string));
+    let cidversion = font.extra.lib.get(&format!("{}cidversion", crate::ufo::ATTR_PREFIX)).and_then(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64))).unwrap_or_else(|| info.version.parse().unwrap_or(1.0));
     dict_real(&mut top, cidversion);
     op(&mut top, ESC | 31);
     dict_int(&mut top, max as i32);
     op(&mut top, ESC | 34);
     let nonempty = |s: &str| (!s.is_empty()).then(|| s.to_string());
-    [(nonempty(&info.copyright), 1u16), (Some(info_str(font, "postscriptFullName").unwrap_or_else(|| fontname.clone())), 2), (nonempty(&info.family), 3), (info_str(font, "postscriptWeightName"), 4)].into_iter().for_each(|(s, o)| {
+    [(lib_str("cidcopyright").or_else(|| nonempty(&info.copyright)), 1u16), (Some(lib_str("cidfullname").or_else(|| info_str(font, "postscriptFullName")).unwrap_or_else(|| format!("{} {}", info.family, info.style))), 2), (lib_str("cidfamilyname").or_else(|| nonempty(&info.family)), 3), (lib_str("cidweight").or_else(|| info_str(font, "postscriptWeightName")).or_else(|| nonempty(&info.style)), 4)].into_iter().for_each(|(s, o)| {
         if let Some(s) = s {
             dict_int(&mut top, strings.sid(&s));
             op(&mut top, o);
@@ -821,7 +822,12 @@ fn cid_keyed(font: &Font, mut scs: Vec<Sc>, round: bool) -> Built {
 /// The CFF table of `font` as FontForge writes it: name-keyed in the
 /// FontForge glyph order, or CID-keyed for a CID-keyed font when `cid`.
 /// `round` is ps_flag_round (FontForge's default for `.cff`, not `.otf`).
-pub(crate) fn build(font: &Font, cid: bool, round: bool, bare: bool, keep_all: bool) -> Built {
+pub(crate) fn build(font: &Font, cid: bool, round: bool, bare: bool) -> Built {
+    build_with(font, cid, round, bare, false)
+}
+
+/// [`build`], with every glyph written when `keep_all`.
+fn build_with(font: &Font, cid: bool, round: bool, bare: bool, keep_all: bool) -> Built {
     let mut scs = ss::build(font);
     if keep_all {
         scs.iter_mut().for_each(|s| s.worth = true);
@@ -846,7 +852,7 @@ pub fn cff(font: &Font, order: &[String]) -> Result<Vec<u8>, String> {
 /// FontForge's `.cff`: the CFF table, rounded, padded to four bytes and
 /// wrapped as a PostScript FontSet resource.
 pub fn bare_font(font: &Font) -> Vec<u8> {
-    let mut cff = build(font, false, true, true, false).bytes;
+    let mut cff = build(font, false, true, true).bytes;
     while cff.len() % 4 != 0 {
         cff.push(0);
     }
@@ -937,7 +943,7 @@ pub fn otf_font(font: &Font) -> Result<Vec<u8>, String> {
 /// The feature text without the statements (between semicolons) naming
 /// any of `gone`.
 fn features_without(fea: &str, gone: &std::collections::HashSet<String>) -> String {
-    let named = |stmt: &str| stmt.split(|c: char| c.is_whitespace() || "[](){}'\",;<>".contains(c)).any(|t| gone.contains(t));
+    let named = |stmt: &str| stmt.split(|c: char| c.is_whitespace() || "[](){}'\",;<>".contains(c)).any(|t| gone.contains(t.trim_start_matches(char::from(92))));
     let mut out = String::new();
     let mut rest = fea;
     while let Some(i) = rest.find(';') {
@@ -955,7 +961,7 @@ fn features_without(fea: &str, gone: &std::collections::HashSet<String>) -> Stri
 
 fn otf_with(font: &Font, keep_all: bool, prune: bool) -> Result<Vec<u8>, String> {
     let cid = font.cid.is_some();
-    let built = build(font, cid, false, false, keep_all);
+    let built = build_with(font, cid, false, false, keep_all);
     // The UFO fontc compiles: the output glyphs only, in output order.
     let mut subset = font.clone();
     let notdef_width = hmtx_notdef_width(&built, font);
@@ -967,6 +973,16 @@ fn otf_with(font: &Font, keep_all: bool, prune: bool) -> Result<Vec<u8>, String>
             None => crate::font::Glyph { name: ".notdef".into(), advance: notdef_width as f32, ..Default::default() },
         })
         .collect();
+    // fontc keeps one glyph per name; a repeated name gets a suffix there.
+    let mut seen = std::collections::HashSet::new();
+    subset.glyphs.iter_mut().for_each(|g| {
+        let mut k = 0;
+        let base = g.name.clone();
+        while !seen.insert(g.name.clone()) {
+            k += 1;
+            g.name = format!("{base}.dup{k}");
+        }
+    });
     subset.reindex();
     let dir = std::env::temp_dir().join(format!("fontworks-otf-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -997,14 +1013,22 @@ fn otf_with(font: &Font, keep_all: bool, prune: bool) -> Result<Vec<u8>, String>
     let post = [&[0u8, 3, 0, 0][..], &post[4..]].concat();
     let mut hhea = src.table_data(read_fonts::types::Tag::new(b"hhea")).map(|d| d.as_bytes().to_vec()).ok_or("no hhea table")?;
     hhea[34..36].copy_from_slice(&hfull.to_be_bytes());
+    // sethead: FontForge's flags, smallest size and the CFF bounds
+    // (truncated into glyphinfo's ints).
+    let mut head = src.table_data(read_fonts::types::Tag::new(b"head")).map(|d| d.as_bytes().to_vec()).ok_or("no head table")?;
+    head[16..18].copy_from_slice(&11u16.to_be_bytes());
+    let bb = built.bounds;
+    [bb.minx, bb.miny, bb.maxx, bb.maxy].iter().enumerate().for_each(|(k, v)| head[36 + 2 * k..38 + 2 * k].copy_from_slice(&(*v as i32 as i16).to_be_bytes()));
+    head[46..48].copy_from_slice(&8u16.to_be_bytes());
     let mut b = write_fonts::FontBuilder::new();
     b.add_raw(read_fonts::types::Tag::new(b"CFF "), built.bytes);
     b.add_raw(read_fonts::types::Tag::new(b"maxp"), maxp);
     b.add_raw(read_fonts::types::Tag::new(b"post"), post);
     b.add_raw(read_fonts::types::Tag::new(b"hmtx"), hmtx);
     b.add_raw(read_fonts::types::Tag::new(b"hhea"), hhea);
+    b.add_raw(read_fonts::types::Tag::new(b"head"), head);
     let skip: [&[u8; 4]; 8] = [b"glyf", b"loca", b"fpgm", b"prep", b"cvt ", b"gasp", b"hdmx", b"LTSH"];
-    let replaced = [b"CFF ", b"maxp", b"post", b"hmtx", b"hhea"].map(|t| read_fonts::types::Tag::new(t));
+    let replaced = [b"CFF ", b"maxp", b"post", b"hmtx", b"hhea", b"head"].map(|t| read_fonts::types::Tag::new(t));
     src.table_directory().table_records().iter().map(|r| r.tag()).filter(|t| !replaced.contains(t) && !skip.iter().any(|s| read_fonts::types::Tag::new(s) == *t)).for_each(|t| {
         if let Some(d) = src.data_for_tag(t) {
             b.add_raw(t, d);

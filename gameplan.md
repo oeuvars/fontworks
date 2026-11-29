@@ -208,7 +208,11 @@ Started 30 Nov 2026. Done one step at a time in the main session, no sub-agents.
 ### Steps
 
 1. [x] Make the interrupted work build. `splinesave.rs` borrow fix, pyo3 `cast`, and the Type 1 reader's `seac` accent offset now adds the glyph's left sidebearing as `psread.c` does (test118 failed once the writer started emitting `seac`). Suite 88/0/14.
-2. [ ] Remove overlap (`splineoverlap.c` → `splineoverlap.rs`, 3,376 lines, wired to `RemoveOverlap`, `glyph.removeOverlap`, `font.removeOverlap`). Verify with `diff.py` on Ambrosia, DejaVuSerif, ItalicHand, Caliban: target 80/80 per font.
+2. [~] Remove overlap (`splineoverlap.c` → `splineoverlap.rs`, wired to `RemoveOverlap`, `OverlapIntersect`, `FindIntersections`, `glyph/layer/font.removeOverlap`, `intersect`, `exclude`).
+   - Verified: remove overlap and intersect identical to the oracle on every glyph without references in Ambrosia, DejaVuSerif, ItalicHand and Caliban (removeOverlap 1,245/1,245, intersect 924/924). Exclude with a fixed excluder: Ambrosia `O` and ItalicHand `B` cut from Caliban and ItalicHand, 665/665 the same.
+   - Fixed on the way: an SFD's saved point selection (flag 4) is read (`POINT_SELECTED`) and seen by exclude and `point.selected`; `fontforge.open` of a file already open returns that font, and fonts stay open until `close()`, as `FontOfFilename` and `fv_list` do.
+   - Open: exclude with Ambrosia `H` gives 14 of 525 glyphs a contour in the reverse direction (Caliban `E`, ItalicHand `lslash`): the order of monotonics at an intersection differs; needs the oracle instrumented in `JoinAllNeeded`. A cubic excluder in a quadratic glyph: FontForge keeps per-spline order, the port's spline model has one order per glyph. `fontforge.open` twice gives the same font but a new Python object (`a is b` is True in FontForge).
+   - Not copied: `glyph.unlinkRef()` with no name unlinks only the first reference in FontForge because the loop reads `ref->next` after `SCRefToSplines` freed it (use after free).
 3. [ ] AAT reading (`parsettfatt.c` morx/mort/feat/prop/lcar/opbd → `aat.rs`). Verify DevanagariMT: FontForge has 550 glyphs (with `Out-Of-Range-GID-32000/32001`) and 79 GSUB lookups; lookups, subtables and rules identical.
 4. [ ] CFF and Type 1 writers (`splinesave.c`, `dumppfa.c` → `splinesave.rs`, `cff_write.rs`, `ps_write.rs`, `dumppfa.rs`). Verify: a generated OTF and PFB read back identical to the oracle's on 80/80 glyphs; charstring bytes identical.
 5. [ ] Rasterizer and image export (`splinefill.c`, `freetype.c`, `bvedit.c`, `cvexport.c`, `bitmapcontrol.c`, `gimage` → same names). Verify `glyph.export` PNG/BMP/XBM at pixel sizes and bit depths, and `BitmapsAvail`/`BitmapsRegen` strikes, byte for byte.
@@ -218,6 +222,7 @@ Started 30 Nov 2026. Done one step at a time in the main session, no sub-agents.
 9. [ ] GX variations (`parsettfvar.c`, `tottfvar.c`, `mm.c`): fvar, gvar, avar, cvar read and write, the MM model and its builtins and SFD records.
 10. [ ] Styles (`scstyles.c`, `effects.c`, `nonlineartrans.c`): embolden, condense/extend, italic, small caps, outline/inline/shadow, nonlinear transforms.
 11. [ ] Clipboard and undo (`cvundoes.c`): copy, cut, paste, paste into, reference copies, width, anchor and feature copies as FontForge keeps them.
-12. [ ] TrueType and OpenType writer parity (`tottf.c`, `tottfgpos.c`, `tottfaat.c`, `ttfspecial.c`): every table FontForge writes, byte for byte on the test fonts; WOFF table bytes (test926).
-13. [ ] Audit every remaining file in `fontforge/` against the port (file, builtin and Python name lists from `scripting.cpp` and `python.cpp`); add a step for each gap found.
-14. [ ] Delete the C/C++ tree once every step above is ticked.
+12. [ ] SFD writer parity (`sfd.cpp` SFDDumpSplineSet, SFDDumpChar and the rest): point types and flags (selection, ttf indices, round, interpolate), hint masks and every header field FontForge writes; verify by byte-diffing `font.save()` against the oracle on the test fonts.
+13. [ ] TrueType and OpenType writer parity (`tottf.c`, `tottfgpos.c`, `tottfaat.c`, `ttfspecial.c`): every table FontForge writes, byte for byte on the test fonts; WOFF table bytes (test926).
+14. [ ] Audit every remaining file in `fontforge/` against the port (file, builtin and Python name lists from `scripting.cpp` and `python.cpp`); add a step for each gap found.
+15. [ ] Delete the C/C++ tree once every step above is ticked.

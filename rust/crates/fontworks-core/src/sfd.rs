@@ -140,7 +140,7 @@ fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usi
 /// each point [`splines`] makes, -1 for control points, when a layer has a
 /// tangent or hv curve the smooth flag cannot tell from a curve. A closed
 /// contour's first point keeps its `m` line's type, as SFDCloseCheck does.
-fn point_types(lines: &[&str], quadratic: bool) -> Option<plist::Value> {
+fn point_types(lines: &[&str], quadratic: bool) -> (Option<plist::Value>, Option<plist::Value>) {
     let mut all: Vec<Vec<i64>> = Vec::new();
     let mut cur: Vec<i64> = Vec::new();
     let mut at: Vec<(f32, f32)> = Vec::new();
@@ -160,7 +160,8 @@ fn point_types(lines: &[&str], quadratic: bool) -> Option<plist::Value> {
         let Some(op_at) = parts.iter().position(|t| *t == "m" || *t == "l" || *t == "c") else { return };
         let v: Vec<f32> = parts[..op_at].iter().filter_map(|t| t.parse().ok()).collect();
         let flags: i64 = parts.get(op_at + 1).and_then(|f| f.split(',').next()?.parse().ok()).unwrap_or(1);
-        let typ = flags & 3;
+        // The type, with the point's selection (SFD_PTFLAG_IS_SELECTED) above it.
+        let typ = flags & 3 | (flags & 4) << 2;
         match (parts[op_at], v.len()) {
             ("m", 2..) => {
                 finish(&mut cur, &mut at, &mut all);
@@ -184,8 +185,12 @@ fn point_types(lines: &[&str], quadratic: bool) -> Option<plist::Value> {
         }
     });
     finish(&mut cur, &mut at, &mut all);
-    let needed = all.iter().flatten().any(|t| *t >= 2);
-    needed.then(|| plist::Value::Array(all.into_iter().map(|c| plist::Value::Array(c.into_iter().map(|t| plist::Value::Integer(t.into())).collect())).collect()))
+    let selected = all.iter().flatten().any(|t| *t >= 16).then(|| {
+        plist::Value::Array(all.iter().map(|c| plist::Value::Array(std::iter::once(c.len()).chain(c.iter().enumerate().filter(|(_, t)| **t >= 16).map(|(i, _)| i)).map(|i| plist::Value::Integer((i as i64).into())).collect())).collect())
+    });
+    let types: Vec<Vec<i64>> = all.into_iter().map(|c| c.into_iter().map(|t| if t < 0 { t } else { t & 3 }).collect()).collect();
+    let needed = types.iter().flatten().any(|t| *t >= 2);
+    (needed.then(|| plist::Value::Array(types.into_iter().map(|c| plist::Value::Array(c.into_iter().map(|t| plist::Value::Integer(t.into())).collect())).collect())), selected)
 }
 
 /// Reads an `.sfd` file.
@@ -703,8 +708,12 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         let (contours, implied, flat) = splines_marked(&fore, quadratic);
         raw.glyph.contours = contours;
         crate::splinesave::stash_sfd(&mut raw.glyph, block, &fore);
-        if let Some(v) = point_types(&fore, quadratic) {
+        let (types, selected) = point_types(&fore, quadratic);
+        if let Some(v) = types {
             raw.glyph.lib.insert(crate::splineutil::POINT_TYPES.to_string(), v);
+        }
+        if let Some(v) = selected {
+            raw.glyph.lib.insert(crate::splineutil::POINT_SELECTED.to_string(), v);
         }
         if let Some(v) = index_lists(&implied) {
             raw.glyph.lib.insert(crate::order2::IMPLIED.to_string(), v);
@@ -1928,7 +1937,8 @@ fn read_strikes(lines: &[&str], font: &mut Font) {
             }
             let bytes = decode85(&data);
             let (w, h) = ((xmax - xmin + 1).max(0) as usize, (ymax - ymin + 1).max(0) as usize);
-            let per_line = w / 8 + 1;
+            // bytes_per_line = ((xmax-xmin)>>3)+1, as SFDGetBitmapChar sets it.
+            let per_line = (((xmax - xmin) >> 3) + 1).max(1) as usize;
             let rows = (0..h).map(|r| (0..w).map(|c| bytes.get(r * per_line + c / 8).is_some_and(|b| b >> (7 - c % 8) & 1 == 1)).collect()).collect();
             if let Some(n) = name {
                 strike.insert(n, crate::bitmaps::Bitmap { left: xmin as i32, top: ymax as i32 + 1, advance: width.max(0) as u32, rows });

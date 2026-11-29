@@ -38,11 +38,13 @@ pub(crate) struct Sp {
     pub hintmask: Option<HintMask>,
     pub flexx: bool,
     pub flexy: bool,
+    /// The source point's smooth flag (not a corner).
+    pub smooth: bool,
 }
 
 impl Sp {
     fn at(me: P) -> Sp {
-        Sp { me, nextcp: me, prevcp: me, hintmask: None, flexx: false, flexy: false }
+        Sp { me, nextcp: me, prevcp: me, hintmask: None, flexx: false, flexy: false, smooth: false }
     }
 }
 
@@ -136,7 +138,8 @@ impl Ss {
         if self.closed { std::iter::once(0).chain((1..n).rev()).collect() } else { (0..n).rev().collect() }
     }
     fn transform(&mut self, t: &[f64; 6]) {
-        let tp = |p: P| [t[0].mul_add(p[0], t[2].mul_add(p[1], t[4])), t[1].mul_add(p[0], t[3].mul_add(p[1], t[5]))];
+        // _BpTransform keeps 1/1024 units.
+        let tp = |p: P| [rint(1024.0 * t[0].mul_add(p[0], t[2].mul_add(p[1], t[4]))) / 1024.0, rint(1024.0 * t[1].mul_add(p[0], t[3].mul_add(p[1], t[5]))) / 1024.0];
         self.pts.iter_mut().for_each(|p| {
             p.me = tp(p.me);
             p.nextcp = tp(p.nextcp);
@@ -457,45 +460,46 @@ fn splineset(c: &Contour, order2: bool) -> Option<Ss> {
     let w = |p: &crate::outline::Point| [widen(p.x), widen(p.y)];
     let mut out: Vec<Sp> = Vec::new();
     let mut offs: Vec<P> = Vec::new();
-    let mut quad = order2;
-    let mut push_seg = |out: &mut Vec<Sp>, offs: &[P], to: P, quad: bool| {
-        let last = out.len() - 1;
-        match offs.len() {
-            0 => out.push(Sp::at(to)),
-            1 if quad => {
-                out[last].nextcp = offs[0];
-                out.push(Sp { prevcp: offs[0], ..Sp::at(to) });
-            }
-            1 => {
-                // A lone control point in a cubic font: raise it.
-                let f = out[last].me;
-                out[last].nextcp = [f[0] + 2.0 * (offs[0][0] - f[0]) / 3.0, f[1] + 2.0 * (offs[0][1] - f[1]) / 3.0];
-                out.push(Sp { prevcp: [to[0] + 2.0 * (offs[0][0] - to[0]) / 3.0, to[1] + 2.0 * (offs[0][1] - to[1]) / 3.0], ..Sp::at(to) });
-            }
-            k if quad => {
-                // Implied on-curve points between consecutive controls.
-                (0..k).for_each(|i| {
-                    let end = if i + 1 < k { [(offs[i][0] + offs[i + 1][0]) / 2.0, (offs[i][1] + offs[i + 1][1]) / 2.0] } else { to };
-                    let l = out.len() - 1;
-                    out[l].nextcp = offs[i];
-                    out.push(Sp { prevcp: offs[i], ..Sp::at(end) });
-                });
-            }
-            k => {
-                out[last].nextcp = offs[0];
-                out.push(Sp { prevcp: offs[k - 1], ..Sp::at(to) });
-            }
+    // One quadratic piece: kept as order 2 in a quadratic font, raised to
+    // a cubic otherwise.
+    let piece = |out: &mut Vec<Sp>, cp: P, to: P| {
+        let l = out.len() - 1;
+        let f = out[l].me;
+        if order2 {
+            out[l].nextcp = cp;
+            out.push(Sp { prevcp: cp, ..Sp::at(to) });
+        } else {
+            out[l].nextcp = [f[0] + 2.0 * (cp[0] - f[0]) / 3.0, f[1] + 2.0 * (cp[1] - f[1]) / 3.0];
+            out.push(Sp { prevcp: [to[0] + 2.0 * (cp[0] - to[0]) / 3.0, to[1] + 2.0 * (cp[1] - to[1]) / 3.0], ..Sp::at(to) });
         }
     };
-    out.push(Sp::at(w(&pts[start])));
+    let push_seg = |out: &mut Vec<Sp>, offs: &[P], to: P, quad: bool| match offs.len() {
+        0 => out.push(Sp::at(to)),
+        k if quad || k == 1 => (0..k).for_each(|i| {
+            // Implied on-curve points between consecutive controls.
+            let end = if i + 1 < k { [(offs[i][0] + offs[i + 1][0]) / 2.0, (offs[i][1] + offs[i + 1][1]) / 2.0] } else { to };
+            piece(out, offs[i], end);
+            if i + 1 < k {
+                let l = out.len() - 1;
+                out[l].smooth = true;
+            }
+        }),
+        k => {
+            let l = out.len() - 1;
+            out[l].nextcp = offs[0];
+            out.push(Sp { prevcp: offs[k - 1], ..Sp::at(to) });
+        }
+    };
+    out.push(Sp { smooth: pts[start].smooth, ..Sp::at(w(&pts[start])) });
     order.iter().skip(1).chain(if closed { Some(&start) } else { None }).for_each(|&i| {
         let p = &pts[i];
         if !p.on_curve() {
             offs.push(w(p));
             return;
         }
-        quad = order2 || p.typ == PointType::QCurve;
-        push_seg(&mut out, &offs, w(p), quad);
+        push_seg(&mut out, &offs, w(p), order2 || p.typ == PointType::QCurve);
+        let l = out.len() - 1;
+        out[l].smooth = p.smooth;
         offs.clear();
     });
     if closed {
@@ -507,7 +511,7 @@ fn splineset(c: &Contour, order2: bool) -> Option<Ss> {
             out[0].prevcp = last.prevcp;
         }
     }
-    let mut ss = Ss { pts: out, closed, order2: order2 || quad && c.points.iter().any(|p| p.typ == PointType::QCurve), lin: Vec::new() };
+    let mut ss = Ss { pts: out, closed, order2, lin: Vec::new() };
     ss.refigure();
     Some(ss)
 }
@@ -2233,4 +2237,578 @@ pub(crate) fn dup_slots(font: &Font) -> Vec<(usize, usize)> {
             .filter(|(_, g)| *g < font.glyphs.len())
             .collect()
     })
+}
+
+// ------------------------------------------------------------ Type 1 output
+
+/// myround.
+fn myround(pos: f64, round: bool) -> f64 {
+    if round { rint(pos) } else { rint(pos * 1024.0) / 1024.0 }
+}
+
+/// AddNumber: integers, or a fraction of 64ths or 1024ths with `div`.
+fn add_number1(gb: &mut Vec<u8>, pos: f64, round: bool) {
+    let mut pos = pos;
+    let mut dodiv = 0;
+    if !round && pos != pos.floor() {
+        if rint(pos * 64.0) / 64.0 == pos {
+            pos *= 64.0;
+            dodiv = 64;
+        } else {
+            pos *= 1024.0;
+            dodiv = 1024;
+        }
+    }
+    pos = rint(pos);
+    if dodiv > 0 && pos.floor() / dodiv as f64 == (pos / dodiv as f64).floor() {
+        pos = rint(pos / dodiv as f64);
+        dodiv = 0;
+    }
+    let val = pos as i32;
+    if (-107.0..=107.0).contains(&pos) {
+        gb.push((val + 139) as u8);
+    } else if (108.0..=1131.0).contains(&pos) {
+        let v = val - 108;
+        gb.extend([((v >> 8) + 247) as u8, (v & 0xff) as u8]);
+    } else if (-1131.0..=-108.0).contains(&pos) {
+        let v = -val - 108;
+        gb.extend([((v >> 8) + 251) as u8, (v & 0xff) as u8]);
+    } else {
+        gb.push(255);
+        gb.extend(val.to_be_bytes());
+    }
+    if dodiv != 0 {
+        if dodiv < 107 {
+            gb.push((dodiv + 139) as u8);
+        } else {
+            let d = dodiv - 108;
+            gb.extend([((d >> 8) + 247) as u8, (d & 0xff) as u8]);
+        }
+        gb.extend([12, 12]);
+    }
+}
+
+/// CvtPsHints (with CvtPsStem3) and CvtPsMasked: one direction's stems,
+/// vertical ones from the side bearing.
+fn cvt_ps_hints(gb: &mut Vec<u8>, sc: &Sc, horizontal: bool, round: bool, iscjk: bool, lsb: f64, mask: Option<&HintMask>) {
+    let stems = sc.stems(horizontal);
+    let off = if horizontal { 0.0 } else { lsb };
+    if mask.is_none() && stems.len() == 3 && !iscjk && is_stem3(sc, horizontal) {
+        let mut h: Vec<(f64, f64)> = stems.iter().map(|s| if s.width < 0.0 { (s.start + s.width, -s.width) } else { (s.start, s.width) }).collect();
+        if h[0].0 > h[1].0 {
+            h.swap(0, 1);
+        }
+        if h[0].0 > h[2].0 {
+            h.swap(0, 2);
+        }
+        if h[1].0 > h[2].0 {
+            h.swap(1, 2);
+        }
+        h.iter().for_each(|(s, w)| {
+            add_number1(gb, s - off, round);
+            add_number1(gb, *w, round);
+        });
+        gb.extend([12, if horizontal { 2 } else { 1 }]);
+        return;
+    }
+    stems.iter().enumerate().for_each(|(i, s)| {
+        if let Some(m) = mask
+            && !bit(m, sc.hintnumber(horizontal, i))
+        {
+            return;
+        }
+        if s.ghost {
+            add_number1(gb, s.start - off + s.width, round);
+            add_number1(gb, -s.width, round);
+        } else {
+            add_number1(gb, s.start - off, round);
+            add_number1(gb, s.width, round);
+        }
+        gb.push(if horizontal { 1 } else { 3 });
+    });
+}
+
+/// CounterHints1: counter groups through OtherSubr 12 and 13.
+fn counter_hints1(gb: &mut Vec<u8>, sc: &Sc, lsb: f64, round: bool) {
+    if sc.countermasks.is_empty() {
+        return;
+    }
+    let mut hints: Vec<f64> = vec![0.0];
+    let mut figure = |horizontal: bool, offset: f64, hints: &mut Vec<f64>| {
+        let base = hints.len() - 1;
+        let mut cnt = 0;
+        for m in &sc.countermasks {
+            let sub = hints.len();
+            let mut last = offset;
+            sc.stems(horizontal).iter().enumerate().filter(|(i, _)| bit(m, sc.hintnumber(horizontal, *i))).for_each(|(_, h)| {
+                hints.push(h.start - last);
+                hints.push(h.width);
+                last = h.start + h.width;
+            });
+            if hints.len() != sub {
+                let n = hints.len();
+                hints[n - 2] += hints[n - 1];
+                hints[n - 1] = -hints[n - 1];
+                cnt += 1;
+            }
+        }
+        hints[base] = cnt as f64;
+    };
+    figure(true, 0.0, &mut hints);
+    hints.push(0.0);
+    figure(false, lsb, &mut hints);
+    let pos = hints.len();
+    if pos == 2 {
+        return;
+    }
+    let mut i = pos;
+    while i > 22 {
+        (i - 22..i).for_each(|j| add_number1(gb, hints[j], round));
+        add_number1(gb, 22.0, round);
+        add_number1(gb, 12.0, round);
+        gb.extend([12, 16]);
+        i -= 22;
+    }
+    (0..i).for_each(|j| add_number1(gb, hints[j], round));
+    add_number1(gb, i as f64, round);
+    add_number1(gb, 13.0, round);
+    gb.extend([12, 16]);
+}
+
+struct Gen1<'a> {
+    gi: &'a mut GlyphInfo,
+    gb: Vec<u8>,
+    subrs: &'a mut Vec<Vec<u8>>,
+    sublist: Vec<(HintMask, usize)>,
+    noconflicts: bool,
+    cursub: i32,
+    current: P,
+    round: bool,
+    iscjk: bool,
+    lsb: f64,
+}
+
+impl Gen1<'_> {
+    /// FindOrBuildHintSubr: this glyph's subroutine setting `mask`'s stems.
+    fn hint_subr(&mut self, sc: &Sc, mask: &HintMask) -> usize {
+        if let Some(&(_, s)) = self.sublist.iter().find(|(m, _)| m == mask) {
+            return s;
+        }
+        let mut gb = Vec::new();
+        cvt_ps_hints(&mut gb, sc, true, self.round, self.iscjk, self.lsb, sc.hconflicts.then_some(mask));
+        cvt_ps_hints(&mut gb, sc, false, self.round, self.iscjk, self.lsb, sc.vconflicts.then_some(mask));
+        gb.push(11);
+        self.subrs.push(gb);
+        let s = self.subrs.len() - 1;
+        self.sublist.insert(0, (*mask, s));
+        s
+    }
+
+    /// HintSetup.
+    fn hint_setup(&mut self, sc: &Sc, mask: &Option<HintMask>, break_subr: bool) {
+        let Some(m) = mask else { return };
+        if self.noconflicts || (sc.hstem.is_empty() && sc.vstem.is_empty()) || m.iter().all(|b| *b == 0) {
+            return;
+        }
+        let s = self.hint_subr(sc, m) as i32;
+        if self.cursub == s {
+            return;
+        }
+        if break_subr {
+            self.gi.break_subr(&mut self.gb);
+        }
+        add_number1(&mut self.gb, s as f64, self.round);
+        add_number1(&mut self.gb, 4.0, self.round);
+        self.gb.push(10);
+        self.cursub = s;
+        if break_subr {
+            self.gi.start_next(&mut self.gb);
+        }
+    }
+
+    /// _moveto: a move or (`line`) a line to `to`.
+    fn moveto_(&mut self, to: P, line: bool) {
+        let to = [myround(to[0], self.round), myround(to[1], self.round)];
+        let c = self.current;
+        if c[0] == to[0] {
+            add_number1(&mut self.gb, to[1] - c[1], self.round);
+            self.gb.push(if line { 7 } else { 4 });
+            self.current[1] += to[1] - c[1];
+        } else if c[1] == to[1] {
+            add_number1(&mut self.gb, to[0] - c[0], self.round);
+            self.gb.push(if line { 6 } else { 22 });
+            self.current[0] += to[0] - c[0];
+        } else {
+            add_number1(&mut self.gb, to[0] - c[0], self.round);
+            add_number1(&mut self.gb, to[1] - c[1], self.round);
+            self.gb.push(if line { 5 } else { 21 });
+            self.current[0] += to[0] - c[0];
+            self.current[1] += to[1] - c[1];
+        }
+        if !line {
+            self.gi.start_next(&mut self.gb);
+        }
+    }
+
+    fn curveto(&mut self, sc: &Sc, ss: &Ss, s: usize) {
+        let t = ss.to(s);
+        self.hint_setup(sc, &ss.pts[t].hintmask, true);
+        let r = |p: P| [myround(p[0], self.round), myround(p[1], self.round)];
+        let (c0, c1, s1) = (r(ss.pts[s].nextcp), r(ss.pts[t].prevcp), r(ss.pts[t].me));
+        let cur = self.current;
+        let vh = cur[0] == c0[0] && c1[1] == s1[1];
+        let hv = cur[1] == c0[1] && c1[0] == s1[0];
+        let (data, op): (Vec<f64>, u8) = if vh {
+            (vec![c0[1] - cur[1], c1[0] - c0[0], c1[1] - c0[1], s1[0] - c1[0]], 30)
+        } else if hv {
+            (vec![c0[0] - cur[0], c1[0] - c0[0], c1[1] - c0[1], s1[1] - c1[1]], 31)
+        } else {
+            (vec![c0[0] - cur[0], c0[1] - cur[1], c1[0] - c0[0], c1[1] - c0[1], s1[0] - c1[0], s1[1] - c1[1]], 8)
+        };
+        match op {
+            30 => {
+                self.current[0] += data[1] + data[3];
+                self.current[1] += data[0] + data[2];
+            }
+            31 => {
+                self.current[0] += data[0] + data[1];
+                self.current[1] += data[2] + data[3];
+            }
+            _ => {
+                self.current[0] += data[0] + data[2] + data[4];
+                self.current[1] += data[1] + data[3] + data[5];
+            }
+        }
+        data.iter().for_each(|v| add_number1(&mut self.gb, *v, false));
+        self.gb.push(op);
+    }
+
+    /// flexto: two splines through OtherSubrs 0 to 2.
+    fn flexto(&mut self, sc: &Sc, ss: &Ss, ps: usize) {
+        let r = |p: P| [myround(p[0], self.round), myround(p[1], self.round)];
+        let ns = ss.next(ps).unwrap_or(ps);
+        let (c0, c1, mid) = (r(ss.pts[ps].nextcp), r(ss.pts[ss.to(ps)].prevcp), r(ss.pts[ss.to(ps)].me));
+        let cur = self.current;
+        let mut offs = [[0.0f64; 2]; 8];
+        if cur[1] == ss.pts[ss.to(ns)].me[1] {
+            offs[0] = [mid[0] - cur[0], 0.0];
+            offs[1] = [c0[0] - mid[0], c0[1] - cur[1]];
+        } else {
+            offs[0] = [0.0, mid[1] - cur[1]];
+            offs[1] = [c0[0] - cur[0], c0[1] - mid[1]];
+        }
+        offs[2] = [c1[0] - c0[0], c1[1] - c0[1]];
+        offs[3] = [mid[0] - c1[0], mid[1] - c1[1]];
+        let (n0, n1, end) = (r(ss.pts[ns].nextcp), r(ss.pts[ss.to(ns)].prevcp), r(ss.pts[ss.to(ns)].me));
+        offs[4] = [n0[0] - mid[0], n0[1] - mid[1]];
+        offs[5] = [n1[0] - n0[0], n1[1] - n0[1]];
+        offs[6] = [end[0] - n1[0], end[1] - n1[1]];
+        offs[7] = end;
+        self.current = end;
+        self.hint_setup(sc, &ss.pts[ss.to(ns)].hintmask, false);
+        self.gb.extend([1 + 139, 10]);
+        (0..7).for_each(|i| {
+            add_number1(&mut self.gb, offs[i][0], self.round);
+            add_number1(&mut self.gb, offs[i][1], self.round);
+            self.gb.extend([21, 2 + 139, 10]);
+        });
+        self.gb.push(50 + 139);
+        add_number1(&mut self.gb, offs[7][0], self.round);
+        add_number1(&mut self.gb, offs[7][1], self.round);
+        self.gb.extend([139, 10]);
+    }
+
+    /// _CvtPsSplineSet.
+    fn splinesets(&mut self, sc: &Sc, sets: &[Ss]) {
+        for orig in sets {
+            let mut spl = orig.ps_approx();
+            spl.reverse();
+            if spl.pts.is_empty() {
+                continue;
+            }
+            if (spl.pts[0].flexx || spl.pts[0].flexy) && spl.pts.len() > 1 {
+                spl.pts.rotate_left(1);
+                spl.lin.rotate_left(1);
+                if spl.pts[0].flexx || spl.pts[0].flexy {
+                    spl.pts[0].flexx = false;
+                    spl.pts[0].flexy = false;
+                }
+            }
+            // splmoveto.
+            self.gi.break_subr(&mut self.gb);
+            self.hint_setup(sc, &spl.pts[0].hintmask.clone(), false);
+            self.moveto_(spl.pts[0].me, false);
+            let mut first: Option<usize> = None;
+            let mut spline = if spl.nspl() > 0 { Some(0) } else { None };
+            while let Some(s) = spline {
+                if first == Some(s) {
+                    break;
+                }
+                if first.is_none() {
+                    first = Some(s);
+                }
+                let to = spl.to(s);
+                if (spl.pts[to].flexx || spl.pts[to].flexy) && (self.noconflicts || spl.pts[to].hintmask.is_none()) {
+                    self.flexto(sc, &spl, s);
+                    spline = spl.next(s);
+                } else if spl.lin[s] && to == 0 && spl.closed {
+                    break;
+                } else if spl.lin[s] {
+                    self.hint_setup(sc, &spl.pts[to].hintmask.clone(), true);
+                    self.moveto_(spl.pts[to].me, true);
+                } else {
+                    self.curveto(sc, &spl, s);
+                }
+                spline = spline.and_then(|s| spl.next(s));
+            }
+            self.gb.push(9);
+        }
+    }
+
+    /// CallTransformedHintSubr.
+    fn transformed_hint_subr(&mut self, base: &Sc, r: &Ref, rsc: &Sc, trans: P) {
+        let Some(hm) = hint_mask_from_ref(r, rsc, trans, base) else { return };
+        let s = self.hint_subr(base, &hm);
+        add_number1(&mut self.gb, s as f64, self.round);
+        add_number1(&mut self.gb, 4.0, self.round);
+        self.gb.push(10);
+    }
+}
+
+/// RSC2PS1.
+fn rsc2ps1(g: &mut Gen1, scs: &[Sc], base: usize, rsc: usize, trans: P) {
+    let wasntconflicted = g.noconflicts;
+    let temp = if base != rsc { copy_transformed(scs, rsc, &[1.0, 0.0, 0.0, 1.0, trans[0], trans[1]], &scs[base], false, 0) } else { scs[rsc].splines.clone() };
+    g.splinesets(&scs[base], &temp);
+    for r in &scs[rsc].refs {
+        let rc = &scs[r.sc];
+        let never = !rc.hconflicts && !rc.vconflicts;
+        if !r.justtranslated() {
+            let mut tt = r.transform;
+            tt[4] += trans[0];
+            tt[5] += trans[1];
+            let temp = copy_transformed(scs, r.sc, &tt, &scs[base], true, 0);
+            if never && !g.noconflicts && r.transform[1] == 0.0 && r.transform[2] == 0.0 {
+                g.transformed_hint_subr(&scs[base], r, rc, trans);
+            }
+            g.splinesets(&scs[base], &temp);
+        } else {
+            let subtrans = [trans[0] + r.transform[4], trans[1] + r.transform[5]];
+            if !g.noconflicts && never {
+                g.transformed_hint_subr(&scs[base], r, rc, trans);
+                g.noconflicts = true;
+            }
+            rsc2ps1(g, scs, base, r.sc, subtrans);
+            g.noconflicts = wasntconflicted;
+        }
+    }
+}
+
+/// A glyph's place in Adobe's standard encoding (`adobe_enc`), -1 if none.
+fn adobe_enc(name: &str) -> i32 {
+    (0..256).find(|&c| crate::agl::standard_encoding(c) == Some(name)).map_or(-1, |c| c as i32)
+}
+
+/// RefFindAdobe: follows single, translated references to a glyph in the
+/// standard encoding.
+fn ref_find_adobe(scs: &[Sc], mut sc: usize, mut t: [f64; 2]) -> (usize, [f64; 2]) {
+    while adobe_enc(&scs[sc].name) == -1 && scs[sc].refs.len() == 1 && scs[sc].splines.is_empty() && scs[sc].refs[0].justtranslated() {
+        let r = &scs[sc].refs[0];
+        t = [t[0] + r.transform[4], t[1] + r.transform[5]];
+        sc = r.sc;
+    }
+    (sc, t)
+}
+
+/// IsSeacable: a glyph of two translated references in the standard
+/// encoding, written as `seac`.
+fn seac(gb: &mut Vec<u8>, scs: &[Sc], i: usize, lsb: f64, round: bool) -> bool {
+    let sc = &scs[i];
+    if sc.refs.is_empty() || !sc.splines.is_empty() || sc.refs.iter().any(|r| !r.justtranslated()) {
+        return false;
+    }
+    let tr = |r: &Ref| [r.transform[4], r.transform[5]];
+    let (mut r1, mut r2): ((usize, [f64; 2]), Option<(usize, [f64; 2])>) = ((sc.refs[0].sc, tr(&sc.refs[0])), sc.refs.get(1).map(|r| (r.sc, tr(r))));
+    if r2.is_none() {
+        let inner = &scs[r1.0];
+        if inner.refs.len() == 2 && inner.splines.is_empty() && adobe_enc(&scs[inner.refs[0].sc].name) != -1 && adobe_enc(&scs[inner.refs[1].sc].name) != -1 {
+            r2 = Some((inner.refs[1].sc, tr(&inner.refs[1])));
+            r1 = (inner.refs[0].sc, tr(&inner.refs[0]));
+        }
+    }
+    let mut is_space = false;
+    if r2.is_none() {
+        r2 = scs.iter().position(|s| s.name == "space").filter(|&s| scs[s].splines.is_empty() && scs[s].refs.is_empty()).map(|s| (s, [0.0, 0.0]));
+        is_space = r2.is_some();
+    } else if sc.refs.len() > 2 {
+        r2 = None;
+    }
+    let Some(mut r2) = r2 else { return false };
+    if !is_space || adobe_enc(&scs[r1.0].name) == -1 {
+        if adobe_enc(&scs[r1.0].name) == -1 {
+            r1 = ref_find_adobe(scs, r1.0, r1.1);
+        }
+        if !is_space && adobe_enc(&scs[r2.0].name) == -1 {
+            r2 = ref_find_adobe(scs, r2.0, r2.1);
+        }
+    }
+    let space_glyph = r2.0;
+    let enc = |r: &(usize, [f64; 2])| if is_space && r.0 == space_glyph && scs[r.0].name == "space" { 32 } else { adobe_enc(&scs[r.0].name) };
+    let moved = |r: &(usize, [f64; 2])| r.1[0] != 0.0 || r.1[1] != 0.0 || scs[r.0].width != sc.width;
+    if enc(&r1) == -1 || enc(&r2) == -1 || (moved(&r1) && moved(&r2)) {
+        return false;
+    }
+    let mut swap = false;
+    if r1.1[0] != 0.0 || r1.1[1] != 0.0 {
+        std::mem::swap(&mut r1, &mut r2);
+        swap = !swap;
+    }
+    let lsb_of = |g: usize| myround(char_bounds(&scs[g]).minx, round);
+    let (l1, l2) = (lsb_of(r1.0), lsb_of(r2.0));
+    if (scs[r1.0].width != sc.width || l1 != lsb) && scs[r2.0].width == sc.width && l2 == lsb && r2.1 == [0.0, 0.0] {
+        std::mem::swap(&mut r1, &mut r2);
+        swap = !swap;
+    }
+    let l1 = lsb_of(r1.0);
+    if scs[r1.0].width != sc.width || l1 != lsb || r1.1 != [0.0, 0.0] {
+        return false;
+    }
+    let b = char_bounds(&scs[r2.0]);
+    let r3 = if sc.refs.len() == 1 {
+        r2
+    } else if swap {
+        ref_find_adobe(scs, sc.refs[0].sc, tr(&sc.refs[0]))
+    } else {
+        ref_find_adobe(scs, sc.refs[1].sc, tr(&sc.refs[1]))
+    };
+    let minx = myround(b.minx, round);
+    [minx, r3.1[0] + minx - lsb, r3.1[1]].iter().for_each(|v| add_number1(gb, *v, round));
+    add_number1(gb, enc(&r1) as f64, round);
+    add_number1(gb, enc(&r2) as f64, round);
+    gb.extend([12, 6]);
+    true
+}
+
+/// SplineChar2PS: the glyph's pieces go into `gi`; true when it is a seac.
+fn splinechar2ps(scs: &mut Vec<Sc>, i: usize, round: bool, iscjk: bool, cid: bool, subrs: &mut Vec<Vec<u8>>, gi: &mut GlyphInfo) -> bool {
+    if needs_subs_pts(&scs[i]) {
+        figure_hint_masks(&mut scs[i]);
+    }
+    let mut hm = None;
+    if !scs[i].splines.is_empty() && !scs[i].vconflicts && !scs[i].hconflicts {
+        hm = scs[i].splines[0].pts[0].hintmask.take();
+    }
+    let sc = scs[i].clone();
+    let mut gb = Vec::new();
+    let lsb = myround(char_bounds(&sc).minx, round);
+    add_number1(&mut gb, lsb, round);
+    add_number1(&mut gb, sc.width as f64, round);
+    gb.push(13);
+    gi.bcnt = -1;
+    let noconflicts = !sc.hconflicts && !sc.vconflicts;
+    let mut wasseac = false;
+    if !cid && seac(&mut gb, scs, i, lsb, round) {
+        wasseac = true;
+    } else {
+        if iscjk {
+            counter_hints1(&mut gb, &sc, lsb, round);
+        }
+        if noconflicts {
+            cvt_ps_hints(&mut gb, &sc, true, round, iscjk, lsb, None);
+            cvt_ps_hints(&mut gb, &sc, false, round, iscjk, lsb, None);
+        }
+    }
+    let mut g = Gen1 { gi, gb, subrs, sublist: Vec::new(), noconflicts, cursub: 0, current: [lsb, 0.0], round, iscjk, lsb };
+    if !wasseac {
+        rsc2ps1(&mut g, scs, i, i, [0.0, 0.0]);
+    }
+    let Gen1 { gi, mut gb, .. } = g;
+    if gi.bcnt == -1 {
+        gi.bcnt = 0;
+        gi.start_next(&mut gb);
+    }
+    gi.break_subr(&mut gb);
+    let n = gi.bcnt.max(0) as usize;
+    let bits: Vec<Bits> = gi.bits.drain(..n.min(gi.bits.len())).collect();
+    gi.glyph_bits.push(bits);
+    gi.bits.clear();
+    gi.bcnt = 0;
+    if let Some(m) = hm {
+        scs[i].splines[0].pts[0].hintmask = Some(m);
+    }
+    wasseac
+}
+
+/// SplineFont2ChrsSubrs (and, `cid`, the CID-keyed form without names):
+/// Type 1 charstrings of `glyphs` (`None` is an empty `.notdef` of
+/// `notdef_width`), adding hint and shared subroutines to `subrs`.
+pub(crate) fn type1(scs: &mut Vec<Sc>, glyphs: &[Option<usize>], subrs: &mut Vec<Vec<u8>>, round: bool, iscjk: bool, cid: bool, notdef_width: i32) -> Vec<Vec<u8>> {
+    let mut gi = GlyphInfo::default();
+    let mut wasseac = Vec::new();
+    glyphs.iter().for_each(|g| {
+        let w = match g {
+            Some(i) => splinechar2ps(scs, *i, round, iscjk, cid, subrs, &mut gi),
+            None => {
+                scs.push(Sc { name: ".notdef".into(), width: notdef_width, splines: Vec::new(), refs: Vec::new(), hstem: Vec::new(), vstem: Vec::new(), hconflicts: false, vconflicts: false, countermasks: Vec::new(), unicode: -1, worth: true, fd: 0, anyflexes: false });
+                let i = scs.len() - 1;
+                let w = splinechar2ps(scs, i, round, iscjk, cid, subrs, &mut gi);
+                scs.pop();
+                w
+            }
+        };
+        wasseac.push(w);
+    });
+    // SetupType1Subrs.
+    let mut scnt = subrs.len() as i32;
+    let call_size = if gi.psubrs.len() as i32 + scnt < 1131 { 3 } else { 6 };
+    gi.psubrs.iter_mut().for_each(|p| {
+        let (c, l) = (p.cnt, p.data.len());
+        p.idx = -1;
+        if c * l > c * call_size + l + 1 {
+            p.idx = scnt;
+            scnt += 1;
+        }
+    });
+    subrs.resize(scnt as usize, Vec::new());
+    gi.psubrs.iter().filter(|p| p.idx != -1).for_each(|p| {
+        let mut d = p.data.clone();
+        d.push(11);
+        subrs[p.idx as usize] = d;
+    });
+    // SetupType1Chrs.
+    gi.glyph_bits
+        .iter()
+        .zip(wasseac)
+        .map(|(bits, seac)| {
+            let mut out = Vec::new();
+            bits.iter().for_each(|b| {
+                out.extend(&b.data);
+                let Some(p) = usize::try_from(b.psub).ok().map(|i| &gi.psubrs[i]) else { return };
+                if p.idx == -1 {
+                    out.extend(&p.data);
+                } else {
+                    let si = p.idx;
+                    if si <= 107 {
+                        out.push((si + 139) as u8);
+                    } else if si <= 1131 {
+                        let v = si - 108;
+                        out.extend([((v >> 8) + 247) as u8, (v & 0xff) as u8]);
+                    } else {
+                        out.push(255);
+                        out.extend(si.to_be_bytes());
+                    }
+                    out.push(10);
+                }
+            });
+            if !seac {
+                out.push(14);
+            }
+            out
+        })
+        .collect()
+}
+
+/// FontForge's standard Subrs 0 to 4: flex, hint replacement.
+pub(crate) fn initial_subrs() -> Vec<Vec<u8>> {
+    vec![vec![3 + 139, 139, 12, 16, 12, 17, 12, 17, 12, 33, 11], vec![139, 1 + 139, 12, 16, 11], vec![139, 2 + 139, 12, 16, 11], vec![11], vec![1 + 139, 3 + 139, 12, 16, 12, 17, 10, 11]]
 }

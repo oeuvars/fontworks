@@ -147,7 +147,7 @@ impl PyLayer {
     }
     fn intersect(&mut self) -> PyResult<()> {
         self.check()?;
-        self.with(|g, q| drop(fontworks_core::ops::intersect(g, q)));
+        self.with(|g, q| fontworks_core::splineutil::splineoverlap::overlap(g, fontworks_core::splineutil::splineoverlap::Overlap::Intersect, q));
         Ok(())
     }
     fn draw(&self, pen: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -329,7 +329,7 @@ impl PyFont {
         self.each_selected(|_, g, q| splineutil::canonical_start(g, q));
     }
     fn intersect(&self) {
-        self.each_selected(|_, g, q| drop(fontworks_core::ops::intersect(g, q)));
+        self.each_selected(|_, g, q| fontworks_core::splineutil::splineoverlap::overlap(g, fontworks_core::splineutil::splineoverlap::Overlap::Intersect, q));
     }
     #[pyo3(signature = (*args, **kw))]
     fn stroke(&self, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {

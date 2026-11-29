@@ -805,7 +805,7 @@ fn g(v: f64) -> String {
 }
 
 /// ctime() of FontForge's GetTime (SOURCE_DATE_EPOCH when set), in UTC.
-fn ctime() -> String {
+pub(crate) fn ctime() -> String {
     let secs = std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
     let days = secs.div_euclid(86400);
     let rem = secs.rem_euclid(86400);

@@ -2,7 +2,7 @@
 //! hook's glyph and context objects, and the pickling internals module.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, Weak};
+use std::sync::Mutex;
 
 use pyo3::exceptions::{PyEnvironmentError, PyTypeError};
 use pyo3::types::PyModule;
@@ -10,18 +10,18 @@ use pyo3::types::PyModule;
 use super::*;
 
 /// Fonts open in this interpreter, for `fontforge.fonts()`.
-pub(crate) static OPEN: Mutex<Vec<Weak<Mutex<State>>>> = Mutex::new(Vec::new());
+/// Every font opened or made, as FontForge's fv_list keeps them until
+/// they are closed.
+pub(crate) static OPEN: Mutex<Vec<Shared>> = Mutex::new(Vec::new());
 static PREFS: Mutex<Option<HashMap<String, Py<PyAny>>>> = Mutex::new(None);
 static HOOKS: Mutex<Option<HashMap<String, Py<PyAny>>>> = Mutex::new(None);
 
 pub(crate) fn register(f: &Shared) {
-    let mut open = OPEN.lock().unwrap();
-    open.retain(|w| w.strong_count() > 0);
-    open.push(Arc::downgrade(f));
+    OPEN.lock().unwrap().push(f.clone());
 }
 
 pub(crate) fn unregister(f: &Shared) {
-    OPEN.lock().unwrap().retain(|w| w.upgrade().is_some_and(|s| !Arc::ptr_eq(&s, f)));
+    OPEN.lock().unwrap().retain(|s| !Arc::ptr_eq(s, f));
 }
 
 fn hook(name: &str) -> Option<Py<PyAny>> {
@@ -227,7 +227,7 @@ pub fn userConfigPath() -> String {
 
 #[pyfunction]
 pub fn fonts(py: Python<'_>) -> PyResult<Py<PyAny>> {
-    let open: Vec<Shared> = OPEN.lock().unwrap().iter().filter_map(Weak::upgrade).collect();
+    let open: Vec<Shared> = OPEN.lock().unwrap().clone();
     let items = open.into_iter().map(|f| Py::new(py, PyFont { f })).collect::<PyResult<Vec<_>>>()?;
     Ok(PyTuple::new(py, items)?.into_any().unbind())
 }

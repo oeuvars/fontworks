@@ -21,11 +21,17 @@ use crate::autowidth::{check_extrema_single_bit, cubic_solve_raw, find_extrema, 
 use crate::font::Glyph;
 use crate::outline::{Contour, Point, PointType};
 
+#[path = "splineoverlap.rs"]
+pub mod splineoverlap;
+
 /// Glyph lib key: per foreground contour, FontForge's type for each point
 /// (0 curve, 1 corner, 2 tangent, 3 hv curve, -1 for control points), as
 /// an SFD gives it. The model's smooth flag cannot tell a tangent from a
 /// curve, and Add Extrema, Simplify and Harmonize treat them differently.
 pub const POINT_TYPES: &str = "com.fontworks.attr.ffPointTypes";
+/// Per foreground contour, the indices of the points an SFD saved as
+/// selected (SaveEditorState).
+pub const POINT_SELECTED: &str = "com.fontworks.attr.ffSelectedPoints";
 
 /// An f32 coordinate as the double FontForge parsed from the same text.
 fn widen(v: f32) -> f64 {
@@ -105,6 +111,8 @@ struct Sp {
     /// `ttfindex == 0xffff`: an order 2 point implied by its controls.
     implied: bool,
     dontinterpolate: bool,
+    /// Remove Overlap's selection: Exclude marks the contours it cuts away.
+    selected: bool,
 }
 
 impl Sp {
@@ -181,24 +189,24 @@ impl Splines {
     /// contours start at their first point, closed ones at their first
     /// on-curve point.
     fn from_contours(contours: &[Contour], order2: bool) -> Splines {
-        Splines::from_marked(contours, order2, &[], false, &[])
+        Splines::from_marked(contours, order2, &[], false, &[], &[])
     }
 
     /// [`from_contours`], with per contour the indices of the points an
     /// order 2 SFD marks as implied, and whether the glyph has TrueType
     /// instructions: then SCDefaultInterpolation marks the other points
     /// TrueType could imply never to be.
-    fn from_marked(contours: &[Contour], order2: bool, implied: &[Vec<usize>], has_code: bool, types: &[Vec<i64>]) -> Splines {
+    fn from_marked(contours: &[Contour], order2: bool, implied: &[Vec<usize>], has_code: bool, types: &[Vec<i64>], selected: &[Vec<usize>]) -> Splines {
         let mut sp = Splines { p: Vec::new(), s: Vec::new(), sets: Vec::new(), order2 };
         contours.iter().enumerate().for_each(|(ci, c)| {
             // Types that no longer fit the points (edited since) are ignored.
             let t = types.get(ci).filter(|t| t.len() == c.points.len() && c.points.iter().zip(t.iter()).all(|(p, t)| if p.on_curve() { *t >= 0 && (*t != 1) == p.smooth } else { *t < 0 }));
-            sp.add_contour(c, implied.get(ci).map_or(&[][..], Vec::as_slice), has_code, t.map(Vec::as_slice));
+            sp.add_contour(c, implied.get(ci).map_or(&[][..], Vec::as_slice), has_code, t.map(Vec::as_slice), selected.get(ci).filter(|v| v.first() == Some(&c.points.len())).map_or(&[][..], |v| &v[1..]));
         });
         sp
     }
 
-    fn add_contour(&mut self, c: &Contour, marks: &[usize], has_code: bool, types: Option<&[i64]>) {
+    fn add_contour(&mut self, c: &Contour, marks: &[usize], has_code: bool, types: Option<&[i64]>, selected: &[usize]) {
         if c.points.is_empty() {
             return;
         }
@@ -242,6 +250,9 @@ impl Splines {
         }
         // The model keeps a smooth flag, not FontForge's point type.
         smooth.into_iter().for_each(|(sp, sm, orig)| {
+            if orig.is_some_and(|i| selected.contains(&i)) {
+                self.p[sp].selected = true;
+            }
             if let (Some(t), Some(i)) = (types, orig) {
                 self.p[sp].pointtype = [Pt::Curve, Pt::Corner, Pt::Tangent, Pt::HvCurve][t[i] as usize & 3];
                 return;
@@ -2330,14 +2341,14 @@ impl Splines {
             }
             let (f, t) = (self.s[sid].from, self.s[sid].to);
             let unit = self.p[t].me.sub(self.p[f].me);
-            let len = unit.norm();
+            let len = unit.x.mul_add(unit.x, unit.y * unit.y).sqrt();
             if len != 0.0 {
                 let mut refigure = false;
                 let unit = Bp::new(unit.x / len, unit.y / len);
                 if !self.p[f].nonextcp {
                     let off = self.p[f].nextcp.sub(self.p[f].me);
-                    let normal = (off.x * unit.y - off.y * unit.x).abs();
-                    let dir = off.x * unit.x + off.y * unit.y;
+                    let normal = off.cross(unit).abs();
+                    let dir = off.dot(unit);
                     if (normal < dir && normal < 1.0 && dir < 0.0) || (normal < 0.5 && dir < -0.5) || (normal < 0.1 && dir > len) {
                         self.p[f].nextcp = self.p[f].me;
                         refigure = true;
@@ -2345,8 +2356,8 @@ impl Splines {
                 }
                 if !self.p[t].noprevcp {
                     let off = self.p[t].me.sub(self.p[t].prevcp);
-                    let normal = (off.x * unit.y - off.y * unit.x).abs();
-                    let dir = off.x * unit.x + off.y * unit.y;
+                    let normal = off.cross(unit).abs();
+                    let dir = off.dot(unit);
                     if (normal < -dir && normal < 1.0 && dir < 0.0) || (normal < 0.5 && dir > -0.5 && dir < 0.0) || (normal < 0.1 && dir > len) {
                         self.p[t].prevcp = self.p[t].me;
                         refigure = true;
@@ -3786,7 +3797,17 @@ fn read_marks(g: &Glyph) -> Vec<Vec<usize>> {
 /// its order 2 points.
 fn glyph_splines(g: &Glyph, order2: bool) -> Splines {
     let has_code = g.instructions.as_ref().is_some_and(|c| !c.is_empty());
-    Splines::from_marked(&g.contours, order2, &read_marks(g), has_code, &read_types(g))
+    Splines::from_marked(&g.contours, order2, &read_marks(g), has_code, &read_types(g), &read_selected(g))
+}
+
+/// The points an SFD saved as selected, per contour: the contour's point
+/// count, then the indices, so a contour edited since is passed over.
+fn read_selected(g: &Glyph) -> Vec<Vec<usize>> {
+    g.lib
+        .get(POINT_SELECTED)
+        .and_then(plist::Value::as_array)
+        .map(|cs| cs.iter().map(|c| c.as_array().map_or(Vec::new(), |v| v.iter().filter_map(plist::Value::as_unsigned_integer).map(|i| i as usize).collect())).collect())
+        .unwrap_or_default()
 }
 
 fn read_types(g: &Glyph) -> Vec<Vec<i64>> {
@@ -3801,6 +3822,7 @@ fn read_types(g: &Glyph) -> Vec<Vec<i64>> {
 /// implied marks in step with the new points.
 fn set_glyph(g: &mut Glyph, sp: &Splines) {
     g.contours = sp.to_contours();
+    g.lib.remove(POINT_SELECTED);
     if g.lib.contains_key(POINT_TYPES) {
         let list = sp.sets.iter().flatten().map(|ss| plist::Value::Array(sp.point_types(*ss).into_iter().map(|t| plist::Value::Integer(t.into())).collect())).collect();
         g.lib.insert(POINT_TYPES.to_string(), plist::Value::Array(list));
@@ -3945,7 +3967,7 @@ pub fn canonical_contours(g: &mut Glyph) {
     if let Some(order) = reorder(&g.contours) {
         g.contours = order.iter().map(|&i| g.contours[i].clone()).collect();
         // Per-contour lib lists follow their contours.
-        for key in [crate::order2::IMPLIED, POINT_TYPES] {
+        for key in [crate::order2::IMPLIED, POINT_TYPES, POINT_SELECTED] {
             if let Some(plist::Value::Array(list)) = g.lib.get(key) {
                 let moved = order.iter().map(|&i| list.get(i).cloned().unwrap_or(plist::Value::Array(Vec::new()))).collect();
                 g.lib.insert(key.to_string(), plist::Value::Array(moved));
@@ -4002,7 +4024,7 @@ pub fn cluster(g: &mut Glyph, all_layers: bool, within: f64, max: f64, order2: b
     extra.iter().for_each(|k| all.extend(g.layers[k].iter().cloned()));
     let fore = g.contours.len();
     let has_code = g.instructions.as_ref().is_some_and(|c| !c.is_empty());
-    let mut sp = Splines::from_marked(&all, order2, &read_marks(g), has_code, &read_types(g));
+    let mut sp = Splines::from_marked(&all, order2, &read_marks(g), has_code, &read_types(g), &read_selected(g));
     if sp.all_points().len() <= 1 {
         return;
     }

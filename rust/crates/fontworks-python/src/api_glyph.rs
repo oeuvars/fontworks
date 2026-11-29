@@ -653,9 +653,7 @@ impl PyGlyph {
             Some(l) => contours_of(&l)?,
             None => self.with(|f, i| f.glyphs[i].background.clone())?,
         };
-        let mut out = Ok(());
-        self.edit(|_, g, q| out = geometry::exclude(g, &other, q))?;
-        out.map_err(err)
+        self.edit(|_, g, q| fontworks_core::splineutil::splineoverlap::exclude(g, &other, q))
     }
     fn selfIntersects(&self) -> PyResult<bool> {
         self.with(|f, i| geometry::self_intersects(&f.glyphs[i].contours))
@@ -969,9 +967,8 @@ impl PyLayer {
     }
     fn exclude(&mut self, other: &Bound<'_, PyAny>) -> PyResult<()> {
         let other = contours_of(other)?;
-        let mut out = Ok(());
-        self.with(|g, q| out = geometry::exclude(g, &other, q));
-        out.map_err(err)
+        self.with(|g, q| fontworks_core::splineutil::splineoverlap::exclude(g, &other, q));
+        Ok(())
     }
     /// Changes stem widths: FontForge's stemControl, as a weight change of
     /// `stem_width_scale` times the measured stem plus `stem_width_add`.
@@ -1938,6 +1935,10 @@ pub fn load_layer(font: &Font, g: &Glyph, li: i64) -> Option<PyLayer> {
     let l = PyLayer::from_core(&c, quadratic(font));
     if let Some(info) = g.lib.get(&key(&format!("points.{li}"))) {
         l.apply_point_info(info);
+    } else if li == 1 {
+        if let Some(sel) = g.lib.get(fontworks_core::splineutil::POINT_SELECTED) {
+            l.apply_selection(sel);
+        }
     }
     Some(l)
 }

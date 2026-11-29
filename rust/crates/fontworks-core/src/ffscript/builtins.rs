@@ -555,16 +555,63 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "Export" => {
-            // The selected glyphs as SVG files (FontForge names them by glyph).
-            let pattern = arg(0).map(s).unwrap_or_else(|| "%n.svg".into());
+            // bExport: Export(format[, pixelsize[, flags]]); the format is
+            // a file name pattern ("%n_%f.xbm") or just its extension.
+            if a.is_empty() || a.len() > 3 {
+                return Err("Wrong number of arguments".into());
+            }
+            let Value::Str(spec) = &a[0] else { return Err("Bad type for argument".into()) };
+            if a.get(1).is_some_and(|v| !matches!(v, Value::Int(_))) || a.get(2).is_some_and(|v| !matches!(v, Value::Int(_))) {
+                return Err("Bad type for argument".into());
+            }
+            let (pattern, ext) = match spec.rfind('.') {
+                Some(p) => (spec.clone(), spec[p + 1..].to_string()),
+                None => (format!("%n_%f.{}", spec.chars().take(4).collect::<String>()), spec.clone()),
+            };
+            let format = ["eps", "fig", "svg", "glif", "pdf", "plate", "xbm", "bmp", "png"].iter().position(|f| f.eq_ignore_ascii_case(&ext)).ok_or("Bad format (first arg must be eps/fig/xbm/bmp/png)")?;
+            if format >= 4 && a.len() < 2 {
+                return Err("Wrong number of arguments".into());
+            }
+            let size = match a.get(1) {
+                Some(Value::Int(v)) => *v,
+                _ => 0,
+            };
             let open = session.font()?;
+            let strike = if format > 4 {
+                // The C's test: a 1-bit strike of that size, or (as it is
+                // written) a strike of another size with that depth.
+                let found = open.font.strikes.keys().copied().find(|p| *p as i64 == size || (*p as i64 != size & 0xffff && (size >> 16) == 1));
+                Some(found.ok_or("No bitmap font matches the specified size")?)
+            } else {
+                None
+            };
+            let slot_key = format!("{}slot", crate::ufo::ATTR_PREFIX);
             for i in selected(open) {
-                let g = &open.font.glyphs[i];
-                let mut one = open.font.clone();
-                one.glyphs = vec![g.clone()];
-                one.reindex();
-                let file = pattern.replace("%n", &g.name).replace("%e", &i.to_string()).replace("%f", &open.font.info.postscript_name);
-                std::fs::write(&file, crate::svgfont::save(&one)).map_err(|e| e.to_string())?;
+                if !open.font.worth_outputting(i) {
+                    continue;
+                }
+                let font = &open.font;
+                let slot = font.glyphs[i].lib.get(&slot_key).and_then(plist::Value::as_signed_integer).unwrap_or(i as i64);
+                let file = crate::cvexport::export_name(&pattern, font, i, slot);
+                let fore = crate::cvexport::Layer::Fore;
+                let good = match format {
+                    0 => std::fs::write(&file, crate::cvexport::eps(font, i, fore, true)).is_ok(),
+                    1 => std::fs::write(&file, crate::cvexport::fig(font, i)).is_ok(),
+                    2 => std::fs::write(&file, crate::svgexport::export(font, i)).is_ok(),
+                    3 => std::fs::write(&file, crate::cvexport::glif(font, i, fore, 3)).is_ok(),
+                    4 => std::fs::write(&file, crate::cvexport::pdf(font, i, fore)).is_ok(),
+                    5 => return Err("Plate export is not available".into()),
+                    _ => match strike.and_then(|p| font.strikes.get(&p)).and_then(|st| st.get(&font.glyphs[i].name)) {
+                        Some(b) => {
+                            let fmt = [crate::cvexport::ImageFormat::Xbm, crate::cvexport::ImageFormat::Bmp, crate::cvexport::ImageFormat::Png][format - 6];
+                            crate::cvexport::export_bitmap(&file, &crate::splinefill::BdfChar::from_bitmap(b), 1, fmt)
+                        }
+                        None => true,
+                    },
+                };
+                if !good {
+                    eprintln!("Save Failed");
+                }
             }
             Ok(Value::Void)
         }
@@ -1159,19 +1206,36 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "BitmapsAvail" | "BitmapsRegen" => {
-            let sizes: Vec<u16> = match arg(0) {
-                Some(Value::Arr(v)) => v.iter().filter_map(|x| x.as_i64().map(|p| p as u16)).collect(),
-                _ => Vec::new(),
+            // Bitmapper: an array of pixel sizes (depth in the upper 16
+            // bits); BitmapsAvail takes a rasterize flag too.
+            let avail = name == "BitmapsAvail";
+            if a.is_empty() || a.len() > if avail { 2 } else { 1 } {
+                return Err("Wrong number of arguments".into());
+            }
+            let Value::Arr(v) = &a[0] else { return Err("Bad type for argument".into()) };
+            let mut sizes = Vec::new();
+            for x in v.iter() {
+                match x {
+                    Value::Int(p) if *p > 2 => sizes.push(if (*p >> 16) == 0 { (*p | 0x10000) as i32 } else { *p as i32 }),
+                    _ => return Err("Bad type of array component".into()),
+                }
+            }
+            let rasterize = match a.get(1) {
+                None => true,
+                Some(Value::Int(r)) => *r != 0,
+                Some(_) => return Err("Bad type for argument".into()),
             };
             let open = session.font()?;
-            if name == "BitmapsAvail" {
-                open.font.strikes.retain(|p, _| sizes.contains(p));
-                sizes.iter().for_each(|p| {
-                    open.font.strikes.entry(*p).or_default();
-                });
+            if avail {
+                crate::bitmapcontrol::figure_bitmaps(&mut open.font, &sizes, rasterize);
             } else {
-                sizes.iter().for_each(|p| drop(open.font.strikes.remove(p)));
+                let sel = selected(open);
+                crate::bitmapcontrol::regen_bitmaps(&mut open.font, &sizes, &sel).map_err(|e| {
+                    eprintln!("{e}");
+                    "Bitmap operation failed".to_string()
+                })?;
             }
+            open.changed = true;
             Ok(Value::Void)
         }
 
@@ -1308,12 +1372,18 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             let (angle, w) = (n(arg(0), -45.0).to_radians(), n(arg(2), 20.0));
             each(session, move |_, g, q| crate::ops::shadow(g, (w * angle.cos()).abs() as f32, -(w * angle.sin()).abs() as f32, q))
         }
-        "RemoveOverlap" => each(session, |_, g, q| crate::ops::remove_overlap(g, q)),
-        "OverlapIntersect" => each(session, |_, g, q| crate::ops::intersect(g, q)),
-        "FindIntersections" => each(session, |_, g, _| {
-            crate::edit::find_intersections(g);
-            Ok(())
-        }),
+        "RemoveOverlap" | "OverlapIntersect" | "FindIntersections" => {
+            use crate::splineutil::splineoverlap::{overlap, Overlap};
+            let ot = match name {
+                "RemoveOverlap" => Overlap::Remove,
+                "OverlapIntersect" => Overlap::Intersect,
+                _ => Overlap::FindInter,
+            };
+            each(session, move |_, g, q| {
+                overlap(g, ot, q);
+                Ok(())
+            })
+        }
         "CanonicalStart" => each(session, |_, g, q| {
             crate::splineutil::canonical_start(g, q);
             Ok(())
