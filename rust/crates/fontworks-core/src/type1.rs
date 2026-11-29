@@ -343,9 +343,11 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
             m.run(code, 0);
             m.finish();
             // seac draws a StandardEncoding base and accent, the accent's
-            // origin at (adx - asb, ady).
+            // origin at (adx - (asb - lsb), ady), lsb being this glyph's
+            // left sidebearing (psread.c).
+            let lsb = m.lsb;
             let components = m.seac.map_or(Vec::new(), |(asb, adx, ady, base, accent)| {
-                [(base, 0.0, 0.0), (accent, adx - asb, ady)]
+                [(base, 0.0, 0.0), (accent, adx - (asb - lsb), ady)]
                     .into_iter()
                     .filter_map(|(code, dx, dy)| Some(Component { base: crate::agl::standard_encoding(code)?.to_string(), transform: [1.0, 0.0, 0.0, 1.0, dx, dy] }))
                     .collect()

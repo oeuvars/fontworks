@@ -187,3 +187,37 @@ The list was built from the font view's menus in `fontforgeexe/fontview.c` (File
 - Git: branch from `main` for each milestone (stack on the previous milestone), Conventional Commits, stage only intended files, no AI attribution or `Co-Authored-By` lines. No worktrees.
 - Leave the C/C++ tree alone until a milestone needs to read it as a reference. Delete it only after M7 and with the user's approval.
 - Report each milestone with what was verified (and how) separately from what was not.
+
+---
+
+## Part 3: M8, the 1:1 engine port, step by step
+
+Started 30 Nov 2026. Done one step at a time in the main session, no sub-agents. Each step ends verified against the oracle, committed and pushed, and ticked here before the next starts.
+
+**Scope.** 1:1 means the engine in `fontforge/` (247,385 lines of C/C++): every scripting builtin, Python attribute and file format behaves as FontForge's does, checked against the oracle. The interface in `fontforgeexe/` and `gdraw/` is replaced by the GPUI app (Parts 1 and 2), not ported line by line.
+
+**Oracle and harnesses** (all under `/tmp/fw`, rebuilt from this repo's C tree if `/tmp` is wiped):
+
+- Oracle: `/tmp/fw/ffbuild/bin/fontforge -lang=py -script x.py` (cmake -G Ninja, `ENABLE_GUI=OFF`, WOFF2 off, Python on; clang/arm64 fuses multiply-adds, so ports use `f64::mul_add` where the C expression fuses).
+- Port: `rust/target/debug/fontworks-app -lang py|ff -script x ARGS`.
+- `python3 /tmp/fw/suite.py [names]`: FontForge's `tests/CMakeLists.txt` suite through the port. Baseline 88 pass, 0 fail, 14 skip.
+- `/tmp/fw/diff/adiff.py FONT…` (font and glyph attributes), `/tmp/fw/diff/diff.py FONT "op"` (outlines after an op), `/tmp/fw/outdiff.py` (stdout of test scripts), `/tmp/fw/sv.py` (SVG export).
+
+**Rules for each step.** Build with `~/.cargo/bin/cargo build -p fontworks-python -p fontworks-app`; one cargo process at a time; run the step's oracle comparison and `suite.py`; commit (Conventional Commits, no AI attribution), push, tick the box.
+
+### Steps
+
+1. [x] Make the interrupted work build. `splinesave.rs` borrow fix, pyo3 `cast`, and the Type 1 reader's `seac` accent offset now adds the glyph's left sidebearing as `psread.c` does (test118 failed once the writer started emitting `seac`). Suite 88/0/14.
+2. [ ] Remove overlap (`splineoverlap.c` → `splineoverlap.rs`, 3,376 lines, wired to `RemoveOverlap`, `glyph.removeOverlap`, `font.removeOverlap`). Verify with `diff.py` on Ambrosia, DejaVuSerif, ItalicHand, Caliban: target 80/80 per font.
+3. [ ] AAT reading (`parsettfatt.c` morx/mort/feat/prop/lcar/opbd → `aat.rs`). Verify DevanagariMT: FontForge has 550 glyphs (with `Out-Of-Range-GID-32000/32001`) and 79 GSUB lookups; lookups, subtables and rules identical.
+4. [ ] CFF and Type 1 writers (`splinesave.c`, `dumppfa.c` → `splinesave.rs`, `cff_write.rs`, `ps_write.rs`, `dumppfa.rs`). Verify: a generated OTF and PFB read back identical to the oracle's on 80/80 glyphs; charstring bytes identical.
+5. [ ] Rasterizer and image export (`splinefill.c`, `freetype.c`, `bvedit.c`, `cvexport.c`, `bitmapcontrol.c`, `gimage` → same names). Verify `glyph.export` PNG/BMP/XBM at pixel sizes and bit depths, and `BitmapsAvail`/`BitmapsRegen` strikes, byte for byte.
+6. [ ] Coordinates from f32 to f64 across the model, so values match FontForge's doubles. Verify the ~1e-4 diffs vanish in `adiff.py` and `diff.py` (Caliban SVG 60/60).
+7. [ ] PostScript autohinter (`stemdb.c`, `autohint.c`): stems, ghosts, diagonals, hint masks and counter masks, written to SFD. Unblocks `addExtrema`'s `only_good_rm`.
+8. [ ] TrueType autoinstructor (`nowakowskittfinstr.c`): `glyph.autoInstr`, `AutoInstr`; instruction bytes identical.
+9. [ ] GX variations (`parsettfvar.c`, `tottfvar.c`, `mm.c`): fvar, gvar, avar, cvar read and write, the MM model and its builtins and SFD records.
+10. [ ] Styles (`scstyles.c`, `effects.c`, `nonlineartrans.c`): embolden, condense/extend, italic, small caps, outline/inline/shadow, nonlinear transforms.
+11. [ ] Clipboard and undo (`cvundoes.c`): copy, cut, paste, paste into, reference copies, width, anchor and feature copies as FontForge keeps them.
+12. [ ] TrueType and OpenType writer parity (`tottf.c`, `tottfgpos.c`, `tottfaat.c`, `ttfspecial.c`): every table FontForge writes, byte for byte on the test fonts; WOFF table bytes (test926).
+13. [ ] Audit every remaining file in `fontforge/` against the port (file, builtin and Python name lists from `scripting.cpp` and `python.cpp`); add a step for each gap found.
+14. [ ] Delete the C/C++ tree once every step above is ticked.
