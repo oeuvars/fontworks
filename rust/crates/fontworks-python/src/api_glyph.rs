@@ -1526,73 +1526,53 @@ pub struct PyPrivate {
     pub f: Shared,
 }
 
-const PRIVATE_LISTS: [&str; 6] = ["BlueValues", "OtherBlues", "StemSnapH", "StemSnapV", "StdHW", "StdVW"];
-
 impl PyPrivate {
-    fn list(ps: &fontworks_core::pshints::PsHints, k: &str) -> Option<Vec<f32>> {
-        Some(match k {
-            "BlueValues" => ps.blue_values.clone(),
-            "OtherBlues" => ps.other_blues.clone(),
-            "StemSnapH" => ps.stem_snap_h.clone(),
-            "StemSnapV" => ps.stem_snap_v.clone(),
-            "StdHW" => ps.stem_snap_h.first().copied().into_iter().collect(),
-            "StdVW" => ps.stem_snap_v.first().copied().into_iter().collect(),
-            _ => return None,
-        })
-    }
     fn keys(&self) -> Vec<String> {
-        let s = self.f.lock().unwrap();
-        let ps = &s.font.info.ps;
-        PRIVATE_LISTS.iter().filter(|k| PyPrivate::list(ps, k).is_some_and(|v| !v.is_empty())).map(|k| k.to_string()).chain(s.font.extra.lib.keys().filter_map(|k| k.strip_prefix(&key("private.")).map(str::to_string))).collect()
+        fontworks_core::psdict::entries(&self.f.lock().unwrap().font).into_iter().map(|(k, _)| k).collect()
     }
 }
 
 #[pymethods]
 impl PyPrivate {
-    fn __getitem__(&self, py: Python<'_>, k: &str) -> PyResult<Py<PyAny>> {
+    /// PyFF_PrivateIndex: a number reads as a float, a bracketed list of
+    /// numbers as a tuple, anything else as its string.
+    fn __getitem__(&self, py: Python<'_>, k: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         crate::check_open(&self.f)?;
+        let k: String = k.extract().map_err(|_| PyTypeError::new_err("Private dictionary index must be a string"))?;
         let s = self.f.lock().unwrap();
-        match PyPrivate::list(&s.font.info.ps, k) {
-            Some(v) if !v.is_empty() => obj(py, PyTuple::new(py, v)?),
-            Some(_) => Err(PyKeyError::new_err(k.to_string())),
-            None => s.font.extra.lib.get(&key(&format!("private.{k}"))).map_or_else(|| Err(PyKeyError::new_err(k.to_string())), |v| to_py(py, v)),
+        let list = fontworks_core::psdict::entries(&s.font);
+        let v = list.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone()).ok_or_else(|| PyTypeError::new_err("No such dictionary entry for specified index"))?;
+        if let Ok(x) = v.trim().parse::<f64>() {
+            return obj(py, x);
         }
+        if let Some(inner) = v.strip_prefix('[') {
+            if let Some(body) = inner.trim_end().strip_suffix(']') {
+                let nums: Option<Vec<f64>> = body.split_whitespace().map(|t| t.parse().ok()).collect();
+                if let Some(nums) = nums {
+                    return obj(py, PyTuple::new(py, nums)?);
+                }
+            }
+        }
+        obj(py, v)
     }
+    /// PyFF_PrivateIndexAssign: strings stay, floats and sequences are
+    /// written with "%g", integers as they are.
     fn __setitem__(&self, k: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {
         crate::check_open(&self.f)?;
-        let mut s = self.f.lock().unwrap();
-        let mut info = s.font.info.clone();
-        let nums = || -> PyResult<Vec<f32>> {
-            match v.extract::<f32>() {
-                Ok(x) => Ok(vec![x]),
-                Err(_) => match v.extract::<String>() {
-                    Ok(t) => fontworks_core::pshints::parse_list(&t).map_err(err),
-                    Err(_) => v.extract(),
-                },
-            }
+        let g = fontworks_core::ffscript::format_g;
+        let text = if let Ok(t) = v.cast::<pyo3::types::PyString>() {
+            t.to_cow()?.into_owned()
+        } else if v.is_instance_of::<pyo3::types::PyFloat>() {
+            g(v.extract::<f64>()?)
+        } else if v.is_instance_of::<pyo3::types::PyInt>() {
+            v.extract::<i64>()?.to_string()
+        } else if let Ok(seq) = v.cast::<pyo3::types::PySequence>() {
+            let items: Vec<String> = (0..seq.len()?).map(|i| seq.get_item(i).and_then(|x| x.extract::<f64>()).map(g)).collect::<PyResult<_>>()?;
+            format!("[{}]", items.join(" "))
+        } else {
+            return Err(PyTypeError::new_err("Assignment value must be string, float, integer or tuple"));
         };
-        match k {
-            "BlueValues" => info.ps.blue_values = nums()?,
-            "OtherBlues" => info.ps.other_blues = nums()?,
-            "StemSnapH" => info.ps.stem_snap_h = nums()?,
-            "StemSnapV" => info.ps.stem_snap_v = nums()?,
-            "StdHW" => {
-                let x = nums()?;
-                info.ps.stem_snap_h.retain(|h| !x.contains(h));
-                x.into_iter().rev().for_each(|h| info.ps.stem_snap_h.insert(0, h));
-            }
-            "StdVW" => {
-                let x = nums()?;
-                info.ps.stem_snap_v.retain(|h| !x.contains(h));
-                x.into_iter().rev().for_each(|h| info.ps.stem_snap_v.insert(0, h));
-            }
-            other => {
-                let val = from_py(v).ok_or_else(|| PyTypeError::new_err("unsupported value"))?;
-                s.font.extra.lib.insert(key(&format!("private.{other}")), val);
-                return Ok(());
-            }
-        }
-        s.font.set_info(info);
+        fontworks_core::psdict::change(&mut self.f.lock().unwrap().font, k, &text);
         Ok(())
     }
     fn __contains__(&self, k: &str) -> bool {
@@ -1608,15 +1588,17 @@ impl PyPrivate {
     fn guess(&self, k: &str) -> PyResult<()> {
         let mut s = self.f.lock().unwrap();
         let measured = fontworks_core::pshints::measure(&s.font);
-        let mut info = s.font.info.clone();
-        match k {
-            "BlueValues" => info.ps.blue_values = measured.blue_values,
-            "OtherBlues" => info.ps.other_blues = measured.other_blues,
-            "StemSnapH" | "StdHW" => info.ps.stem_snap_h = measured.stem_snap_h,
-            "StemSnapV" | "StdVW" => info.ps.stem_snap_v = measured.stem_snap_v,
+        let list = |v: &[f32]| format!("[{}]", v.iter().map(|x| fontworks_core::ffscript::format_g(*x as f64)).collect::<Vec<_>>().join(" "));
+        let value = match k {
+            "BlueValues" => list(&measured.blue_values),
+            "OtherBlues" => list(&measured.other_blues),
+            "StemSnapH" => list(&measured.stem_snap_h),
+            "StemSnapV" => list(&measured.stem_snap_v),
+            "StdHW" => list(&measured.stem_snap_h[..measured.stem_snap_h.len().min(1)]),
+            "StdVW" => list(&measured.stem_snap_v[..measured.stem_snap_v.len().min(1)]),
             other => return Err(PyKeyError::new_err(format!("FontForge cannot guess {other}"))),
-        }
-        s.font.set_info(info);
+        };
+        fontworks_core::psdict::change(&mut s.font, k, &value);
         Ok(())
     }
 }

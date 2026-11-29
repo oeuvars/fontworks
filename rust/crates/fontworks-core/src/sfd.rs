@@ -825,6 +825,21 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         }
         font.reindex();
     }
+    // The Private dictionary in file order: `Key length value` lines.
+    if let Some(at) = lines.iter().take_while(|l| !l.starts_with("BeginChars:")).position(|l| l.starts_with("BeginPrivate:")) {
+        let list: Vec<(String, String)> = lines[at + 1..]
+            .iter()
+            .take_while(|l| !l.starts_with("EndPrivate"))
+            .filter_map(|l| {
+                let (key, rest) = l.split_once(' ')?;
+                let (len, value) = rest.trim_start().split_once(' ').unwrap_or((rest.trim(), ""));
+                let n: usize = len.parse().ok()?;
+                Some((key.to_string(), value.chars().take(n).collect::<String>()))
+            })
+            .collect();
+        let v = list.iter().map(|(k, v)| plist::Value::Array(vec![plist::Value::String(k.clone()), plist::Value::String(v.clone())])).collect();
+        font.extra.lib.insert(format!("{}privatedict", crate::ufo::ATTR_PREFIX), plist::Value::Array(v));
+    }
     // GlyphClass (0 automatic, 1 no class, 2 base, 3 ligature, 4 mark,
     // 5 component) becomes the glyph's OpenType category.
     let class_attr = format!("{}glyphclass", crate::ufo::ATTR_PREFIX);
@@ -1254,10 +1269,14 @@ pub fn write(font: &Font) -> String {
     if let Some(v) = lib_int("macstyle").filter(|v| *v != -1) {
         o += &format!("MacStyle: {v}\n");
     }
-    if !i.ps.blue_values.is_empty() {
-        let arr = |v: &[f32]| v.iter().map(|x| fmt(*x)).collect::<Vec<_>>().join(" ");
-        o += &format!("BeginPrivate: 2\nBlueValues {} [{}]\nStdVW {} [{}]\nEndPrivate\n", arr(&i.ps.blue_values).len() + 2, arr(&i.ps.blue_values), i.ps.stem_snap_v.first().map_or(1, |v| fmt(*v).len() + 2), i.ps.stem_snap_v.first().map_or(String::new(), |v| fmt(*v)));
+    // The Private dictionary, every entry in order (SFDDumpPrivate).
+    let private = crate::psdict::entries(font);
+    if !private.is_empty() {
+        o += &format!("BeginPrivate: {}\n", private.len());
+        private.iter().for_each(|(k, v)| o += &format!("{k} {} {v}\n", v.len()));
+        o += "EndPrivate\n";
     }
+
     if let Some(c) = &font.cid {
         o += &format!("CIDRegistry: {}\nCIDOrdering: {}\nCIDSupplement: {}\n", c.registry, c.ordering, c.supplement);
     }
@@ -1311,10 +1330,12 @@ pub fn write(font: &Font) -> String {
     let ot = crate::sfd_lookups::write(font);
     o += &ot.header;
     o += &format!("BeginChars: {} {}\n", font.glyphs.len(), font.glyphs.len());
+    let slots = crate::encoding::encoding_slots(font);
     font.glyphs.iter().enumerate().for_each(|(gid, g)| {
         let uni = g.unicode().map_or(-1, |c| c as i64);
         let gattr = |k: &str| g.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
-        let slot = gattr("slot").and_then(plist::Value::as_signed_integer).unwrap_or(gid as i64);
+        // The glyph's slot in the font's encoding (EncMap), as written.
+        let slot = slots.get(gid).copied().unwrap_or(gid as i64);
         o += &format!("\nStartChar: {}\nEncoding: {slot} {uni} {gid}\nWidth: {}\n", g.name, fmt(g.advance));
         if let Some(m) = &font.math {
             if let Some(v) = m.italics.get(&g.name) {

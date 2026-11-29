@@ -404,7 +404,16 @@ pub fn lookups(font: &FontRef, names: &[String]) -> Vec<Lookup> {
                         subs.push(Subtable { name: format!("{}-{n}", lnames[i]), context: Some(Context { format: "coverage".into(), rule: chain_rules(&t, names, &lnames).join(";\n"), ..Default::default() }), ..Default::default() });
                     }),
                     // Mark and cursive attachment live in the glyphs' anchors.
-                    Ok(_) => subs.push(Subtable { name: format!("{}-0", lnames[i]), ..Default::default() }),
+                    Ok(other) => {
+                        let n = match &other {
+                            PositionSubtables::MarkToBase(s) => s.len(),
+                            PositionSubtables::MarkToLig(s) => s.len(),
+                            PositionSubtables::MarkToMark(s) => s.len(),
+                            PositionSubtables::Cursive(s) => s.len(),
+                            _ => 1,
+                        };
+                        (0..n).for_each(|n| subs.push(Subtable { name: format!("{}-{n}", lnames[i]), ..Default::default() }));
+                    }
                     Err(_) => {}
                 }
                 lk.subtables = subs;

@@ -222,6 +222,14 @@ pub fn encoding_slots(f: &crate::font::Font) -> Vec<i64> {
             }
             let slot = match (&table, g.unicode()) {
                 (Some(t), Some(c)) => t.iter().position(|x| *x == c).map(|p| p as i64 + 0x20).filter(|_| (c as u32) >= 0x20),
+                // An SFD's own slot stands; a map built from code points (a
+                // binary font's cmap, or a re-encoding) leaves a glyph with
+                // several at the last of them.
+                (None, _) if g.lib.get(&attr).and_then(plist::Value::as_signed_integer).is_some_and(|v| v >= 0 && v < size) => g.lib.get(&attr).and_then(plist::Value::as_signed_integer),
+                (None, Some(c)) => match g.lib.get(&attr).and_then(plist::Value::as_signed_integer).filter(|v| *v >= 0 && *v < size) {
+                    Some(given) => Some(given),
+                    None => g.unicodes.iter().map(|u| *u as i64).filter(|u| *u < size).max().or_else(|| ((c as i64) < size).then_some(c as i64)),
+                },
                 (None, Some(c)) if (c as i64) < size => Some(c as i64),
                 _ => None,
             };

@@ -159,7 +159,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     // Shapers use the legacy `kern` table only when GPOS has no kerning.
     let vkerning = gpos_kerning(&font, &names, true);
     let programs = crate::hinting::Programs::read(&font);
-    let anchors = gpos_anchors(&font, count as usize, info.x_height);
+    let (anchors, anchor_classes) = gpos_anchors(&font, count as usize);
     let (math, base, jstf) = (crate::tables::read_math(&font, &names), crate::tables::read_base(&font), crate::jstf::read(&font, &names));
     let kerning = Some(gpos_kerning(&font, &names, false)).filter(|k| !k.is_empty()).unwrap_or_else(|| legacy_kerning(&font, &names));
     // Embedded strikes (EBDT/EBLC, bdat/bloc). A font with bitmaps and no
@@ -172,6 +172,31 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         return Ok(bitmap_font);
     }
     let layout = crate::ot_read::lookups(&font, &names);
+    let private_bytes = cff_private_bytes(&font);
+    // GDEF mark attachment classes ("MarkClass-N", glyphs in glyph order)
+    // and mark filtering sets ("MarkSet-N", in coverage order).
+    let named = |v: Vec<(String, Vec<String>)>| plist::Value::Array(v.into_iter().map(|(n, g)| plist::Value::Array(vec![plist::Value::String(n), plist::Value::Array(g.into_iter().map(plist::Value::String).collect())])).collect());
+    let gdef_marks = font.gdef().ok().map(|g| {
+        let classes = g.mark_attach_class_def().and_then(|c| c.ok()).map(|cd| {
+            let mut by: std::collections::BTreeMap<u16, Vec<(u32, String)>> = std::collections::BTreeMap::new();
+            cd.iter().filter(|(_, c)| *c != 0).for_each(|(gid, c)| {
+                if let Some(n) = names.get(gid.to_u32() as usize) {
+                    by.entry(c as u16).or_default().push((gid.to_u32(), n.clone()));
+                }
+            });
+            let count = by.keys().max().map_or(0, |m| *m as usize + 1);
+            (1..count).map(|c| {
+                let mut gl = by.remove(&(c as u16)).unwrap_or_default();
+                gl.sort();
+                (format!("MarkClass-{c}"), gl.into_iter().map(|(_, n)| n).collect())
+            }).collect::<Vec<_>>()
+        });
+        let sets = g.mark_glyph_sets_def().and_then(|m| m.ok()).map(|m| {
+            m.coverages().iter().enumerate().map(|(i, c)| (format!("MarkSet-{i}"), c.map(|c| c.iter().filter_map(|g| names.get(g.to_u32() as usize).cloned()).collect()).unwrap_or_default())).collect::<Vec<_>>()
+        });
+        (classes, sets)
+    });
+    let font_ref_classes: Option<std::collections::HashMap<u32, u16>> = font.gdef().ok().and_then(|g| g.glyph_class_def()).and_then(|c| c.ok()).map(|cd| cd.iter().map(|(g, c)| (g.to_u32(), c as u16)).collect());
     // FontForge's full name is the name table's (ID 4).
     let full_name = name(4);
     let pfed = font.table_data(read_fonts::types::Tag::new(b"PfEd")).map(|d| d.as_bytes().to_vec());
@@ -180,11 +205,55 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         font.strikes.insert(s.ppem, s.glyphs.into_iter().map(|(n, _, b)| (n, b)).collect());
     });
     font.vkerning = vkerning;
+    if let Some((classes, sets)) = gdef_marks {
+        if let Some(c) = classes.filter(|c| !c.is_empty()) {
+            font.extra.lib.insert(format!("{}markClasses", crate::ufo::ATTR_PREFIX), named(c));
+        }
+        if let Some(m) = sets.filter(|m| !m.is_empty()) {
+            font.extra.lib.insert(format!("{}markSets", crate::ufo::ATTR_PREFIX), named(m));
+        }
+    }
+    if let Some(b) = &private_bytes {
+        let list = crate::psdict::from_cff_private(b);
+        let v = list.iter().map(|(k, v)| plist::Value::Array(vec![plist::Value::String(k.clone()), plist::Value::String(v.clone())])).collect();
+        font.extra.lib.insert(format!("{}privatedict", crate::ufo::ATTR_PREFIX), plist::Value::Array(v));
+    }
+    // PostScript glyphs that carry hints are manually hinted (psread.c).
+    if font.format == Format::Cff {
+        font.glyphs.iter_mut().filter(|g| !g.stems.is_empty()).for_each(|g| drop(g.lib.insert(format!("{}manualHints", crate::ufo::ATTR_PREFIX), plist::Value::Boolean(true))));
+    }
+    // Every glyph starts with no class; GDEF's classes override it
+    // (parsettf.c, readttfgdef).
+    {
+        let classes: Vec<Option<u16>> = {
+            let gdef = font_ref_classes.as_ref();
+            (0..font.glyphs.len()).map(|i| gdef.and_then(|m| m.get(&(i as u32)).copied())).collect()
+        };
+        let mut cats = font.extra.lib.get("public.openTypeCategories").and_then(|v| v.as_dictionary().cloned()).unwrap_or_default();
+        font.glyphs.iter().zip(&classes).for_each(|(g, c)| {
+            let kind = match c {
+                Some(1) => "base",
+                Some(2) => "ligature",
+                Some(3) => "mark",
+                Some(4) => "component",
+                _ => "unassigned",
+            };
+            if !cats.contains_key(&g.name) {
+                cats.insert(g.name.clone(), plist::Value::String(kind.into()));
+            }
+        });
+        font.extra.lib.insert("public.openTypeCategories".into(), plist::Value::Dictionary(cats));
+    }
     if let Some(full) = full_name {
         font.extra.lib.insert(format!("{}fullname", crate::ufo::ATTR_PREFIX), plist::Value::String(full));
     }
     font.programs = programs;
-    font.glyphs.iter_mut().zip(anchors).for_each(|(g, a)| g.anchors = a);
+    font.glyphs.iter_mut().zip(anchors).for_each(|(g, a)| {
+        g.anchors = a.iter().map(|(a, _)| a.clone()).collect();
+        if a.iter().any(|(_, (k, _))| k != "base" && k != "mark") {
+            crate::font::set_anchor_kinds(g, &a.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>());
+        }
+    });
     if let Some((_, _, fds)) = &cid {
         font.glyphs.iter_mut().zip(fds).for_each(|(g, fd)| g.fd = *fd);
     }
@@ -205,65 +274,141 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
             })
         });
         font.lookups = layout;
+        // Mark and cursive subtables name the anchor classes they hold.
+        let gsub_count = font.lookups.iter().filter(|l| !l.is_gpos()).count();
+        anchor_classes.iter().for_each(|((li, si), names)| {
+            if let Some(st) = font.lookups.get_mut(gsub_count + li).and_then(|l| l.subtables.get_mut(*si)) {
+                st.anchor_classes = names.clone();
+            }
+        });
         crate::lookups::sync(&mut font);
     }
     Ok(font)
 }
 
-/// Anchors from GPOS mark-to-base lookups. GPOS keeps classes, not names,
-/// so each class is named by where its marks attach: `top` when the mark
-/// anchors sit above half the x-height, else `bottom`, numbered on repeats.
-fn gpos_anchors(font: &FontRef, count: usize, x_height: f32) -> Vec<Vec<crate::font::Anchor>> {
-    use read_fonts::tables::gpos::{MarkBasePos, PositionSubtables};
-    let mut out: Vec<Vec<crate::font::Anchor>> = vec![Vec::new(); count];
-    let Ok(gpos) = font.gpos() else { return out };
-    let Ok(lookups) = gpos.lookup_list() else { return out };
-    let mut used: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    lookups.lookups().iter().flatten().for_each(|lookup| {
-        let Ok(PositionSubtables::MarkToBase(subs)) = lookup.subtables() else { return };
-        subs.iter().flatten().for_each(|sub| {
-            let MarkBasePos::Format1(sub) = sub else { return };
-            let (Ok(mcov), Ok(bcov), Ok(marks), Ok(bases)) = (sub.mark_coverage(), sub.base_coverage(), sub.mark_array(), sub.base_array()) else { return };
-            let classes = sub.mark_class_count() as usize;
-            let mark_anchors: Vec<(u32, u16, (f32, f32))> = mcov
-                .iter()
-                .zip(marks.mark_records())
-                .filter_map(|(g, r)| {
-                    let a = r.mark_anchor(marks.offset_data()).ok()?;
-                    Some((g.to_u32(), r.mark_class(), (a.x_coordinate() as f32, a.y_coordinate() as f32)))
-                })
-                .collect();
-            let names: Vec<String> = (0..classes)
-                .map(|c| {
-                    let ys: Vec<f32> = mark_anchors.iter().filter(|m| m.1 as usize == c).map(|m| m.2.1).collect();
-                    let above = ys.is_empty() || ys.iter().sum::<f32>() / ys.len() as f32 >= x_height / 2.0;
-                    let stem = if above { "top" } else { "bottom" };
-                    let n = used.entry(stem.to_string()).or_insert(0);
-                    *n += 1;
-                    if *n == 1 { stem.to_string() } else { format!("{stem}{}", *n - 1) }
-                })
-                .collect();
-            mark_anchors.iter().for_each(|(g, c, (x, y))| {
-                if let (Some(slot), Some(name)) = (out.get_mut(*g as usize), names.get(*c as usize)) {
-                    slot.push(crate::font::Anchor { name: format!("_{name}"), x: *x, y: *y });
-                }
-            });
-            bcov.iter().zip(bases.base_records().iter()).for_each(|(g, rec)| {
-                let Ok(rec) = rec else { return };
-                rec.base_anchors(bases.offset_data()).iter().enumerate().for_each(|(c, a)| {
-                    if let (Some(Ok(a)), Some(slot), Some(name)) = (a, out.get_mut(g.to_u32() as usize), names.get(c)) {
-                        slot.push(crate::font::Anchor { name: name.clone(), x: a.x_coordinate() as f32, y: a.y_coordinate() as f32 });
+/// GPOS attachment as parsettfatt.c reads it: each mark subtable's classes
+/// are "Anchor-N" and each cursive subtable's class "Cursive-N", numbered
+/// across the lookups in order; marks, bases, base marks, ligature
+/// components (with their index) and entry/exit points become anchors of
+/// those classes, each glyph listing its newest first. Also the class
+/// names of each (lookup, subtable).
+type GlyphAnchors = Vec<Vec<(crate::font::Anchor, (String, i64))>>;
+fn gpos_anchors(font: &FontRef, count: usize) -> (GlyphAnchors, std::collections::HashMap<(usize, usize), Vec<String>>) {
+    use read_fonts::tables::gpos::{MarkBasePos, MarkLigPos, MarkMarkPos, PositionSubtables};
+    let mut out: GlyphAnchors = vec![Vec::new(); count];
+    let mut classes_of = std::collections::HashMap::new();
+    let Ok(gpos) = font.gpos() else { return (out, classes_of) };
+    let Ok(lookups) = gpos.lookup_list() else { return (out, classes_of) };
+    let mut counter = 0usize;
+    let xy = |a: &read_fonts::tables::gpos::AnchorTable| (a.x_coordinate() as f32, a.y_coordinate() as f32);
+    let mut put = |out: &mut GlyphAnchors, g: u32, name: &str, kind: &str, lig: i64, p: (f32, f32)| {
+        if let Some(slot) = out.get_mut(g as usize) {
+            let n = if kind == "mark" { format!("_{name}") } else { name.to_string() };
+            slot.insert(0, (crate::font::Anchor { name: n, x: p.0, y: p.1 }, (kind.to_string(), lig)));
+        }
+    };
+    for (li, lookup) in lookups.lookups().iter().enumerate() {
+        let Ok(lookup) = lookup else { continue };
+        let Ok(subs) = lookup.subtables() else { continue };
+        // The mark array is shared by the three mark formats.
+        macro_rules! marks {
+            ($sub:expr, $si:expr, $mcov:expr, $marks:expr, $classes:expr) => {{
+                let names: Vec<String> = (0..$classes).map(|c| format!("Anchor-{}", counter + c)).collect();
+                $mcov.iter().zip($marks.mark_records()).for_each(|(g, r)| {
+                    if let Ok(a) = r.mark_anchor($marks.offset_data()) {
+                        let c = if (r.mark_class() as usize) < $classes { r.mark_class() as usize } else { 0 };
+                        put(&mut out, g.to_u32(), &names[c], "mark", -1, xy(&a));
                     }
                 });
-            });
-        });
-    });
-    out
+                classes_of.insert((li, $si), names.clone());
+                counter += $classes;
+                names
+            }};
+        }
+        match subs {
+            PositionSubtables::MarkToBase(subs) => subs.iter().enumerate().for_each(|(si, sub)| {
+                let Ok(MarkBasePos::Format1(sub)) = sub else { return };
+                let (Ok(mcov), Ok(bcov), Ok(marks), Ok(bases)) = (sub.mark_coverage(), sub.base_coverage(), sub.mark_array(), sub.base_array()) else { return };
+                let names = marks!(sub, si, mcov, marks, sub.mark_class_count() as usize);
+                bcov.iter().zip(bases.base_records().iter()).for_each(|(g, rec)| {
+                    let Ok(rec) = rec else { return };
+                    rec.base_anchors(bases.offset_data()).iter().enumerate().for_each(|(c, a)| {
+                        if let (Some(Ok(a)), Some(name)) = (a, names.get(c)) {
+                            put(&mut out, g.to_u32(), name, "base", -1, xy(&a));
+                        }
+                    });
+                });
+            }),
+            PositionSubtables::MarkToMark(subs) => subs.iter().enumerate().for_each(|(si, sub)| {
+                let Ok(MarkMarkPos::Format1(sub)) = sub else { return };
+                let (Ok(mcov), Ok(bcov), Ok(marks), Ok(bases)) = (sub.mark1_coverage(), sub.mark2_coverage(), sub.mark1_array(), sub.mark2_array()) else { return };
+                let names = marks!(sub, si, mcov, marks, sub.mark_class_count() as usize);
+                bcov.iter().zip(bases.mark2_records().iter()).for_each(|(g, rec)| {
+                    let Ok(rec) = rec else { return };
+                    rec.mark2_anchors(bases.offset_data()).iter().enumerate().for_each(|(c, a)| {
+                        if let (Some(Ok(a)), Some(name)) = (a, names.get(c)) {
+                            put(&mut out, g.to_u32(), name, "basemark", -1, xy(&a));
+                        }
+                    });
+                });
+            }),
+            PositionSubtables::MarkToLig(subs) => subs.iter().enumerate().for_each(|(si, sub)| {
+                let Ok(MarkLigPos::Format1(sub)) = sub else { return };
+                let (Ok(mcov), Ok(lcov), Ok(marks), Ok(ligs)) = (sub.mark_coverage(), sub.ligature_coverage(), sub.mark_array(), sub.ligature_array()) else { return };
+                let names = marks!(sub, si, mcov, marks, sub.mark_class_count() as usize);
+                lcov.iter().zip(ligs.ligature_attaches().iter()).for_each(|(g, att)| {
+                    let Ok(att) = att else { return };
+                    att.component_records().iter().enumerate().for_each(|(k, rec)| {
+                        let Ok(rec) = rec else { return };
+                        rec.ligature_anchors(att.offset_data()).iter().enumerate().for_each(|(c, a)| {
+                            if let (Some(Ok(a)), Some(name)) = (a, names.get(c)) {
+                                put(&mut out, g.to_u32(), name, "ligature", k as i64, xy(&a));
+                            }
+                        });
+                    });
+                });
+            }),
+            PositionSubtables::Cursive(subs) => subs.iter().enumerate().for_each(|(si, sub)| {
+                let Ok(read_fonts::tables::gpos::CursivePos::Format1(sub)) = sub else { return };
+                let Ok(cov) = sub.coverage() else { return };
+                let name = format!("Cursive-{counter}");
+                counter += 1;
+                classes_of.insert((li, si), vec![name.clone()]);
+                cov.iter().zip(sub.entry_exit_record()).for_each(|(g, r)| {
+                    if let Some(Ok(a)) = r.entry_anchor(sub.offset_data()) {
+                        put(&mut out, g.to_u32(), &name, "entry", -1, xy(&a));
+                    }
+                    if let Some(Ok(a)) = r.exit_anchor(sub.offset_data()) {
+                        put(&mut out, g.to_u32(), &name, "exit", -1, xy(&a));
+                    }
+                });
+            }),
+            _ => {}
+        }
+    }
+    (out, classes_of)
 }
 
 /// Blue zones and stem snaps from a CFF font's Private DICT; for a
 /// CID-keyed font, the first font dict's. StdHW and StdVW stand in where a
 /// font has no snap lists.
+/// The CFF Private DICT's bytes (the first font dict's for CID fonts).
+fn cff_private_bytes(font: &FontRef) -> Option<Vec<u8>> {
+    use read_fonts::FontRead;
+    use read_fonts::ps::cff::dict::{Entry, entries};
+    let data = font.table_data(read_fonts::types::Tag::new(b"CFF "))?;
+    let bytes = data.as_bytes();
+    let cff = read_fonts::ps::cff::v1::Cff::read(data).ok()?;
+    let top = cff.top_dicts().get(0)?;
+    let range = |dict: &[u8]| entries(dict, None).flatten().find_map(|e| if let Entry::PrivateDictRange(r) = e { Some(r) } else { None });
+    let range = range(top).or_else(|| {
+        let at = entries(top, None).flatten().find_map(|e| if let Entry::FdArrayOffset(o) = e { Some(o) } else { None })?;
+        let fds = read_fonts::ps::cff::index::Index1::read(read_fonts::FontData::new(bytes.get(at..)?)).ok()?;
+        range(fds.get(0)?)
+    })?;
+    bytes.get(range).map(<[u8]>::to_vec)
+}
+
 fn cff_private(font: &FontRef) -> Option<crate::pshints::PsHints> {
     use read_fonts::FontRead;
     use read_fonts::ps::cff::dict::{Entry, entries};
@@ -531,11 +676,15 @@ fn cff_stems(font: &FontRef, count: u32) -> Option<Vec<crate::pshints::Stems>> {
         fn curve_to(&mut self, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed, _: Fixed) {}
         fn close(&mut self) {}
         // read-fonts passes both edges of the stem, not position and width.
+        // A negative width (a ghost such as 21 -21) is kept with its start at
+        // the far edge, so it reads back as FontForge reports it.
         fn hstem(&mut self, lo: Fixed, hi: Fixed) {
-            self.0.add(true, lo.to_f32(), hi.to_f32() - lo.to_f32());
+            let w = hi.to_f32() - lo.to_f32();
+            self.0.add(true, if w < 0.0 { hi.to_f32() } else { lo.to_f32() }, w);
         }
         fn vstem(&mut self, lo: Fixed, hi: Fixed) {
-            self.0.add(false, lo.to_f32(), hi.to_f32() - lo.to_f32());
+            let w = hi.to_f32() - lo.to_f32();
+            self.0.add(false, if w < 0.0 { hi.to_f32() } else { lo.to_f32() }, w);
         }
     }
     let data = font.table_data(read_fonts::types::Tag::new(b"CFF "))?;

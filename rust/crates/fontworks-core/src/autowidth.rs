@@ -25,16 +25,16 @@ use crate::outline::PathEl;
 // ------------------------------------------------------------ numerics
 
 /// C's `rint` in the default rounding mode.
-fn rint(v: f64) -> f64 {
+pub(crate) fn rint(v: f64) -> f64 {
     v.round_ties_even()
 }
 
 const RE_NEAR_ZERO: f64 = 0.00000001;
 const RE_FACTOR: f64 = 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0 * 2.0;
-const D_RE_FACTOR: f64 = RE_FACTOR;
+pub(crate) const D_RE_FACTOR: f64 = RE_FACTOR;
 const NOTREACHED: f64 = -9999.0;
 
-fn real_near(a: f64, b: f64) -> bool {
+pub(crate) fn real_near(a: f64, b: f64) -> bool {
     let d = a - b;
     if a == 0.0 {
         return b > -1e-8 && b < 1e-8;
@@ -45,7 +45,7 @@ fn real_near(a: f64, b: f64) -> bool {
     d > -1e-6 && d < 1e-6
 }
 
-fn real_approx(a: f64, b: f64) -> bool {
+pub(crate) fn real_approx(a: f64, b: f64) -> bool {
     if a == 0.0 {
         b < 0.0001 && b > -0.0001
     } else if b == 0.0 {
@@ -57,7 +57,7 @@ fn real_approx(a: f64, b: f64) -> bool {
 }
 
 /// `Within4RoundingErrors` and `Within16RoundingErrors`.
-fn within_rounding(v1: f64, v2: f64, errors: f64) -> bool {
+pub(crate) fn within_rounding(v1: f64, v2: f64, errors: f64) -> bool {
     let temp = v1 * v2;
     if temp < 0.0 {
         return false;
@@ -94,28 +94,28 @@ type P = [f64; 2];
 
 /// One coordinate of a spline: `((a t + b) t + c) t + d`.
 #[derive(Clone, Copy, Debug, Default)]
-struct Spline1 {
-    a: f64,
-    b: f64,
-    c: f64,
-    d: f64,
+pub(crate) struct Spline1 {
+    pub(crate) a: f64,
+    pub(crate) b: f64,
+    pub(crate) c: f64,
+    pub(crate) d: f64,
 }
 
 impl Spline1 {
     /// Horner's rule with each step fused, as clang contracts the C.
-    fn at(&self, t: f64) -> f64 {
+    pub(crate) fn at(&self, t: f64) -> f64 {
         self.a.mul_add(t, self.b).mul_add(t, self.c).mul_add(t, self.d)
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Spline {
-    from: P,
-    next: P,
-    prev: P,
-    to: P,
-    s: [Spline1; 2],
-    known_linear: bool,
+pub(crate) struct Spline {
+    pub(crate) from: P,
+    pub(crate) next: P,
+    pub(crate) prev: P,
+    pub(crate) to: P,
+    pub(crate) s: [Spline1; 2],
+    pub(crate) known_linear: bool,
 }
 
 impl Spline {
@@ -124,7 +124,7 @@ impl Spline {
     }
 
     /// `SplineRefigure3`, then `SplineIsLinear`.
-    fn cubic(from: P, next: P, prev: P, to: P) -> Spline {
+    pub(crate) fn cubic(from: P, next: P, prev: P, to: P) -> Spline {
         let no_cps = next == from && prev == to;
         let s = [0, 1].map(|k| {
             if no_cps {
@@ -147,7 +147,7 @@ impl Spline {
 
     /// `SplineRefigure2`: a quadratic spline, its one control point standing
     /// for both. A control on an end point makes it a line.
-    fn quad(from: P, cp: P, to: P) -> Spline {
+    pub(crate) fn quad(from: P, cp: P, to: P) -> Spline {
         if cp == from || cp == to {
             return Spline::line(from, to);
         }
@@ -210,7 +210,7 @@ impl Spline {
     }
 }
 
-fn check_extrema_single_bit(sp: &Spline1, t: f64, othert: f64) -> f64 {
+pub(crate) fn check_extrema_single_bit(sp: &Spline1, t: f64, othert: f64) -> f64 {
     if !(0.0..=1.0).contains(&t) {
         return t;
     }
@@ -238,7 +238,7 @@ fn check_extrema_single_bit(sp: &Spline1, t: f64, othert: f64) -> f64 {
 }
 
 /// `SplineFindExtrema`: the extrema in (0, 1), the smaller first, -1 for none.
-fn find_extrema(sp: &Spline1) -> (f64, f64) {
+pub(crate) fn find_extrema(sp: &Spline1) -> (f64, f64) {
     let (mut t1, mut t2) = (-1.0, -1.0);
     if sp.a != 0.0 {
         let disc = (4.0 * sp.b).mul_add(sp.b, -(12.0 * sp.a * sp.c));
@@ -346,7 +346,7 @@ fn find_extrema_2d(sp: &Spline) -> Vec<f64> {
 }
 
 /// `_CubicSolve`: the real roots of `sp(t) = sought`, -999999 for none.
-fn cubic_solve_raw(sp: &Spline1, sought: f64) -> Option<[f64; 3]> {
+pub(crate) fn cubic_solve_raw(sp: &Spline1, sought: f64) -> Option<[f64; 3]> {
     let (sa, sb, sc, sd) = (sp.a, sp.b, sp.c, sp.d - sought);
     let mut ts = [-999999.0; 3];
     if sd == 0.0 && sa != 0.0 {
@@ -415,7 +415,7 @@ fn cubic_solve_raw(sp: &Spline1, sought: f64) -> Option<[f64; 3]> {
 }
 
 /// `CubicSolve`: roots in [0, 1], sorted, -1 for none.
-fn cubic_solve(sp: &Spline1, sought: f64) -> [f64; 3] {
+pub(crate) fn cubic_solve(sp: &Spline1, sought: f64) -> [f64; 3] {
     let mut ts = [-1.0; 3];
     let Some(raw) = cubic_solve_raw(sp, sought) else { return ts };
     let mut j = 0;
@@ -436,14 +436,14 @@ fn cubic_solve(sp: &Spline1, sought: f64) -> [f64; 3] {
 }
 
 /// `SplineSolve`: a root in [tmin, tmax], or -1.
-fn spline_solve(sp: &Spline1, tmin: f64, tmax: f64, sought: f64) -> f64 {
+pub(crate) fn spline_solve(sp: &Spline1, tmin: f64, tmax: f64, sought: f64) -> f64 {
     let ts = cubic_solve(sp, sought);
     let (lo, hi) = if tmax < tmin { (tmax, tmin) } else { (tmin, tmax) };
     ts.into_iter().find(|t| *t >= lo && *t <= hi).unwrap_or(-1.0)
 }
 
 /// `IterateSplineSolve`: bisection on a monotonic stretch.
-fn iterate_spline_solve(sp: &Spline1, tmin: f64, tmax: f64, sought: f64) -> f64 {
+pub(crate) fn iterate_spline_solve(sp: &Spline1, tmin: f64, tmax: f64, sought: f64) -> f64 {
     let (mut tmin, mut tmax) = if tmin > tmax { (tmax, tmin) } else { (tmin, tmax) };
     let temp = Spline1 { d: sp.d - sought, ..*sp };
     if temp.a == 0.0 && temp.b == 0.0 && temp.c != 0.0 {

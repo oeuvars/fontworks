@@ -1738,39 +1738,38 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             g.stems = Default::default();
             Ok(())
         }),
+        // The Private dictionary, entry by entry (psdict).
         "ClearPrivateEntry" | "ChangePrivateEntry" | "HasPrivateEntry" | "GetPrivateEntry" | "PrivateGuess" => {
             let key = arg(0).map(s).unwrap_or_default();
             let open = session.font()?;
-            let mut info = open.font.info.clone();
-            let list = |v: &[f32]| format!("[{}]", v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "));
-            let field: Option<&mut Vec<f32>> = match key.as_str() {
-                "BlueValues" => Some(&mut info.ps.blue_values),
-                "OtherBlues" => Some(&mut info.ps.other_blues),
-                "StemSnapH" | "StdHW" => Some(&mut info.ps.stem_snap_h),
-                "StemSnapV" | "StdVW" => Some(&mut info.ps.stem_snap_v),
-                _ => None,
-            };
-            let out = match (name, field) {
-                ("GetPrivateEntry", Some(v)) => Value::Str(list(v)),
-                ("HasPrivateEntry", Some(v)) => Value::Int(!v.is_empty() as i64),
-                ("ClearPrivateEntry", Some(v)) => {
-                    v.clear();
+            let current = crate::psdict::entries(&open.font).into_iter().find(|(k, _)| *k == key).map(|(_, v)| v);
+            Ok(match name {
+                "GetPrivateEntry" => Value::Str(current.unwrap_or_default()),
+                "HasPrivateEntry" => Value::Int(current.is_some() as i64),
+                "ClearPrivateEntry" => {
+                    crate::psdict::remove(&mut open.font, &key);
                     Value::Void
                 }
-                ("ChangePrivateEntry", Some(v)) => {
-                    *v = crate::pshints::parse_list(&arg(1).map(s).unwrap_or_default())?;
+                "ChangePrivateEntry" => {
+                    crate::psdict::change(&mut open.font, &key, &arg(1).map(s).unwrap_or_default());
                     Value::Void
                 }
-                ("PrivateGuess", _) => {
-                    info.ps = crate::pshints::measure(&open.font);
+                _ => {
+                    let m = crate::pshints::measure(&open.font);
+                    let list = |v: &[f32]| format!("[{}]", v.iter().map(|x| super::format_g(*x as f64)).collect::<Vec<_>>().join(" "));
+                    let value = match key.as_str() {
+                        "BlueValues" => list(&m.blue_values),
+                        "OtherBlues" => list(&m.other_blues),
+                        "StemSnapH" => list(&m.stem_snap_h),
+                        "StemSnapV" => list(&m.stem_snap_v),
+                        "StdHW" => list(&m.stem_snap_h[..m.stem_snap_h.len().min(1)]),
+                        "StdVW" => list(&m.stem_snap_v[..m.stem_snap_v.len().min(1)]),
+                        _ => return Ok(Value::Void),
+                    };
+                    crate::psdict::change(&mut open.font, &key, &value);
                     Value::Void
                 }
-                ("GetPrivateEntry", None) => Value::Str(String::new()),
-                ("HasPrivateEntry", None) => Value::Int(0),
-                _ => Value::Void,
-            };
-            open.font.set_info(info);
-            Ok(out)
+            })
         }
         "AutoInstr" => {
             let open = session.font()?;
