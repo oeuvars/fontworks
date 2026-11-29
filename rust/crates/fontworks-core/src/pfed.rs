@@ -17,6 +17,8 @@ use crate::outline::{Contour, Point, PointType, infer_smooth};
 /// `ttf_flag_pfed_layers`, which writes every layer beside the foreground.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Flags {
+    /// Leave out the FFTM timestamp table (fm_flag_nofftm).
+    pub no_fftm: bool,
     pub comments: bool,
     pub colors: bool,
     pub lookups: bool,

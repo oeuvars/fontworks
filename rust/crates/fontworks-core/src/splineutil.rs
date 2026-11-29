@@ -237,6 +237,15 @@ impl Splines {
             }
         }
         self.sets.push(Some(Ss { first, last: if closed { first } else { last } }));
+        // FontForge saves an order 2 point that TrueType could imply as
+        // implied (SSTtfNumberPoints); the model keeps it as a point.
+        if self.order2 {
+            self.each_point(self.sets.len() - 1, |sp, me| {
+                if me.sp_interpolate(sp) {
+                    me.p[sp].implied = true;
+                }
+            });
+        }
     }
 
     /// One segment of a contour, with the control points before its end.
@@ -2496,6 +2505,7 @@ impl Splines {
         }
         let new = self.p[from].next.unwrap();
         let good = (1..fp.len()).rev().all(|i| self.near_point(new, fp[i].p, err) != -1.0);
+        if std::env::var_os("FWTRACE").is_some() { eprintln!("TRACE between ({},{})-({},{}) good={good}", self.p[from].me.x, self.p[from].me.y, self.p[to].me.x, self.p[to].me.y); }
         if good {
             if !self.is_linear_make(new) {
                 self.categorize(from);
@@ -2615,7 +2625,10 @@ impl Splines {
                 changed1 = self.spline2_interpolate(mid, err);
             }
         }
-        self.remove_mid_maybe_inner(mid, flags, err, lenmax2) || changed1
+        let me0 = self.p[mid].me;
+        let r = self.remove_mid_maybe_inner(mid, flags, err, lenmax2);
+        if std::env::var_os("FWTRACE").is_some() { eprintln!("TRACE mid ({},{}) interp={changed1} removed={r}", me0.x, me0.y); }
+        r || changed1
     }
 
     /// Calls `f` on each spline of a set, from its first point's.
@@ -3865,4 +3878,29 @@ pub fn cluster(layers: &mut [&mut Vec<Contour>], stems: Option<&mut crate::pshin
         let n = l.len();
         **l = out.by_ref().take(n).collect();
     });
+}
+
+/// SplinePointListSimplify on each contour alone, as the Python contour
+/// calls it: no singleton removal, extrema clean-up or point retyping.
+pub fn simplify_contour(contours: &mut Vec<Contour>, smpl: &Simplify, order2: bool) {
+    run(contours, order2, |sp| (0..sp.sets.len()).for_each(|si| sp.point_list_simplify(si, smpl, None)));
+}
+
+/// SPLNearlyHvCps: controls within `err` of horizontal or vertical
+/// become so.
+pub fn nearly_hv_cps(contours: &mut Vec<Contour>, err: f64, order2: bool) {
+    run(contours, order2, |sp| (0..sp.sets.len()).for_each(|si| sp.nearly_hv_cps(si, err)));
+}
+
+/// SPLNearlyHvLines: lines within `err` of horizontal or vertical
+/// become so.
+pub fn nearly_hv_lines(contours: &mut Vec<Contour>, err: f64, order2: bool) {
+    run(contours, order2, |sp| (0..sp.sets.len()).for_each(|si| sp.nearly_hv_lines(si, err)));
+}
+
+/// SPLNearlyLines: curves within `err` of their chord become lines.
+pub fn nearly_lines(contours: &mut Vec<Contour>, err: f64, order2: bool) -> bool {
+    let mut changed = false;
+    run(contours, order2, |sp| (0..sp.sets.len()).for_each(|si| changed |= sp.nearly_lines(si, err)));
+    changed
 }

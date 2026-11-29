@@ -41,7 +41,15 @@ fn nums(s: &str) -> Vec<f32> {
 /// when its last point lands on its first; FontForge writes the start
 /// point again instead of a close command.
 fn splines(lines: &[&str], quadratic: bool) -> Vec<Contour> {
+    splines_marked(lines, quadratic).0
+}
+
+/// [`splines`], with per contour the indices of the on-curve points an
+/// order2 file marks as implied (flag 0x80: no TrueType point number).
+fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usize>>) {
     let mut contours: Vec<Contour> = Vec::new();
+    let mut implied: Vec<Vec<usize>> = Vec::new();
+    let mut marks: Vec<usize> = Vec::new();
     let mut current: Vec<Point> = Vec::new();
     let finish = |pts: &mut Vec<Point>, out: &mut Vec<Contour>| {
         if pts.is_empty() {
@@ -63,9 +71,18 @@ fn splines(lines: &[&str], quadratic: bool) -> Vec<Contour> {
         // Point type in the low bits of the flags: 0 curve, 1 corner, 2 tangent.
         let flags: u32 = parts.get(op_at + 1).and_then(|f| f.split(',').next()?.parse().ok()).unwrap_or(1);
         let smooth = flags & 3 != 1;
+        // The closing point of a contour is its first again: its mark is the first's.
+        let closing = parts[op_at] != "m" && current.first().is_some_and(|f| v.len() >= 2 && (f.x - v[v.len() - 2]).abs() < 0.01 && (f.y - v[v.len() - 1]).abs() < 0.01);
+        if quadratic && flags & 0x80 != 0 && parts[op_at] != "m" && !closing {
+            marks.push(current.len() + if parts[op_at] == "c" { 1 } else { 0 });
+        }
         match (parts[op_at], v.len()) {
             ("m", 2..) => {
                 finish(&mut current, &mut contours);
+                implied.push(std::mem::take(&mut marks));
+                if quadratic && flags & 0x80 != 0 {
+                    marks.push(0);
+                }
                 current.push(Point { x: v[0], y: v[1], typ: PointType::Move, smooth });
             }
             ("l", 2..) => current.push(Point { x: v[0], y: v[1], typ: PointType::Line, smooth }),
@@ -88,7 +105,10 @@ fn splines(lines: &[&str], quadratic: bool) -> Vec<Contour> {
         }
     });
     finish(&mut current, &mut contours);
-    contours
+    implied.push(marks);
+    // The first entry belongs to the contour before the first `m`.
+    implied.remove(0);
+    (contours, implied)
 }
 
 /// Reads an `.sfd` file.
@@ -586,7 +606,15 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                 others.entry(layer).or_default().push(l);
             }
         });
-        raw.glyph.contours = splines(&fore, quadratic);
+        let (contours, implied) = splines_marked(&fore, quadratic);
+        raw.glyph.contours = contours;
+        if implied.iter().any(|m| !m.is_empty()) {
+            let list = implied.iter().map(|m| plist::Value::Array(m.iter().map(|&i| plist::Value::Integer((i as u64).into())).collect())).collect();
+            raw.glyph.lib.insert(crate::order2::IMPLIED.to_string(), plist::Value::Array(list));
+        }
+        if !quadratic && !raw.glyph.contours.is_empty() && renumbered_on_load(text, block) {
+            raw.glyph.lib.insert(crate::order2::RENUMBERED.to_string(), plist::Value::Boolean(true));
+        }
         others.iter().for_each(|(li, ls)| {
             let c = splines(ls, quadratic);
             if *li == 0 {
@@ -824,6 +852,56 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
             }
         }
         font.reindex();
+    }
+    // TrueType tables kept in the file (SFDGetTtfTable, SFDGetShortTable,
+    // SFDGetTtTable): fpgm, prep, cvt and maxp are the font's programs;
+    // any other is a table saved to be written out as it is.
+    {
+        let head: Vec<&str> = lines.iter().take_while(|l| !l.starts_with("BeginChars:")).copied().collect();
+        let mut tables: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut k = 0;
+        while k < head.len() {
+            let l = head[k];
+            let tag_of = |r: &str| -> String { r.chars().take(4).collect() };
+            if let Some(r) = l.strip_prefix("TtTable: ") {
+                let tag = tag_of(r);
+                let body: Vec<&str> = head[k + 1..].iter().take_while(|x| !x.starts_with("EndTTInstrs")).copied().collect();
+                k += body.len() + 1;
+                if let Ok(code) = crate::hinting::ff_parse(&body.join("\n"), &[]) {
+                    tables.push((tag, code));
+                }
+            } else if let Some(r) = l.strip_prefix("ShortTable: ") {
+                let tag = tag_of(r);
+                let body: Vec<&str> = head[k + 1..].iter().take_while(|x| !x.starts_with("EndShort")).copied().collect();
+                k += body.len() + 1;
+                let words: Vec<u8> = body.iter().filter_map(|x| x.split_whitespace().next()?.parse::<i32>().ok()).flat_map(|n| (n as i16).to_be_bytes()).collect();
+                tables.push((tag, words));
+            } else if let Some(r) = l.strip_prefix("TtfTable: ") {
+                let tag = tag_of(r);
+                let len: usize = r[4.min(r.len())..].trim().parse().unwrap_or(0);
+                let body: Vec<&str> = head[k + 1..].iter().take_while(|x| !x.starts_with("EndTtf")).copied().collect();
+                k += body.len() + 1;
+                let mut data = decode85(&body.iter().map(|x| x.trim()).collect::<String>());
+                data.truncate(len);
+                tables.push((tag, data));
+            }
+            k += 1;
+        }
+        let get = |t: &str| tables.iter().find(|(n, _)| n == t).map(|(_, d)| d.clone());
+        if get("fpgm").is_some() || get("prep").is_some() || get("cvt ").is_some() {
+            let maxp = get("maxp").unwrap_or_default();
+            let word = |at: usize| maxp.get(at..at + 2).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+            font.programs = Some(crate::hinting::Programs {
+                fpgm: get("fpgm").unwrap_or_default(),
+                prep: get("prep").unwrap_or_default(),
+                cvt: get("cvt ").unwrap_or_default().chunks(2).filter(|c| c.len() == 2).map(|c| i16::from_be_bytes([c[0], c[1]])).collect(),
+                limits: [word(14), word(16), word(18), word(20), word(22), word(24)],
+            });
+        }
+        if let Some(m) = get("maxp") {
+            font.extra.lib.insert(format!("{}ttf.maxp", crate::ufo::ATTR_PREFIX), plist::Value::Data(m));
+        }
+        tables.into_iter().filter(|(t, _)| !["fpgm", "prep", "cvt ", "maxp"].contains(&t.as_str())).for_each(|(t, d)| drop(font.extra.tables.insert(t, d)));
     }
     // The Private dictionary in file order: `Key length value` lines.
     if let Some(at) = lines.iter().take_while(|l| !l.starts_with("BeginChars:")).position(|l| l.starts_with("BeginPrivate:")) {
@@ -1233,6 +1311,39 @@ mod tests {
 
 use crate::outline::PathEl;
 
+/// Whether FontForge numbers a cubic glyph's points as it reads it: an
+/// old file's stems without their active zones, or old diagonal stems,
+/// send it through `SCGuessHintInstancesList` and `GlyphDataInit`, whose
+/// `SCNumberPoints` leaves no control point numbered.
+fn renumbered_on_load(text: &str, block: &[&str]) -> bool {
+    let version: f32 = text.lines().next().and_then(|l| l.strip_prefix("SplineFontDB:")).and_then(|v| v.trim().parse().ok()).unwrap_or(3.0);
+    // Stems on a line, by the numbers outside angle brackets, and their zone lists.
+    let counts = |l: &str, per: usize| {
+        let (mut depth, mut outside, mut zones) = (0, String::new(), 0);
+        l.chars().for_each(|c| match c {
+            '<' => {
+                depth += 1;
+                zones += 1;
+            }
+            '>' => {
+                depth -= 1;
+                outside.push(' ');
+            }
+            _ if depth == 0 => outside.push(c),
+            _ => {}
+        });
+        (outside.split_whitespace().count() / per, zones)
+    };
+    let lacking = |key: &str, per: usize| {
+        block.iter().filter_map(|l| l.strip_prefix(key)).any(|l| {
+            let (stems, zones) = counts(l, per);
+            stems > zones
+        })
+    };
+    let old_dstems = block.iter().any(|l| l.starts_with("DStem:"));
+    if version < 2.0 { lacking("HStem:", 2) || lacking("VStem:", 2) || lacking("DStem2:", 6) } else { old_dstems }
+}
+
 /// Writes a FontForge `.sfd` (version 3): font names and metrics, every
 /// glyph with its outline (`m l c` splines, Order2 for quadratic fonts),
 /// references, stem hints, anchors and background layer, and the
@@ -1269,6 +1380,37 @@ pub fn write(font: &Font) -> String {
     if let Some(v) = lib_int("macstyle").filter(|v| *v != -1) {
         o += &format!("MacStyle: {v}\n");
     }
+    // The font's TrueType programs and saved tables (SFDDumpTtfTable).
+    if let Some(p) = &font.programs {
+        [("fpgm", &p.fpgm), ("prep", &p.prep)].iter().filter(|(_, c)| !c.is_empty()).for_each(|(t, c)| {
+            let text = crate::hinting::ff_unparse(c);
+            o += &format!("TtTable: {t}\n{text}{}EndTTInstrs\n", if text.ends_with('\n') { "" } else { "\n" });
+        });
+        if !p.cvt.is_empty() {
+            o += &format!("ShortTable: cvt  {}\n", p.cvt.len());
+            p.cvt.iter().for_each(|v| o += &format!("  {v}\n"));
+            o += "EndShort\n";
+        }
+        let raw = font.extra.lib.get(&format!("{}ttf.maxp", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_data);
+        if raw.is_some() || p.limits.iter().any(|v| *v != 0) {
+            // maxp as it was read, else version 1.0 with the limits at their places.
+            let words: Vec<i16> = match raw {
+                Some(d) => d.chunks(2).filter(|c| c.len() == 2).map(|c| i16::from_be_bytes([c[0], c[1]])).collect(),
+                None => {
+                    let mut w = vec![1i16, 0, 0, 0, 0, 0, 0];
+                    w.extend(p.limits.iter().map(|v| *v as i16));
+                    w.extend([0, 0, 0]);
+                    w
+                }
+            };
+            o += &format!("ShortTable: maxp {}\n", words.len());
+            words.iter().for_each(|v| o += &format!("  {v}\n"));
+            o += "EndShort\n";
+        }
+    }
+    font.extra.tables.iter().for_each(|(t, d)| {
+        o += &format!("TtfTable: {t:<4} {}\n{}\nEndTtf\n", d.len(), encode85(d));
+    });
     // The Private dictionary, every entry in order (SFDDumpPrivate).
     let private = crate::psdict::entries(font);
     if !private.is_empty() {

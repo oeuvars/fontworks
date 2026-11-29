@@ -81,6 +81,19 @@ pub fn from_binary(data: &[u8]) -> plist::Dictionary {
     d
 }
 
+/// Seconds since 1970 from a `YYYY/MM/DD HH:MM:SS` date.
+pub fn date_secs(text: &str) -> Option<i64> {
+    let n: Vec<i64> = text.split(|c: char| !c.is_ascii_digit()).filter(|t| !t.is_empty()).filter_map(|t| t.parse().ok()).collect();
+    let [y, m, d, hh, mm, ss] = n.get(..6)?.try_into().ok()?;
+    // Days from civil (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146_097 + doe - 719_468) * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
 /// `YYYY/MM/DD HH:MM:SS` for seconds since 1970, as UFO dates are written.
 pub fn date(secs: i64) -> String {
     let days = secs.div_euclid(86_400);

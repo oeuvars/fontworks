@@ -89,6 +89,20 @@ pub fn generate_with(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crat
         Some(t) => crate::sfnt::with_tables(&bytes, &std::collections::BTreeMap::from([("PfEd".to_string(), t)]))?,
         None => bytes,
     };
+    // FontForge's FFTM table (ttf_fftm_dump): its own build time, then the
+    // font's creation and modification times, each as a 1904 date.
+    let bytes = if ["ttf", "otf"].contains(&ext.as_str()) && !pfed.no_fftm {
+        let date = |k: &str| crate::fontinfo::get(font, k).and_then(|v| v.as_string().and_then(crate::fontinfo::date_secs));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let built = option_env!("SOURCE_DATE_EPOCH").and_then(|s| s.parse().ok()).unwrap_or(now);
+        let created = date("openTypeHeadCreated").unwrap_or(now);
+        let to1904 = |t: i64| (t + 2_082_844_800).to_be_bytes();
+        let mut fftm = 1u32.to_be_bytes().to_vec();
+        [built, created, now].iter().for_each(|t| fftm.extend_from_slice(&to1904(*t)));
+        crate::sfnt::with_tables(&bytes, &std::collections::BTreeMap::from([("FFTM".to_string(), fftm)]))?
+    } else {
+        bytes
+    };
     std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 

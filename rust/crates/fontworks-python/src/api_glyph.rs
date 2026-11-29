@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use fontworks_core::lookups::{self, Rule};
 use fontworks_core::tables::{Construction, MathKern, Part};
-use fontworks_core::{geometry, Font, Glyph, ATTR_PREFIX};
+use fontworks_core::{geometry, splineutil, Font, Glyph, ATTR_PREFIX};
 use plist::Value;
 use pyo3::exceptions::{PyAttributeError, PyTypeError};
 use pyo3::types::PyBool;
@@ -137,12 +137,22 @@ pub fn find_pattern(contours: &[Contour], pattern: &[Contour], error: f64) -> Op
     })
 }
 
-/// Contours sorted by their leftmost, then lowest, on-curve point.
+/// CanonicalContours over the glyph's foreground layers.
 pub fn canonical_contours(g: &mut Glyph) {
-    g.contours.sort_by(|a, b| {
-        let key = |c: &Contour| c.points.iter().filter(|p| p.on_curve()).map(|p| (p.x, p.y)).fold((f32::MAX, f32::MAX), |m, p| if p.0 < m.0 || p.0 == m.0 && p.1 < m.1 { p } else { m });
-        key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    let mut layers: Vec<&mut Vec<Contour>> = std::iter::once(&mut g.contours).chain(g.layers.values_mut()).collect();
+    splineutil::canonical_contours(&mut layers);
+}
+
+impl PyContour {
+    /// A FontForge contour action: an empty contour is left alone.
+    fn splines(&mut self, f: impl FnOnce(&mut Vec<Contour>, bool)) {
+        if self.points.is_empty() {
+            return;
+        }
+        let mut c = vec![self.to_core()];
+        f(&mut c, self.is_quadratic);
+        *self = PyContour { name: self.name.clone(), ..PyContour::from_core(&c[0], self.is_quadratic) };
+    }
 }
 
 pub fn change_weight(g: &mut Glyph, width: f32, q: bool) -> Result<(), String> {
@@ -578,17 +588,18 @@ impl PyGlyph {
         crate::api_font::generic_setattr(slf.as_any(), name, &value)
     }
     fn addInflections(&self) -> PyResult<()> {
-        self.edit(|_, g, _| g.contours.iter_mut().for_each(|c| drop(geometry::add_inflections(c))))
+        self.edit(|_, g, q| splineutil::add_inflections(&mut g.contours, q))
     }
     fn balance(&self) -> PyResult<()> {
-        self.edit(|_, g, _| g.contours.iter_mut().for_each(geometry::balance))
+        self.edit(|_, g, q| splineutil::balance(&mut g.contours, q))
     }
     fn harmonize(&self) -> PyResult<()> {
-        self.edit(|_, g, _| g.contours.iter_mut().for_each(geometry::harmonize))
+        self.edit(|_, g, q| splineutil::harmonize(&mut g.contours, q))
     }
+    /// SCRoundToCluster on the foreground, hints included.
     #[pyo3(signature = (within = 0.1, max = 0.5))]
     fn cluster(&self, within: f64, max: f64) -> PyResult<()> {
-        self.edit(|_, g, _| geometry::cluster(&mut g.contours, within, max))
+        self.edit(|_, g, q| splineutil::cluster(&mut [&mut g.contours], Some(&mut g.stems), within, max, q))
     }
     fn canonicalContours(&self) -> PyResult<()> {
         self.edit(|_, g, _| canonical_contours(g))
@@ -931,17 +942,17 @@ impl PyLayer {
         Ok(())
     }
     fn addInflections(&mut self) {
-        self.with(|g, _| g.contours.iter_mut().for_each(|c| drop(geometry::add_inflections(c))));
+        self.with(|g, q| splineutil::add_inflections(&mut g.contours, q));
     }
     fn balance(&mut self) {
-        self.with(|g, _| g.contours.iter_mut().for_each(geometry::balance));
+        self.with(|g, q| splineutil::balance(&mut g.contours, q));
     }
     fn harmonize(&mut self) {
-        self.with(|g, _| g.contours.iter_mut().for_each(geometry::harmonize));
+        self.with(|g, q| splineutil::harmonize(&mut g.contours, q));
     }
     #[pyo3(signature = (within = 0.1, max = 0.5))]
     fn cluster(&mut self, within: f64, max: f64) {
-        self.with(|g, _| geometry::cluster(&mut g.contours, within, max));
+        self.with(|g, q| splineutil::cluster(&mut [&mut g.contours], None, within, max, q));
     }
     fn interpolateNewLayer(&self, other: &Bound<'_, PyAny>, amount: f64) -> PyResult<PyLayer> {
         let c = geometry::interpolate(&self.to_core(), &contours_of(other)?, amount as f32).map_err(err)?;
@@ -1020,25 +1031,17 @@ impl PyContour {
         geometry::similar(&[self.to_core()], &[other.to_core()], error)
     }
     fn addInflections(&mut self) {
-        let mut c = self.to_core();
-        geometry::add_inflections(&mut c);
-        *self = PyContour { name: self.name.clone(), ..PyContour::from_core(&c, self.is_quadratic) };
+        self.splines(|c, q| splineutil::add_inflections(c, q));
     }
     fn balance(&mut self) {
-        let mut c = self.to_core();
-        geometry::balance(&mut c);
-        *self = PyContour { name: self.name.clone(), ..PyContour::from_core(&c, self.is_quadratic) };
+        self.splines(|c, q| splineutil::balance(c, q));
     }
     fn harmonize(&mut self) {
-        let mut c = self.to_core();
-        geometry::harmonize(&mut c);
-        *self = PyContour { name: self.name.clone(), ..PyContour::from_core(&c, self.is_quadratic) };
+        self.splines(|c, q| splineutil::harmonize(c, q));
     }
     #[pyo3(signature = (within = 0.1, max = 0.5))]
     fn cluster(&mut self, within: f64, max: f64) {
-        let mut c = vec![self.to_core()];
-        geometry::cluster(&mut c, within, max);
-        *self = PyContour { name: self.name.clone(), ..PyContour::from_core(&c[0], self.is_quadratic) };
+        self.splines(|c, q| splineutil::cluster(&mut [c], None, within, max, q));
     }
     /// The cubic polynomial of the segment starting at point `pos`:
     /// ((ax, bx, cx, dx), (ay, by, cy, dy)).

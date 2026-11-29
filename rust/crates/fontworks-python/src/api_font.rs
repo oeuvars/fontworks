@@ -812,6 +812,23 @@ impl PyFont {
         if let Some(d) = s.font.extra.tables.get(tag) {
             return Ok(PyBytes::new(py, d).into_any().unbind());
         }
+        // The TrueType programs and maxp FontForge keeps among its tables.
+        if let Some(p) = &s.font.programs {
+            let d: Option<Vec<u8>> = match tag.trim_end() {
+                "fpgm" => Some(p.fpgm.clone()),
+                "prep" => Some(p.prep.clone()),
+                "cvt" => Some(p.cvt.iter().flat_map(|v| v.to_be_bytes()).collect()),
+                _ => None,
+            };
+            if let Some(d) = d.filter(|d| !d.is_empty()) {
+                return Ok(PyBytes::new(py, &d).into_any().unbind());
+            }
+        }
+        if tag == "maxp" {
+            if let Some(d) = s.font.extra.lib.get(&format!("{}ttf.maxp", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_data) {
+                return Ok(PyBytes::new(py, d).into_any().unbind());
+            }
+        }
         if let fontworks_core::Source::Binary { data } = &s.font.source {
             let mut b = [b' '; 4];
             tag.bytes().take(4).enumerate().for_each(|(i, c)| b[i] = c);
@@ -837,6 +854,16 @@ impl PyFont {
                 Ok(t) => t.into_bytes(),
                 Err(_) => data.extract()?,
             };
+            // The programs and cvt are the font's programs.
+            if ["fpgm", "prep", "cvt ", "cvt"].contains(&tag.as_str()) {
+                let p = s.font.programs.get_or_insert_with(Default::default);
+                match tag.trim_end() {
+                    "fpgm" => p.fpgm = bytes,
+                    "prep" => p.prep = bytes,
+                    _ => p.cvt = bytes.chunks(2).filter(|c| c.len() == 2).map(|c| i16::from_be_bytes([c[0], c[1]])).collect(),
+                }
+                return Ok(());
+            }
             // An empty table removes it, as FontForge drops empty tables.
             if bytes.is_empty() {
                 s.font.extra.tables.remove(&tag);
@@ -1480,15 +1507,24 @@ impl PyFont {
             }
         });
     }
+    /// FVAddInflections: glyphs worth outputting only.
     fn addInflections(&self) {
-        self.each_selected(|_, g, _| g.contours.iter_mut().for_each(|c| drop(fontworks_core::geometry::add_inflections(c))));
+        self.each_selected(|f, g, q| {
+            if f.index_of(&g.name).is_some_and(|i| f.worth_outputting(i)) {
+                fontworks_core::splineutil::add_inflections(&mut g.contours, q);
+            }
+        });
     }
     fn canonicalContours(&self) {
         self.each_selected(|_, g, _| crate::api_glyph::canonical_contours(g));
     }
     #[pyo3(signature = (within = 0.1, max = 0.5))]
+    /// SCRoundToCluster over every foreground layer, hints included.
     fn cluster(&self, within: f64, max: f64) {
-        self.each_selected(|_, g, _| fontworks_core::geometry::cluster(&mut g.contours, within, max));
+        self.each_selected(|_, g, q| {
+            let mut layers: Vec<&mut Vec<Contour>> = std::iter::once(&mut g.contours).chain(g.layers.values_mut()).collect();
+            fontworks_core::splineutil::cluster(&mut layers, Some(&mut g.stems), within, max, q);
+        });
     }
     fn nltransform(&self, xexpr: String, yexpr: String) -> PyResult<()> {
         self.each_try(|_, g, _| fontworks_core::geometry::nonlinear(&mut g.contours, &xexpr, &yexpr))

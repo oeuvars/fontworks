@@ -473,7 +473,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             let path = std::path::Path::new(&path);
             let metrics = crate::metricsfiles::MetricsFlags::from_fm_flags(fm, path);
             let has = |b: i64| fm != -1 && fm & b != 0;
-            let pfed = crate::pfed::Flags { comments: has(0x20), colors: has(0x40), lookups: has(0x800000), guides: has(0x1000000), background: has(0x2000000), layers: has(0x2000000) };
+            let pfed = crate::pfed::Flags { no_fftm: has(0x8000), comments: has(0x20), colors: has(0x40), lookups: has(0x800000), guides: has(0x1000000), background: has(0x2000000), layers: has(0x2000000) };
             crate::generate::generate_all(&session.font()?.font, path, &sizes, &pfed, &metrics)?;
             Ok(Value::Void)
         }
@@ -1287,73 +1287,133 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             crate::edit::find_intersections(g);
             Ok(())
         }),
-        "CanonicalStart" => each(session, |_, g, _| {
-            crate::ops::canonical_start(g);
+        "CanonicalStart" => each(session, |_, g, q| {
+            crate::splineutil::canonical_start(&mut g.contours, q);
             Ok(())
         }),
         "CanonicalContours" => each(session, |_, g, _| {
-            g.contours.sort_by(|a, b| {
-                let key = |c: &crate::outline::Contour| c.points.iter().filter(|p| p.typ != crate::outline::PointType::OffCurve).map(|p| (p.x, p.y)).fold((f32::MAX, f32::MAX), |m, p| if p.0 < m.0 || p.0 == m.0 && p.1 < m.1 { p } else { m });
-                key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
-            });
+            let mut layers: Vec<&mut Vec<crate::outline::Contour>> = std::iter::once(&mut g.contours).chain(g.layers.values_mut()).collect();
+            crate::splineutil::canonical_contours(&mut layers);
             Ok(())
         }),
-        "Simplify" => each(session, |_, g, _| {
-            crate::ops::simplify(g);
-            Ok(())
-        }),
-        "NearlyHvCps" | "NearlyHvLines" | "NearlyLines" => {
-            // Handles (or lines) within `bound` of horizontal or vertical become so.
-            let bound = n(arg(0), 0.1).abs() as f32;
-            let lines = name != "NearlyHvCps";
-            each(session, move |_, g, _| {
-                g.contours.iter_mut().for_each(|c| {
-                    let k = c.points.len();
-                    (0..k).for_each(|i| {
-                        let j = (i + 1) % k;
-                        let (p, q) = (c.points[i], c.points[j]);
-                        let pair = if lines { p.on_curve() && q.on_curve() } else { p.on_curve() != q.on_curve() };
-                        if !pair || (!c.is_closed() && j == 0) {
-                            return;
+        "Simplify" => {
+            // bSimplify keeps its flags and tangent bound in a static.
+            static KEPT: std::sync::Mutex<(i32, f64)> = std::sync::Mutex::new((0, 0.2));
+            let em = session.font()?.font.metrics.units_per_em as f64;
+            let mut kept = KEPT.lock().unwrap();
+            let mut smpl = crate::splineutil::Simplify { flags: kept.0, tan_bounds: kept.1, ..crate::splineutil::Simplify::for_em(em) };
+            match a.len() {
+                0 => {}
+                2..=6 => {
+                    let Some(Value::Int(flags)) = arg(0) else { return Err("Bad type for argument".into()) };
+                    smpl.flags = *flags as i32;
+                    smpl.err = f(arg(1)).map_err(|_| "Bad type for argument".to_string())?;
+                    if let Some(v) = arg(2) {
+                        smpl.tan_bounds = v.as_f64().ok_or("Bad type for argument")? / 100.0;
+                    }
+                    if let Some(v) = arg(3) {
+                        smpl.linefixup = v.as_f64().ok_or("Bad type for argument")? / 100.0;
+                    }
+                    if let Some(v) = arg(4) {
+                        let Value::Int(d) = v else { return Err("Bad type for argument".into()) };
+                        if *d == 0 {
+                            return Err("Bad type for argument".into());
                         }
-                        let (dx, dy) = (q.x - p.x, q.y - p.y);
-                        let moving = if q.on_curve() && !lines { i } else { j };
-                        if dx.abs() > 0.0 && dy.abs() / dx.abs() <= bound {
-                            c.points[moving].y = if moving == j { p.y } else { q.y };
-                        } else if dy.abs() > 0.0 && dx.abs() / dy.abs() <= bound {
-                            c.points[moving].x = if moving == j { p.x } else { q.x };
-                        }
-                    });
-                });
+                        smpl.err /= *d as f64;
+                    }
+                    if let Some(v) = arg(5) {
+                        smpl.linelenmax = v.as_f64().unwrap_or(0.0);
+                    }
+                    *kept = (smpl.flags, smpl.tan_bounds);
+                }
+                _ => return Err("Wrong number of arguments".into()),
+            }
+            drop(kept);
+            each(session, move |font, g, q| {
+                if font.index_of(&g.name).is_some_and(|i| font.worth_outputting(i)) {
+                    crate::splineutil::simplify(&mut g.contours, &smpl, Some(em), q);
+                }
                 Ok(())
             })
         }
-        "Balance" => each(session, |_, g, _| {
-            g.contours.iter_mut().for_each(crate::geometry::balance);
-            Ok(())
-        }),
-        "Harmonize" => each(session, |_, g, _| {
-            g.contours.iter_mut().for_each(crate::geometry::harmonize);
-            Ok(())
-        }),
-        "AddExtrema" => each(session, |_, g, _| {
-            crate::ops::add_extrema(g);
-            Ok(())
-        }),
-        "AddInflections" => each(session, |_, g, _| {
-            g.contours.iter_mut().for_each(|c| {
-                crate::geometry::add_inflections(c);
-            });
-            Ok(())
-        }),
-        "RoundToInt" => each(session, |_, g, _| {
-            crate::ops::round(g);
-            Ok(())
-        }),
+        "NearlyHvCps" | "NearlyHvLines" | "NearlyLines" => {
+            let lines = name == "NearlyLines";
+            if a.len() > if lines { 1 } else { 2 } {
+                return Err("Too many arguments".into());
+            }
+            let mut err = n(arg(0), if lines { 1.0 } else { 0.1 });
+            if let Some(v) = arg(1) {
+                let Value::Int(d) = v else { return Err("Bad type for argument".into()) };
+                err /= *d as f64;
+            }
+            each(session, move |_, g, q| {
+                match name {
+                    "NearlyHvCps" => crate::splineutil::nearly_hv_cps(&mut g.contours, err, q),
+                    "NearlyHvLines" => crate::splineutil::nearly_hv_lines(&mut g.contours, err, q),
+                    _ => drop(crate::splineutil::nearly_lines(&mut g.contours, err, q)),
+                }
+                Ok(())
+            })
+        }
+        "Balance" | "Harmonize" | "AddInflections" => {
+            if !a.is_empty() {
+                return Err("Wrong number of arguments".into());
+            }
+            // _FVElementAction: glyphs worth outputting only.
+            each(session, move |font, g, q| {
+                if font.index_of(&g.name).is_some_and(|i| font.worth_outputting(i)) {
+                    match name {
+                        "Balance" => crate::splineutil::balance(&mut g.contours, q),
+                        "Harmonize" => crate::splineutil::harmonize(&mut g.contours, q),
+                        _ => crate::splineutil::add_inflections(&mut g.contours, q),
+                    }
+                }
+                Ok(())
+            })
+        }
+        "AddExtrema" => {
+            let mode = match arg(0) {
+                None => crate::splineutil::Extrema::OnlyGood,
+                Some(Value::Int(0)) => crate::splineutil::Extrema::OnlyGood,
+                Some(Value::Int(_)) => crate::splineutil::Extrema::All,
+                Some(_) => return Err("Bad type for argument".into()),
+            };
+            if a.len() > 1 {
+                return Err("Wrong number of arguments".into());
+            }
+            each(session, move |font, g, q| {
+                if font.index_of(&g.name).is_some_and(|i| font.worth_outputting(i)) {
+                    crate::splineutil::add_extrema(&mut g.contours, mode, font.metrics.units_per_em as f64, q);
+                }
+                Ok(())
+            })
+        }
+        "RoundToInt" => {
+            if a.len() > 1 {
+                return Err("Wrong number of arguments".into());
+            }
+            let factor = match arg(0) {
+                None => 1.0,
+                Some(v) => v.as_f64().ok_or("Bad type for argument")?,
+            };
+            each(session, move |_, g, q| {
+                crate::splineutil::round_glyph(g, factor, q);
+                Ok(())
+            })
+        }
         "RoundToCluster" => {
-            let (within, max) = (n(arg(0), 0.1), n(arg(1), 0.5));
-            each(session, move |_, g, _| {
-                crate::geometry::cluster(&mut g.contours, within, max);
+            if a.len() > 2 {
+                return Err("Wrong number of arguments".into());
+            }
+            let within = n(arg(0), 0.1);
+            let max = match (arg(0), arg(1)) {
+                (_, Some(m)) => m.as_f64().ok_or("Bad type for argument")? * within,
+                (Some(_), None) => 4.0 * within,
+                _ => 0.5,
+            };
+            each(session, move |_, g, q| {
+                let mut layers: Vec<&mut Vec<crate::outline::Contour>> = std::iter::once(&mut g.contours).chain(g.layers.values_mut()).collect();
+                crate::splineutil::cluster(&mut layers, Some(&mut g.stems), within, max, q);
                 Ok(())
             })
         }

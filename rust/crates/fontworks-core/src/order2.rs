@@ -752,14 +752,14 @@ fn category(o: &Set, i: usize) -> Pt {
 
 // ------------------------------------------------------- spline sets
 
-/// A contour's points in FontForge's order, each with whether it is an
-/// implied on-curve point made real. FontForge holds the on-curve point
+/// A contour's points in FontForge's order, each with its index in the
+/// contour, or `None` for an implied on-curve point made real. FontForge holds the on-curve point
 /// TrueType implies between two quadratic control points as a point of its
 /// own (parsettf.c `ttfbuildcontours`), so these are added for every run of
 /// controls ending on a `QCurve` point, or every run when `quadratic`. A
 /// closed contour starts at the first on-curve point, implied or not; the
 /// one implied across the wrap goes last.
-pub fn with_implied(c: &Contour, quadratic: bool) -> Vec<(Point, bool)> {
+pub fn with_implied(c: &Contour, quadratic: bool) -> Vec<(Point, Option<usize>)> {
     let pts = &c.points;
     let n = pts.len();
     let closed = c.is_closed();
@@ -781,12 +781,12 @@ pub fn with_implied(c: &Contour, quadratic: bool) -> Vec<(Point, bool)> {
     let mut out = Vec::with_capacity(n + n / 2);
     for i in 0..n {
         if i > 0 && !pts[i].on_curve() && !pts[i - 1].on_curve() && quad_run[i] {
-            out.push((mid(pts[i - 1], pts[i]), true));
+            out.push((mid(pts[i - 1], pts[i]), None));
         }
-        out.push((pts[i], false));
+        out.push((pts[i], Some(i)));
     }
     if closed && n > 1 && !pts[0].on_curve() && !pts[n - 1].on_curve() && quad_run[0] {
-        out.push((mid(pts[n - 1], pts[0]), true));
+        out.push((mid(pts[n - 1], pts[0]), None));
     }
     if closed {
         if let Some(i) = out.iter().position(|(p, _)| p.on_curve()) {
@@ -1099,6 +1099,95 @@ pub fn numbered(font: &Font) -> bool {
     matches!(font.format, crate::Format::Sfd | crate::Format::TrueType)
 }
 
+/// Glyph lib key: per foreground contour, the indices of the points an
+/// order2 SFD marks as implied (flag 0x80, no TrueType number), which
+/// TrueType output leaves out where they can be interpolated.
+pub const IMPLIED: &str = "com.fontworks.attr.ttImplied";
+
+/// The points a glyph's foreground writes to `glyf`, per contour, unrounded
+/// (tottf.c: `SCttfApprox`, `SSTtfNumberPoints`, `SSAddPoints`). Cubic
+/// fonts are approximated first. An on-curve point midway (within .1)
+/// between its two control points is left for the rasterizer to
+/// interpolate unless FontForge marks it never to be: a point read from
+/// `glyf`, or in an order2 SFD glyph with instructions one with a number.
+/// A contour whose first point is interpolated starts on the control
+/// point before it.
+pub fn tt_contours(font: &Font, g: &Glyph) -> Vec<Vec<(f64, f64, bool)>> {
+    let quad = is_quadratic_font(font);
+    let contours = if quad { g.contours.clone() } else { to_quadratic(&g.contours, glyph_numbered(g, numbered(font))) };
+    let implied: Vec<Vec<usize>> = g
+        .lib
+        .get(IMPLIED)
+        .and_then(plist::Value::as_array)
+        .map(|cs| cs.iter().map(|c| c.as_array().map_or(Vec::new(), |v| v.iter().filter_map(|i| i.as_unsigned_integer().map(|i| i as usize)).collect())).collect())
+        .unwrap_or_default();
+    let read_from_glyf = font.format == crate::Format::TrueType;
+    let has_code = g.instructions.as_ref().is_some_and(|c| !c.is_empty());
+    contours
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !c.points.is_empty())
+        .map(|(ci, c)| {
+            let closed = c.is_closed();
+            let listed = with_implied(c, true);
+            let n = listed.len();
+            let at = |k: usize| [dec(listed[k].0.x), dec(listed[k].0.y)];
+            let keep = |k: usize| match listed[k].1 {
+                None => false,
+                Some(_) if !quad => false,
+                Some(_) if read_from_glyf => true,
+                Some(i) => !implied.get(ci).is_some_and(|v| v.contains(&i)) && has_code,
+            };
+            let interpolated = |k: usize| {
+                if !listed[k].0.on_curve() || keep(k) || n < 3 || (!closed && (k == 0 || k == n - 1)) {
+                    return false;
+                }
+                let (a, b) = ((k + n - 1) % n, (k + 1) % n);
+                if listed[a].0.on_curve() || listed[b].0.on_curve() {
+                    return false;
+                }
+                let (p, pa, pb) = (at(k), at(a), at(b));
+                (0..2).all(|i| {
+                    let m = (pa[i] + pb[i]) / 2.0;
+                    p[i] >= m - 0.1 && p[i] <= m + 0.1
+                })
+            };
+            let starts_with_cp = closed && interpolated(0);
+            let mut out = Vec::new();
+            if starts_with_cp {
+                let p = at(n - 1);
+                out.push((p[0], p[1], false));
+            }
+            for k in 0..n {
+                let on = listed[k].0.on_curve();
+                if (on && interpolated(k)) || (!on && starts_with_cp && k == n - 1) {
+                    continue;
+                }
+                let p = at(k);
+                out.push((p[0], p[1], on));
+            }
+            out
+        })
+        .collect()
+}
+
+/// `SCNumberPoints` for a glyph's foreground without references: the
+/// points it writes to `glyf`, or every point of a cubic glyph.
+pub fn tt_point_count(font: &Font, g: &Glyph) -> usize {
+    if !is_quadratic_font(font) {
+        return g.point_count();
+    }
+    tt_contours(font, g).iter().map(Vec::len).sum()
+}
+
+/// Glyph lib flag: FontForge renumbered this glyph's points as it read it
+/// (sfd.rs), so its control points carry no TrueType numbers.
+pub const RENUMBERED: &str = "com.fontworks.attr.psNumbered";
+
+fn glyph_numbered(g: &Glyph, font_numbered: bool) -> bool {
+    font_numbered && !g.lib.contains_key(RENUMBERED)
+}
+
 /// Which outlines of a glyph a layer conversion touches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer<'a> {
@@ -1110,6 +1199,7 @@ pub enum Layer<'a> {
 /// `SCConvertLayerToOrder2` / `SCConvertLayerToOrder3`: the point types
 /// the glyph lib kept for the old points no longer apply.
 pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbered: bool) {
+    let numbered = glyph_numbered(g, numbered);
     let cs = match layer {
         Layer::Fore => &mut g.contours,
         Layer::Back => &mut g.background,

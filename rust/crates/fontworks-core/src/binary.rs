@@ -301,7 +301,7 @@ fn gpos_anchors(font: &FontRef, count: usize) -> (GlyphAnchors, std::collections
     let Ok(lookups) = gpos.lookup_list() else { return (out, classes_of) };
     let mut counter = 0usize;
     let xy = |a: &read_fonts::tables::gpos::AnchorTable| (a.x_coordinate() as f32, a.y_coordinate() as f32);
-    let mut put = |out: &mut GlyphAnchors, g: u32, name: &str, kind: &str, lig: i64, p: (f32, f32)| {
+    let put = |out: &mut GlyphAnchors, g: u32, name: &str, kind: &str, lig: i64, p: (f32, f32)| {
         if let Some(slot) = out.get_mut(g as usize) {
             let n = if kind == "mark" { format!("_{name}") } else { name.to_string() };
             slot.insert(0, (crate::font::Anchor { name: n, x: p.0, y: p.1 }, (kind.to_string(), lig)));

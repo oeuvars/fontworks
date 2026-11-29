@@ -5,6 +5,7 @@
 use super::*;
 use crate::api_glyph::{PyCvt, PyLayerArray, PyLayerInfo, PyLayerInfoArray, PyRefArray};
 use crate::api_module::PyAWContext;
+use fontworks_core::splineutil;
 
 /// Draws contours to a FontTools-style pen.
 fn draw_contours(contours: &[Contour], pen: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -25,6 +26,85 @@ fn draw_contours(contours: &[Contour], pen: &Bound<'_, PyAny>) -> PyResult<()> {
     Ok(())
 }
 
+/// The simplify entry points of python.cpp, each keeping a static
+/// `simplifyinfo`: its flags and tangent bound carry over to the next call
+/// that leaves them out, while the error and line lengths reset.
+#[derive(Clone, Copy)]
+pub(crate) enum SimplifyAt {
+    Contour,
+    Layer,
+    Glyph,
+    Font,
+}
+
+static SIMPLIFY_KEPT: [Mutex<(i32, f64)>; 4] = [Mutex::new((0, 0.2)), Mutex::new((0, 0.2)), Mutex::new((0, 0.2)), Mutex::new((0, 0.2))];
+
+/// FlagsFromTuple with python.cpp's `simplifyflags`.
+fn simplify_flags(o: &Bound<'_, PyAny>) -> PyResult<i32> {
+    let one = |w: &str| splineutil::sf::from_name(w).ok_or_else(|| PyValueError::new_err(format!("Unknown simplify flag \"{w}\"")));
+    if let Ok(s) = o.cast::<PyString>() {
+        return one(&s.to_string());
+    }
+    if o.cast::<pyo3::types::PySequence>().is_err() {
+        return Err(pyo3::exceptions::PyTypeError::new_err("Bad simplify flag list, must be a single string or a sequence (tuple/list) of strings"));
+    }
+    o.try_iter()?.try_fold(0, |acc, w| {
+        let w = w?;
+        if w.is_none() {
+            return Ok(acc);
+        }
+        let s = w.extract::<String>().map_err(|_| pyo3::exceptions::PyTypeError::new_err("Bad simplify flag list, must consist of strings only"))?;
+        Ok(acc | one(&s)?)
+    })
+}
+
+/// The arguments `(error_bound, flags, tan_bounds, linefixup, linelenmax)`
+/// over `base`, the entry point's defaults.
+pub(crate) fn simplify_info(args: &Bound<'_, PyTuple>, base: splineutil::Simplify, at: SimplifyAt) -> PyResult<splineutil::Simplify> {
+    let mut kept = SIMPLIFY_KEPT[at as usize].lock().unwrap();
+    let mut s = splineutil::Simplify { flags: kept.0, tan_bounds: kept.1, ..base };
+    let n = args.len();
+    if n >= 1 {
+        s.err = args.get_item(0)?.extract()?;
+    }
+    if n >= 2 {
+        s.flags = simplify_flags(&args.get_item(1)?)?;
+        kept.0 = s.flags;
+    }
+    if n >= 3 {
+        s.tan_bounds = args.get_item(2)?.extract()?;
+        kept.1 = s.tan_bounds;
+    }
+    if n >= 4 {
+        s.linefixup = args.get_item(3)?.extract()?;
+    }
+    if n >= 5 {
+        s.linelenmax = args.get_item(4)?.extract()?;
+    }
+    Ok(s)
+}
+
+/// The contour and layer defaults: an error of 1, lines fixed up within 2
+/// and merged up to 10 units.
+pub(crate) const SIMPLIFY_UNITS: splineutil::Simplify = splineutil::Simplify { flags: 0, err: 1.0, tan_bounds: 0.2, linefixup: 2.0, linelenmax: 10.0 };
+
+/// `addExtrema(flags, emsize)`: one of `addextremaflags`, and an em size
+/// that defaults to 1000.
+pub(crate) fn extrema_args(args: &Bound<'_, PyTuple>) -> PyResult<(splineutil::Extrema, f64)> {
+    let flag: Option<String> = args.get_item(0).ok().map(|f| f.extract()).transpose()?;
+    let emsize: i64 = args.get_item(1).ok().map(|e| e.extract()).transpose()?.unwrap_or(1000);
+    let mode = match flag {
+        Some(f) => splineutil::Extrema::from_name(&f).ok_or_else(|| PyValueError::new_err(format!("Unknown extrema flag \"{f}\"")))?,
+        None => splineutil::Extrema::OnlyGood,
+    };
+    Ok((mode, emsize as f64))
+}
+
+/// FontForge's em size for its clean-ups: ascent plus descent.
+pub(crate) fn em_of(font: &Font) -> f64 {
+    font.metrics.units_per_em as f64
+}
+
 /// Runs a core operation on one contour as a glyph.
 fn on_contour(c: &mut PyContour, f: impl FnOnce(&mut Glyph)) -> PyResult<()> {
     c.check()?;
@@ -39,18 +119,17 @@ fn on_contour(c: &mut PyContour, f: impl FnOnce(&mut Glyph)) -> PyResult<()> {
 impl PyContour {
     #[pyo3(signature = (*args))]
     fn addExtrema(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = args;
-        on_contour(self, |g| {
-            fontworks_core::ops::add_extrema(g);
-        })
+        let (mode, emsize) = extrema_args(args)?;
+        let q = self.is_quadratic;
+        on_contour(self, |g| splineutil::add_extrema(&mut g.contours, mode, emsize, q))
     }
     #[pyo3(signature = (factor = 1.0))]
     fn round(&mut self, factor: f64) -> PyResult<()> {
         Python::attach(|py| {
             self.points.iter().for_each(|p| {
                 let mut p = p.borrow_mut(py);
-                p.x = (p.x * factor).round() / factor;
-                p.y = (p.y * factor).round() / factor;
+                p.x = (p.x * factor).round_ties_even() / factor;
+                p.y = (p.y * factor).round_ties_even() / factor;
             })
         });
         Ok(())
@@ -247,7 +326,7 @@ impl PyFont {
         });
     }
     fn canonicalStart(&self) {
-        self.each_selected(|_, g, _| fontworks_core::ops::canonical_start(g));
+        self.each_selected(|_, g, q| splineutil::canonical_start(&mut g.contours, q));
     }
     fn intersect(&self) {
         self.each_selected(|_, g, q| drop(fontworks_core::ops::intersect(g, q)));

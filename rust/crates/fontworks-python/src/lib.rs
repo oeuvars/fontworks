@@ -284,7 +284,7 @@ impl PyContour {
             points: (0..c.points.len())
                 .map(|i| {
                     let p = c.points[i];
-                    let point = PyPoint { interpolated: listed[i].1, ..PyPoint::new(dec(p.x), dec(p.y), p.typ != PointType::OffCurve, point_kind(&c, i), false) };
+                    let point = PyPoint { interpolated: listed[i].1.is_none(), ..PyPoint::new(dec(p.x), dec(p.y), p.typ != PointType::OffCurve, point_kind(&c, i), false) };
                     Py::new(py, point).unwrap()
                 })
                 .collect(),
@@ -523,13 +523,15 @@ impl PyContour {
     }
     #[pyo3(signature = (*args))]
     fn simplify<'py>(slf: Bound<'py, Self>, args: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, Self>> {
-        let _ = args;
         slf.borrow().check()?;
-        let mut g = Glyph { contours: vec![slf.borrow().to_core()], ..Default::default() };
-        if !g.contours[0].points.is_empty() {
-            fontworks_core::ops::simplify(&mut g);
+        let mut cs = vec![slf.borrow().to_core()];
+        // An empty contour is as simple as it can be: FontForge returns
+        // before it reads the arguments.
+        if !cs[0].points.is_empty() {
+            let smpl = api_more::simplify_info(args, api_more::SIMPLIFY_UNITS, api_more::SimplifyAt::Contour)?;
             let q = slf.borrow().is_quadratic;
-            let made = g.contours.first().map(|c| PyContour::from_core(c, q)).unwrap_or_default();
+            fontworks_core::splineutil::simplify_contour(&mut cs, &smpl, q);
+            let made = cs.first().map(|c| PyContour::from_core(c, q)).unwrap_or_default();
             let mut c = slf.borrow_mut();
             c.points = made.points;
         }
@@ -694,25 +696,33 @@ impl PyLayer {
     }
     #[pyo3(signature = (*args))]
     fn simplify(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = args;
         self.check()?;
-        self.with(|g, _| {
-            fontworks_core::ops::simplify(g);
-        });
+        if self.to_core().is_empty() {
+            return Ok(());
+        }
+        let smpl = api_more::simplify_info(args, api_more::SIMPLIFY_UNITS, api_more::SimplifyAt::Layer)?;
+        self.with(|g, q| fontworks_core::splineutil::simplify(&mut g.contours, &smpl, None, q));
         Ok(())
     }
-    fn round(&mut self) -> PyResult<()> {
-        self.check()?;
-        self.with(|g, _| fontworks_core::ops::round(g));
+    /// Rounds every point by itself, as PyFFLayer_Round does.
+    #[pyo3(signature = (factor = 1.0))]
+    fn round(&mut self, factor: f64) -> PyResult<()> {
+        Python::attach(|py| {
+            self.contours.iter().for_each(|c| {
+                c.borrow(py).points.iter().for_each(|p| {
+                    let mut p = p.borrow_mut(py);
+                    p.x = (p.x * factor).round_ties_even() / factor;
+                    p.y = (p.y * factor).round_ties_even() / factor;
+                })
+            })
+        });
         Ok(())
     }
     #[pyo3(signature = (*args))]
     fn addExtrema(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = args;
+        let (mode, emsize) = api_more::extrema_args(args)?;
         self.check()?;
-        self.with(|g, _| {
-            fontworks_core::ops::add_extrema(g);
-        });
+        self.with(|g, q| fontworks_core::splineutil::add_extrema(&mut g.contours, mode, emsize, q));
         Ok(())
     }
     /// Round-trips the layer through splines: empty contours drop out, and
@@ -1040,24 +1050,25 @@ impl PyGlyph {
     }
     #[pyo3(signature = (*args))]
     fn simplify(&self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = args;
-        self.edit(|_, g, _| drop(fontworks_core::ops::simplify(g)))
+        let em = self.with(|f, _| api_more::em_of(f))?;
+        let smpl = api_more::simplify_info(args, fontworks_core::splineutil::Simplify::for_em(em), api_more::SimplifyAt::Glyph)?;
+        self.edit(|_, g, q| fontworks_core::splineutil::simplify(&mut g.contours, &smpl, Some(em), q))
     }
-    #[pyo3(signature = (factor = None))]
-    fn round(&self, factor: Option<f64>) -> PyResult<()> {
-        let _ = factor;
-        self.edit(|_, g, _| fontworks_core::ops::round(g))
+    #[pyo3(signature = (factor = 1.0))]
+    fn round(&self, factor: f64) -> PyResult<()> {
+        self.edit(|_, g, q| fontworks_core::splineutil::round_glyph(g, factor, q))
     }
+    /// The glyph's own em size, whatever `emsize` says (PyFFGlyph_AddExtrema).
     #[pyo3(signature = (*args))]
     fn addExtrema(&self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = args;
-        self.edit(|_, g, _| drop(fontworks_core::ops::add_extrema(g)))
+        let (mode, _) = api_more::extrema_args(args)?;
+        self.edit(|f, g, q| fontworks_core::splineutil::add_extrema(&mut g.contours, mode, api_more::em_of(f), q))
     }
     fn correctDirection(&self) -> PyResult<()> {
         self.edit(|_, g, _| drop(fontworks_core::ops::ff_correct_direction(g)))
     }
     fn canonicalStart(&self) -> PyResult<()> {
-        self.edit(|_, g, _| fontworks_core::ops::canonical_start(g))
+        self.edit(|_, g, q| fontworks_core::splineutil::canonical_start(&mut g.contours, q))
     }
     fn autoHint(&self) -> PyResult<()> {
         self.with(|f, i| {
@@ -1654,7 +1665,8 @@ impl PyFont {
                 "PfEd-guides" | "PfEd-guidelines" => pfed.guides = true,
                 "PfEd-background" => pfed.background = true,
                 "PfEd-layers" => pfed.layers = true,
-                "afm" | "pfm" | "short-post" | "omit-instructions" | "apple" | "opentype" | "winkern" | "glyph-map-file" | "TeX-table" | "ofm" | "old-kern" | "symbol" | "dummy-dsig" | "dummy-DSIG" | "no-FFTM-table" | "tfm" | "no-flex" | "no-hints" | "round" | "composites-in-afm"
+                "no-FFTM-table" => pfed.no_fftm = true,
+                "afm" | "pfm" | "short-post" | "omit-instructions" | "apple" | "opentype" | "winkern" | "glyph-map-file" | "TeX-table" | "ofm" | "old-kern" | "symbol" | "dummy-dsig" | "dummy-DSIG" | "tfm" | "no-flex" | "no-hints" | "round" | "composites-in-afm"
                 | "no-mac-names" | "no-special-null-cr" => {}
                 other => return Err(PyValueError::new_err(format!("Unknown flag \"{other}\""))),
             }
@@ -1754,20 +1766,32 @@ impl PyFont {
     fn removeOverlap(&self) {
         self.each_selected(|_, g, q| drop(fontworks_core::ops::remove_overlap(g, q)));
     }
+    /// _FVSimplify: glyphs worth outputting only.
     #[pyo3(signature = (*args))]
-    fn simplify(&self, args: &Bound<'_, PyTuple>) {
-        let _ = args;
-        self.each_selected(|_, g, _| drop(fontworks_core::ops::simplify(g)));
+    fn simplify(&self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        let em = api_more::em_of(&self.f.lock().unwrap().font);
+        let smpl = api_more::simplify_info(args, fontworks_core::splineutil::Simplify::for_em(em), api_more::SimplifyAt::Font)?;
+        self.each_selected(|f, g, q| {
+            if f.index_of(&g.name).is_some_and(|i| f.worth_outputting(i)) {
+                fontworks_core::splineutil::simplify(&mut g.contours, &smpl, Some(em), q);
+            }
+        });
+        Ok(())
     }
-    #[pyo3(signature = (factor = None))]
-    fn round(&self, factor: Option<f64>) {
-        let _ = factor;
-        self.each_selected(|_, g, _| fontworks_core::ops::round(g));
+    #[pyo3(signature = (factor = 1.0))]
+    fn round(&self, factor: f64) {
+        self.each_selected(|_, g, q| fontworks_core::splineutil::round_glyph(g, factor, q));
     }
+    /// FVAddExtrema: the arguments are ignored, only good extrema are added
+    /// to glyphs worth outputting.
     #[pyo3(signature = (*args))]
     fn addExtrema(&self, args: &Bound<'_, PyTuple>) {
         let _ = args;
-        self.each_selected(|_, g, _| drop(fontworks_core::ops::add_extrema(g)));
+        self.each_selected(|f, g, q| {
+            if f.index_of(&g.name).is_some_and(|i| f.worth_outputting(i)) {
+                fontworks_core::splineutil::add_extrema(&mut g.contours, fontworks_core::splineutil::Extrema::OnlyGood, api_more::em_of(f), q);
+            }
+        });
     }
     fn correctDirection(&self) {
         self.each_selected(|f, g, _| fontworks_core::ops::ff_correct_direction_unlinking(f, g));
@@ -1963,12 +1987,13 @@ fn parseTTInstrs<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyByte
 }
 
 #[pyfunction]
-fn unParseTTInstrs(code: &Bound<'_, PyAny>) -> PyResult<String> {
+fn unParseTTInstrs<'py>(py: Python<'py>, code: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {
     let bytes: Vec<u8> = match code.extract::<Vec<u8>>() {
         Ok(b) => b,
         Err(_) => code.try_iter()?.map(|x| x?.extract::<u8>()).collect::<PyResult<_>>()?,
     };
-    Ok(fontworks_core::hinting::ff_unparse(&bytes))
+    // PyBytes_FromString of _IVUnParseInstrs's text.
+    Ok(PyBytes::new(py, fontworks_core::hinting::ff_unparse(&bytes).as_bytes()))
 }
 
 #[pyfunction]
