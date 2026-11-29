@@ -121,7 +121,7 @@ impl PyContour {
     fn addExtrema(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let (mode, emsize) = extrema_args(args)?;
         let q = self.is_quadratic;
-        on_contour(self, |g| splineutil::add_extrema(&mut g.contours, mode, emsize, q))
+        on_contour(self, |g| splineutil::add_extrema(g, mode, emsize, q))
     }
     #[pyo3(signature = (factor = 1.0))]
     fn round(&mut self, factor: f64) -> PyResult<()> {
@@ -326,7 +326,7 @@ impl PyFont {
         });
     }
     fn canonicalStart(&self) {
-        self.each_selected(|_, g, q| splineutil::canonical_start(&mut g.contours, q));
+        self.each_selected(|_, g, q| splineutil::canonical_start(g, q));
     }
     fn intersect(&self) {
         self.each_selected(|_, g, q| drop(fontworks_core::ops::intersect(g, q)));

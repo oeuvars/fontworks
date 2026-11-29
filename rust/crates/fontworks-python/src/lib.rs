@@ -524,14 +524,14 @@ impl PyContour {
     #[pyo3(signature = (*args))]
     fn simplify<'py>(slf: Bound<'py, Self>, args: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, Self>> {
         slf.borrow().check()?;
-        let mut cs = vec![slf.borrow().to_core()];
+        let mut g = Glyph { contours: vec![slf.borrow().to_core()], ..Default::default() };
         // An empty contour is as simple as it can be: FontForge returns
         // before it reads the arguments.
-        if !cs[0].points.is_empty() {
+        if !g.contours[0].points.is_empty() {
             let smpl = api_more::simplify_info(args, api_more::SIMPLIFY_UNITS, api_more::SimplifyAt::Contour)?;
             let q = slf.borrow().is_quadratic;
-            fontworks_core::splineutil::simplify_contour(&mut cs, &smpl, q);
-            let made = cs.first().map(|c| PyContour::from_core(c, q)).unwrap_or_default();
+            fontworks_core::splineutil::simplify_contour(&mut g, &smpl, q);
+            let made = g.contours.first().map(|c| PyContour::from_core(c, q)).unwrap_or_default();
             let mut c = slf.borrow_mut();
             c.points = made.points;
         }
@@ -701,7 +701,7 @@ impl PyLayer {
             return Ok(());
         }
         let smpl = api_more::simplify_info(args, api_more::SIMPLIFY_UNITS, api_more::SimplifyAt::Layer)?;
-        self.with(|g, q| fontworks_core::splineutil::simplify(&mut g.contours, &smpl, None, q));
+        self.with(|g, q| fontworks_core::splineutil::simplify(g, &smpl, None, q));
         Ok(())
     }
     /// Rounds every point by itself, as PyFFLayer_Round does.
@@ -722,7 +722,7 @@ impl PyLayer {
     fn addExtrema(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let (mode, emsize) = api_more::extrema_args(args)?;
         self.check()?;
-        self.with(|g, q| fontworks_core::splineutil::add_extrema(&mut g.contours, mode, emsize, q));
+        self.with(|g, q| fontworks_core::splineutil::add_extrema(g, mode, emsize, q));
         Ok(())
     }
     /// Round-trips the layer through splines: empty contours drop out, and
@@ -1052,7 +1052,7 @@ impl PyGlyph {
     fn simplify(&self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let em = self.with(|f, _| api_more::em_of(f))?;
         let smpl = api_more::simplify_info(args, fontworks_core::splineutil::Simplify::for_em(em), api_more::SimplifyAt::Glyph)?;
-        self.edit(|_, g, q| fontworks_core::splineutil::simplify(&mut g.contours, &smpl, Some(em), q))
+        self.edit(|_, g, q| fontworks_core::splineutil::simplify(g, &smpl, Some(em), q))
     }
     #[pyo3(signature = (factor = 1.0))]
     fn round(&self, factor: f64) -> PyResult<()> {
@@ -1062,13 +1062,13 @@ impl PyGlyph {
     #[pyo3(signature = (*args))]
     fn addExtrema(&self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let (mode, _) = api_more::extrema_args(args)?;
-        self.edit(|f, g, q| fontworks_core::splineutil::add_extrema(&mut g.contours, mode, api_more::em_of(f), q))
+        self.edit(|f, g, q| fontworks_core::splineutil::add_extrema(g, mode, api_more::em_of(f), q))
     }
     fn correctDirection(&self) -> PyResult<()> {
         self.edit(|_, g, _| drop(fontworks_core::ops::ff_correct_direction(g)))
     }
     fn canonicalStart(&self) -> PyResult<()> {
-        self.edit(|_, g, q| fontworks_core::splineutil::canonical_start(&mut g.contours, q))
+        self.edit(|_, g, q| fontworks_core::splineutil::canonical_start(g, q))
     }
     fn autoHint(&self) -> PyResult<()> {
         self.with(|f, i| {
@@ -1140,18 +1140,7 @@ impl PyGlyph {
         })?;
         match ext.as_str() {
             "svg" => {
-                let (asc, w) = (font.info.typo_ascender, glyph.advance);
-                let d: String = contours.iter().flat_map(|c| c.path()).map(|e| {
-                    use fontworks_core::PathEl::*;
-                    match e {
-                        MoveTo(x, y) => format!("M{x} {y} "),
-                        LineTo(x, y) => format!("L{x} {y} "),
-                        QuadTo(a, b, x, y) => format!("Q{a} {b} {x} {y} "),
-                        CubicTo(a, b, c, d, x, y) => format!("C{a} {b} {c} {d} {x} {y} "),
-                        Close => "Z ".into(),
-                    }
-                }).collect();
-                let text = format!("<?xml version=\"1.0\" standalone=\"no\"?>\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\" >\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 -{asc} {w} {}\">\n  <g transform=\"matrix(1 0 0 -1 0 0)\">\n   <path fill=\"currentColor\" d=\"{}\" />\n  </g>\n</svg>\n", font.info.units_per_em, d.trim());
+                let text = self.with(|f, i| fontworks_core::svgexport::export(f, i))?;
                 std::fs::write(&file, text).map_err(err)
             }
             "eps" | "ps" | "glif" => {
@@ -1368,11 +1357,7 @@ impl PyFont {
     #[new]
     fn new() -> Self {
         // FontForge's new fonts are empty, with an ISO 8859-1 encoding.
-        let mut font = Font::blank(PathBuf::from("Untitled1.sfd"));
-        let names: Vec<String> = font.glyphs.iter().map(|g| g.name.clone()).collect();
-        names.iter().for_each(|n| drop(font.remove_glyph(n)));
-        font.extra.lib.insert(format!("{}encoding", fontworks_core::ATTR_PREFIX), plist::Value::String("ISO8859-1".into()));
-        let f = shared(font);
+        let f = shared(Font::ff_new());
         f.lock().unwrap().new = true;
         api_module::call_hook("newFontHook", &f);
         PyFont { f }
@@ -1773,7 +1758,7 @@ impl PyFont {
         let smpl = api_more::simplify_info(args, fontworks_core::splineutil::Simplify::for_em(em), api_more::SimplifyAt::Font)?;
         self.each_selected(|f, g, q| {
             if f.index_of(&g.name).is_some_and(|i| f.worth_outputting(i)) {
-                fontworks_core::splineutil::simplify(&mut g.contours, &smpl, Some(em), q);
+                fontworks_core::splineutil::simplify(g, &smpl, Some(em), q);
             }
         });
         Ok(())
@@ -1789,7 +1774,7 @@ impl PyFont {
         let _ = args;
         self.each_selected(|f, g, q| {
             if f.index_of(&g.name).is_some_and(|i| f.worth_outputting(i)) {
-                fontworks_core::splineutil::add_extrema(&mut g.contours, fontworks_core::splineutil::Extrema::OnlyGood, api_more::em_of(f), q);
+                fontworks_core::splineutil::add_extrema(g, fontworks_core::splineutil::Extrema::OnlyGood, api_more::em_of(f), q);
             }
         });
     }

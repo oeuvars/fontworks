@@ -44,12 +44,25 @@ fn splines(lines: &[&str], quadratic: bool) -> Vec<Contour> {
     splines_marked(lines, quadratic).0
 }
 
+/// Per contour lists of point indices, for the glyph lib.
+fn index_lists(lists: &[Vec<usize>]) -> Option<plist::Value> {
+    lists.iter().any(|m| !m.is_empty()).then(|| plist::Value::Array(lists.iter().map(|m| plist::Value::Array(m.iter().map(|&i| plist::Value::Integer((i as u64).into())).collect())).collect()))
+}
+
 /// [`splines`], with per contour the indices of the on-curve points an
-/// order2 file marks as implied (flag 0x80: no TrueType point number).
-fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usize>>) {
+/// order2 file marks as implied (flag 0x80: no TrueType point number), and
+/// of the points ending a cubic curve read as a line. In an order2 file a
+/// line from a point whose control has a TrueType number (`m`/`l`/`c`
+/// flags `,ttf,nextcp`) is a quadratic spline with its control on that
+/// point, as FontForge's `SplineRefigure2` keeps it.
+fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usize>>, Vec<Vec<usize>>) {
     let mut contours: Vec<Contour> = Vec::new();
     let mut implied: Vec<Vec<usize>> = Vec::new();
     let mut marks: Vec<usize> = Vec::new();
+    let mut flats: Vec<Vec<usize>> = Vec::new();
+    let mut flat: Vec<usize> = Vec::new();
+    // The last point's nextcpindex: 0xfffe none yet, 0xffff not numbered.
+    let mut last_ncp: u32 = 0xfffe;
     let mut current: Vec<Point> = Vec::new();
     let finish = |pts: &mut Vec<Point>, out: &mut Vec<Contour>| {
         if pts.is_empty() {
@@ -74,18 +87,29 @@ fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usi
         // The closing point of a contour is its first again: its mark is the first's.
         let closing = parts[op_at] != "m" && current.first().is_some_and(|f| v.len() >= 2 && (f.x - v[v.len() - 2]).abs() < 0.01 && (f.y - v[v.len() - 1]).abs() < 0.01);
         let marked = quadratic && flags & 0x80 != 0 && !closing;
+        // The point's own `,ttfindex,nextcpindex`, when written.
+        let ncp: u32 = parts.get(op_at + 1).and_then(|f| f.split(',').nth(2)).and_then(|v| v.parse::<i64>().ok()).map_or(0xfffe, |v| if v < 0 { 0xffff } else { v as u32 });
+        let numbered_line = quadratic && parts[op_at] == "l" && last_ncp < 0xfffe && !current.is_empty();
+        if numbered_line {
+            let from = current[current.len() - 1];
+            current.push(Point::new(from.x, from.y, PointType::OffCurve));
+        }
         match (parts[op_at], v.len()) {
             ("m", 2..) => {
                 finish(&mut current, &mut contours);
                 implied.push(std::mem::take(&mut marks));
+                flats.push(std::mem::take(&mut flat));
                 current.push(Point { x: v[0], y: v[1], typ: PointType::Move, smooth });
             }
-            ("l", 2..) => current.push(Point { x: v[0], y: v[1], typ: PointType::Line, smooth }),
+            ("l", 2..) => current.push(Point { x: v[0], y: v[1], typ: if numbered_line { PointType::QCurve } else { PointType::Line }, smooth }),
             ("c", 6..) => {
                 let prev = current.last().copied();
                 let controls_flat = prev.is_some_and(|p| (p.x - v[0]).abs() < 0.01 && (p.y - v[1]).abs() < 0.01 && (v[2] - v[4]).abs() < 0.01 && (v[3] - v[5]).abs() < 0.01);
                 if controls_flat {
                     current.push(Point { x: v[4], y: v[5], typ: PointType::Line, smooth });
+                    if !quadratic {
+                        flat.push(if closing { 0 } else { current.len() - 1 });
+                    }
                 } else if quadratic {
                     // Order2 fonts write the single control twice.
                     current.push(Point::new(v[0], v[1], PointType::OffCurve));
@@ -101,12 +125,67 @@ fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usi
         if marked && !current.is_empty() {
             marks.push(current.len() - 1);
         }
+        last_ncp = ncp;
     });
     finish(&mut current, &mut contours);
     implied.push(marks);
-    // The first entry belongs to the contour before the first `m`.
+    flats.push(flat);
+    // The first entries belong to the contour before the first `m`.
     implied.remove(0);
-    (contours, implied)
+    flats.remove(0);
+    (contours, implied, flats)
+}
+
+/// FontForge's point type (0 curve, 1 corner, 2 tangent, 3 hv curve) for
+/// each point [`splines`] makes, -1 for control points, when a layer has a
+/// tangent or hv curve the smooth flag cannot tell from a curve. A closed
+/// contour's first point keeps its `m` line's type, as SFDCloseCheck does.
+fn point_types(lines: &[&str], quadratic: bool) -> Option<plist::Value> {
+    let mut all: Vec<Vec<i64>> = Vec::new();
+    let mut cur: Vec<i64> = Vec::new();
+    let mut at: Vec<(f32, f32)> = Vec::new();
+    let finish = |cur: &mut Vec<i64>, at: &mut Vec<(f32, f32)>, all: &mut Vec<Vec<i64>>| {
+        if cur.is_empty() {
+            return;
+        }
+        let (f, l) = (at[0], at[at.len() - 1]);
+        if at.len() > 1 && (f.0 - l.0).abs() < 0.01 && (f.1 - l.1).abs() < 0.01 {
+            cur.pop();
+        }
+        all.push(std::mem::take(cur));
+        at.clear();
+    };
+    lines.iter().for_each(|line| {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let Some(op_at) = parts.iter().position(|t| *t == "m" || *t == "l" || *t == "c") else { return };
+        let v: Vec<f32> = parts[..op_at].iter().filter_map(|t| t.parse().ok()).collect();
+        let flags: i64 = parts.get(op_at + 1).and_then(|f| f.split(',').next()?.parse().ok()).unwrap_or(1);
+        let typ = flags & 3;
+        match (parts[op_at], v.len()) {
+            ("m", 2..) => {
+                finish(&mut cur, &mut at, &mut all);
+                cur.push(typ);
+                at.push((v[0], v[1]));
+            }
+            ("l", 2..) => {
+                cur.push(typ);
+                at.push((v[0], v[1]));
+            }
+            ("c", 6..) => {
+                let prev = at.last().copied();
+                let flat = prev.is_some_and(|p| (p.0 - v[0]).abs() < 0.01 && (p.1 - v[1]).abs() < 0.01 && (v[2] - v[4]).abs() < 0.01 && (v[3] - v[5]).abs() < 0.01);
+                let offs = if flat { 0 } else if quadratic { 1 } else { 2 };
+                cur.extend(std::iter::repeat_n(-1, offs));
+                at.extend(std::iter::repeat_n((f32::NAN, f32::NAN), offs));
+                cur.push(typ);
+                at.push((v[4], v[5]));
+            }
+            _ => {}
+        }
+    });
+    finish(&mut cur, &mut at, &mut all);
+    let needed = all.iter().flatten().any(|t| *t >= 2);
+    needed.then(|| plist::Value::Array(all.into_iter().map(|c| plist::Value::Array(c.into_iter().map(|t| plist::Value::Integer(t.into())).collect())).collect()))
 }
 
 /// Reads an `.sfd` file.
@@ -604,11 +683,16 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                 others.entry(layer).or_default().push(l);
             }
         });
-        let (contours, implied) = splines_marked(&fore, quadratic);
+        let (contours, implied, flat) = splines_marked(&fore, quadratic);
         raw.glyph.contours = contours;
-        if implied.iter().any(|m| !m.is_empty()) {
-            let list = implied.iter().map(|m| plist::Value::Array(m.iter().map(|&i| plist::Value::Integer((i as u64).into())).collect())).collect();
-            raw.glyph.lib.insert(crate::order2::IMPLIED.to_string(), plist::Value::Array(list));
+        if let Some(v) = point_types(&fore, quadratic) {
+            raw.glyph.lib.insert(crate::splineutil::POINT_TYPES.to_string(), v);
+        }
+        if let Some(v) = index_lists(&implied) {
+            raw.glyph.lib.insert(crate::order2::IMPLIED.to_string(), v);
+        }
+        if let Some(v) = index_lists(&flat) {
+            raw.glyph.lib.insert(crate::order2::FLAT.to_string(), v);
         }
         if !quadratic && !raw.glyph.contours.is_empty() && renumbered_on_load(text, block) {
             raw.glyph.lib.insert(crate::order2::RENUMBERED.to_string(), plist::Value::Boolean(true));

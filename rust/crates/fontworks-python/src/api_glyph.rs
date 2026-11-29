@@ -139,19 +139,18 @@ pub fn find_pattern(contours: &[Contour], pattern: &[Contour], error: f64) -> Op
 
 /// CanonicalContours over the glyph's foreground layers.
 pub fn canonical_contours(g: &mut Glyph) {
-    let mut layers: Vec<&mut Vec<Contour>> = std::iter::once(&mut g.contours).chain(g.layers.values_mut()).collect();
-    splineutil::canonical_contours(&mut layers);
+    splineutil::canonical_contours(g);
 }
 
 impl PyContour {
     /// A FontForge contour action: an empty contour is left alone.
-    fn splines(&mut self, f: impl FnOnce(&mut Vec<Contour>, bool)) {
+    fn splines(&mut self, f: impl FnOnce(&mut Glyph, bool)) {
         if self.points.is_empty() {
             return;
         }
-        let mut c = vec![self.to_core()];
-        f(&mut c, self.is_quadratic);
-        *self = PyContour { name: self.name.clone(), ..PyContour::from_core(&c[0], self.is_quadratic) };
+        let mut g = Glyph { contours: vec![self.to_core()], ..Default::default() };
+        f(&mut g, self.is_quadratic);
+        *self = PyContour { name: self.name.clone(), ..PyContour::from_core(&g.contours[0], self.is_quadratic) };
     }
 }
 
@@ -588,18 +587,18 @@ impl PyGlyph {
         crate::api_font::generic_setattr(slf.as_any(), name, &value)
     }
     fn addInflections(&self) -> PyResult<()> {
-        self.edit(|_, g, q| splineutil::add_inflections(&mut g.contours, q))
+        self.edit(|_, g, q| splineutil::add_inflections(g, q))
     }
     fn balance(&self) -> PyResult<()> {
-        self.edit(|_, g, q| splineutil::balance(&mut g.contours, q))
+        self.edit(|_, g, q| splineutil::balance(g, q))
     }
     fn harmonize(&self) -> PyResult<()> {
-        self.edit(|_, g, q| splineutil::harmonize(&mut g.contours, q))
+        self.edit(|_, g, q| splineutil::harmonize(g, q))
     }
     /// SCRoundToCluster on the foreground, hints included.
     #[pyo3(signature = (within = 0.1, max = 0.5))]
     fn cluster(&self, within: f64, max: f64) -> PyResult<()> {
-        self.edit(|_, g, q| splineutil::cluster(&mut [&mut g.contours], Some(&mut g.stems), within, max, q))
+        self.edit(|_, g, q| splineutil::cluster(g, false, within, max, q))
     }
     fn canonicalContours(&self) -> PyResult<()> {
         self.edit(|_, g, _| canonical_contours(g))
@@ -942,17 +941,17 @@ impl PyLayer {
         Ok(())
     }
     fn addInflections(&mut self) {
-        self.with(|g, q| splineutil::add_inflections(&mut g.contours, q));
+        self.with(|g, q| splineutil::add_inflections(g, q));
     }
     fn balance(&mut self) {
-        self.with(|g, q| splineutil::balance(&mut g.contours, q));
+        self.with(|g, q| splineutil::balance(g, q));
     }
     fn harmonize(&mut self) {
-        self.with(|g, q| splineutil::harmonize(&mut g.contours, q));
+        self.with(|g, q| splineutil::harmonize(g, q));
     }
     #[pyo3(signature = (within = 0.1, max = 0.5))]
     fn cluster(&mut self, within: f64, max: f64) {
-        self.with(|g, q| splineutil::cluster(&mut [&mut g.contours], None, within, max, q));
+        self.with(|g, q| splineutil::cluster(g, false, within, max, q));
     }
     fn interpolateNewLayer(&self, other: &Bound<'_, PyAny>, amount: f64) -> PyResult<PyLayer> {
         let c = geometry::interpolate(&self.to_core(), &contours_of(other)?, amount as f32).map_err(err)?;
@@ -1031,17 +1030,17 @@ impl PyContour {
         geometry::similar(&[self.to_core()], &[other.to_core()], error)
     }
     fn addInflections(&mut self) {
-        self.splines(|c, q| splineutil::add_inflections(c, q));
+        self.splines(splineutil::add_inflections);
     }
     fn balance(&mut self) {
-        self.splines(|c, q| splineutil::balance(c, q));
+        self.splines(splineutil::balance);
     }
     fn harmonize(&mut self) {
-        self.splines(|c, q| splineutil::harmonize(c, q));
+        self.splines(splineutil::harmonize);
     }
     #[pyo3(signature = (within = 0.1, max = 0.5))]
     fn cluster(&mut self, within: f64, max: f64) {
-        self.splines(|c, q| splineutil::cluster(&mut [c], None, within, max, q));
+        self.splines(|g, q| splineutil::cluster(g, false, within, max, q));
     }
     /// The cubic polynomial of the segment starting at point `pos`:
     /// ((ax, bx, cx, dx), (ay, by, cy, dy)).

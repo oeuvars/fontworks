@@ -149,6 +149,34 @@ fn open_font(session: &mut Session, path: &str) -> R {
 /// after or before any, when errors are not raised.
 fn select(session: &mut Session, args: &[Value], value: bool, clear: bool, by_ranges: bool, signal: bool) -> R {
     let open = session.font()?;
+    // FontForge selects an encoding slot whether or not a glyph is there;
+    // here the glyph is made for an encoded character with none yet, as
+    // FontForge makes it once the slot is used (SFMakeChar).
+    for v in args {
+        let c = match v {
+            Value::Unicode(u) => char::from_u32(*u as u32),
+            Value::Str(n) if open.font.index_of(n).is_none() => crate::agl::unicode(n).or_else(|| {
+                let mut ch = n.chars();
+                match (ch.next(), ch.next()) {
+                    (Some(c), None) => Some(c),
+                    _ => None,
+                }
+            }),
+            _ => None,
+        };
+        let Some(c) = c.filter(|c| open.font.index_of_char(*c).is_none()) else { continue };
+        let enc = crate::encoding::encoding_name(&open.font);
+        let encoded = enc.to_lowercase().starts_with("unicode") || crate::encoding::code_page(&enc).is_some_and(|(_, e)| e.chars().contains(&c));
+        if !encoded {
+            continue;
+        }
+        let name = crate::encoding::name_for(c, crate::encoding::Names::Friendly);
+        let em = open.font.info.units_per_em;
+        if let Ok(i) = open.font.add_glyph(&name, Some(c), em) {
+            open.font.glyphs[i].lib.insert(format!("{}widthset", crate::ufo::ATTR_PREFIX), plist::Value::Boolean(false));
+            open.selected.resize(open.font.glyphs.len(), false);
+        }
+    }
     let slots = crate::encoding::encoding_slots(&open.font);
     let enc_count = slots.iter().copied().max().map_or(0, |m| m + 1).max(crate::encoding::encoding_size(&open.font));
     if clear {
@@ -433,8 +461,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
         "Open" => open_font(session, &arg(0).map(s).ok_or("Open needs a file name")?),
         "New" => {
-            let n = session.fonts.len() + 1;
-            let font = Font::blank(std::path::PathBuf::from(format!("Untitled{n}.sfd")));
+            let font = Font::ff_new();
             let len = font.glyphs.len();
             session.fonts.push(Open { font, selected: vec![false; len], changed: false, vars: Default::default(), mm_normal: None });
             session.current = Some(session.fonts.len() - 1);
@@ -1288,12 +1315,11 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(())
         }),
         "CanonicalStart" => each(session, |_, g, q| {
-            crate::splineutil::canonical_start(&mut g.contours, q);
+            crate::splineutil::canonical_start(g, q);
             Ok(())
         }),
         "CanonicalContours" => each(session, |_, g, _| {
-            let mut layers: Vec<&mut Vec<crate::outline::Contour>> = std::iter::once(&mut g.contours).chain(g.layers.values_mut()).collect();
-            crate::splineutil::canonical_contours(&mut layers);
+            crate::splineutil::canonical_contours(g);
             Ok(())
         }),
         "Simplify" => {
@@ -1331,7 +1357,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             drop(kept);
             each(session, move |font, g, q| {
                 if font.index_of(&g.name).is_some_and(|i| font.worth_outputting(i)) {
-                    crate::splineutil::simplify(&mut g.contours, &smpl, Some(em), q);
+                    crate::splineutil::simplify(g, &smpl, Some(em), q);
                 }
                 Ok(())
             })
@@ -1348,9 +1374,9 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             }
             each(session, move |_, g, q| {
                 match name {
-                    "NearlyHvCps" => crate::splineutil::nearly_hv_cps(&mut g.contours, err, q),
-                    "NearlyHvLines" => crate::splineutil::nearly_hv_lines(&mut g.contours, err, q),
-                    _ => drop(crate::splineutil::nearly_lines(&mut g.contours, err, q)),
+                    "NearlyHvCps" => crate::splineutil::nearly_hv_cps(g, err, q),
+                    "NearlyHvLines" => crate::splineutil::nearly_hv_lines(g, err, q),
+                    _ => drop(crate::splineutil::nearly_lines(g, err, q)),
                 }
                 Ok(())
             })
@@ -1363,9 +1389,9 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             each(session, move |font, g, q| {
                 if font.index_of(&g.name).is_some_and(|i| font.worth_outputting(i)) {
                     match name {
-                        "Balance" => crate::splineutil::balance(&mut g.contours, q),
-                        "Harmonize" => crate::splineutil::harmonize(&mut g.contours, q),
-                        _ => crate::splineutil::add_inflections(&mut g.contours, q),
+                        "Balance" => crate::splineutil::balance(g, q),
+                        "Harmonize" => crate::splineutil::harmonize(g, q),
+                        _ => crate::splineutil::add_inflections(g, q),
                     }
                 }
                 Ok(())
@@ -1383,7 +1409,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             }
             each(session, move |font, g, q| {
                 if font.index_of(&g.name).is_some_and(|i| font.worth_outputting(i)) {
-                    crate::splineutil::add_extrema(&mut g.contours, mode, font.metrics.units_per_em as f64, q);
+                    crate::splineutil::add_extrema(g, mode, font.metrics.units_per_em as f64, q);
                 }
                 Ok(())
             })
@@ -1412,8 +1438,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                 _ => 0.5,
             };
             each(session, move |_, g, q| {
-                let mut layers: Vec<&mut Vec<crate::outline::Contour>> = std::iter::once(&mut g.contours).chain(g.layers.values_mut()).collect();
-                crate::splineutil::cluster(&mut layers, Some(&mut g.stems), within, max, q);
+                crate::splineutil::cluster(g, true, within, max, q);
                 Ok(())
             })
         }

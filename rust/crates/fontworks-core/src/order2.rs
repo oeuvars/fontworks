@@ -28,10 +28,10 @@ enum Pt {
 /// A `SplinePoint` of a spline set being built. Links are indices into the
 /// set's points; the spline ending at a point is described by `prev` and
 /// `prev_linear` (its `islinear`), which is all the conversion reads back.
-/// `numbered` is a `nextcpindex` below 0xfffe: the control point after it
-/// has a TrueType point number, as SFD and TrueType loading give points
-/// followed by a curve, so a quadratic spline from it keeps a control point
-/// that sits on an end point.
+/// `nextcpindex` and `ttfindex` are FontForge's TrueType point numbers
+/// (0xfffe none, 0xffff not numbered): a quadratic spline from a point whose
+/// control is numbered keeps a control point that sits on an end point, and
+/// TrueType output numbers them again. `dont` is `dontinterpolate`.
 #[derive(Clone, Copy, Debug)]
 struct Sp {
     me: P,
@@ -43,13 +43,15 @@ struct Sp {
     next: Option<usize>,
     prev: Option<usize>,
     prev_linear: bool,
-    numbered: bool,
+    nextcpindex: u32,
+    ttfindex: u32,
+    dont: bool,
 }
 
 impl Sp {
     /// `SplinePointCreate`.
     fn new(me: P) -> Sp {
-        Sp { me, nextcp: me, prevcp: me, nonextcp: true, noprevcp: true, pt: Pt::Curve, next: None, prev: None, prev_linear: false, numbered: false }
+        Sp { me, nextcp: me, prevcp: me, nonextcp: true, noprevcp: true, pt: Pt::Curve, next: None, prev: None, prev_linear: false, nextcpindex: 0xfffe, ttfindex: 0xfffe, dont: false }
     }
 }
 
@@ -76,7 +78,7 @@ impl Set {
     /// points carry no TrueType number).
     fn make2(&mut self, from: usize, to: usize) {
         let (f, t) = (self.pts[from], self.pts[to]);
-        let none = !f.numbered && (f.nextcp == f.me || t.prevcp == t.me);
+        let none = f.nextcpindex >= 0xfffe && (f.nextcp == f.me || t.prevcp == t.me);
         if none {
             self.pts[from].nextcp = f.me;
             self.pts[to].prevcp = t.me;
@@ -803,6 +805,62 @@ struct Source {
     pts: Vec<Sp>,
     quad: Vec<bool>,
     closed: bool,
+    /// Each point's index in the contour, `None` for an implied point.
+    idx: Vec<Option<usize>>,
+    /// A TrueType contour that starts on the control point before its
+    /// first on-curve point.
+    cp_first: bool,
+}
+
+/// FontForge's TrueType numbers of a cubic SFD contour as it reads them:
+/// the first point's `ttfindex`, then each on-curve point's `nextcpindex`.
+type Numbers = (u32, Vec<u32>);
+
+/// The numbers SFD loading gives a cubic glyph's points (sfd.cpp
+/// `SFDGetSplineSet`): one counter through the glyph, a number for each
+/// point and for the control points of each curve; a closed contour's
+/// repeated start point gives its number back. `flat` lists, per contour,
+/// the points ending a curve whose controls sit on its ends (read as lines).
+fn sfd_numbers(cs: &[Contour], flat: &[Vec<usize>]) -> Vec<Numbers> {
+    let mut t: u32 = 0;
+    cs.iter()
+        .enumerate()
+        .map(|(ci, c)| {
+            let ons: Vec<usize> = (0..c.points.len()).filter(|&i| c.points[i].on_curve()).collect();
+            if ons.is_empty() {
+                return (0xfffe, Vec::new());
+            }
+            let k = ons.len();
+            let is_flat = |i: usize| flat.get(ci).is_some_and(|f| f.contains(&i));
+            // Whether the segment ending at on-curve point `j` is a curve.
+            let curve_into = |j: usize| {
+                let end = ons[j];
+                let offs = if j == 0 { c.points.len() - 1 - ons[k - 1] } else { end - ons[j - 1] - 1 };
+                offs > 0 || is_flat(end)
+            };
+            let first = t;
+            t += 1;
+            let mut ncp = vec![0xfffe; k];
+            for j in 1..k {
+                ncp[j - 1] = if curve_into(j) {
+                    t += 1;
+                    t - 1
+                } else {
+                    0xffff
+                };
+                t += 1;
+            }
+            if c.is_closed() {
+                ncp[k - 1] = if curve_into(0) {
+                    t += 1;
+                    t - 1
+                } else {
+                    0xffff
+                };
+            }
+            (first, ncp)
+        })
+        .collect()
 }
 
 /// Outline coordinates as the decimals FontForge read, not their f32 value.
@@ -811,15 +869,18 @@ fn dec(v: f32) -> f64 {
 }
 
 impl Source {
-    /// `numbered`: cubic points followed by a curve carry a number for
-    /// their control point (fonts FontForge read from SFD or TrueType);
-    /// quadratic ones always do.
-    fn of(c: &Contour, numbered: bool) -> Option<Source> {
+    /// `numbers`: the cubic points' numbers as SFD loading gives them,
+    /// none for outlines built in Python or renumbered. Points before a
+    /// quadratic spline always have a numbered control.
+    fn of(c: &Contour, numbers: Option<&Numbers>) -> Option<Source> {
         let closed = c.is_closed();
-        let pts: Vec<Point> = with_implied(c, false).into_iter().map(|(p, _)| p).collect();
+        let listed = with_implied(c, false);
+        let pts: Vec<Point> = listed.iter().map(|(p, _)| *p).collect();
         if pts.is_empty() || !pts[0].on_curve() {
             return None;
         }
+        let raw = &c.points;
+        let cp_first = closed && raw.len() > 1 && !raw[0].on_curve() && raw[1].on_curve();
         let at = |p: &Point| [dec(p.x), dec(p.y)];
         let kind = |i: usize| {
             let p = pts[i];
@@ -835,7 +896,7 @@ impl Source {
                 _ => Pt::Tangent,
             }
         };
-        let mut s = Source { pts: vec![Sp { pt: kind(0), ..Sp::new(at(&pts[0])) }], quad: Vec::new(), closed };
+        let mut s = Source { pts: vec![Sp { pt: kind(0), ..Sp::new(at(&pts[0])) }], quad: Vec::new(), closed, idx: vec![listed[0].1], cp_first };
         let n = pts.len();
         let mut offs: Vec<P> = Vec::new();
         let stop = if closed { n + 1 } else { n };
@@ -849,9 +910,13 @@ impl Source {
             let last = s.pts.len() - 1;
             let me = at(&p);
             let mut end = Sp { pt: kind(i), ..Sp::new(me) };
-            if !offs.is_empty() {
-                s.pts[last].numbered = numbered || p.typ == PointType::QCurve || offs.len() == 1;
-            }
+            s.pts[last].nextcpindex = if offs.is_empty() {
+                0xffff
+            } else if p.typ == PointType::QCurve || offs.len() == 1 {
+                0
+            } else {
+                0xfffe
+            };
             match offs.len() {
                 0 => s.quad.push(false),
                 1 => {
@@ -865,7 +930,8 @@ impl Source {
                         let mid = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
                         let l = s.pts.len() - 1;
                         s.pts[l].nextcp = w[0];
-                        s.pts.push(Sp { prevcp: w[0], nextcp: w[1], numbered: true, ..Sp::new(mid) });
+                        s.pts.push(Sp { prevcp: w[0], nextcp: w[1], nextcpindex: 0, ..Sp::new(mid) });
+                        s.idx.push(None);
                         s.quad.push(true);
                     }
                     let l = s.pts.len() - 1;
@@ -885,7 +951,13 @@ impl Source {
                 s.pts[0].prevcp = end.prevcp;
             } else {
                 s.pts.push(end);
+                s.idx.push(listed[i].1);
             }
+        }
+        // Cubic SFD points carry the numbers the file gave them.
+        if let Some((first, ncp)) = numbers.filter(|(_, n)| n.len() == s.pts.len() && !s.quad.iter().any(|q| *q)) {
+            s.pts[0].ttfindex = *first;
+            s.pts.iter_mut().zip(ncp).for_each(|(p, &n)| p.nextcpindex = n);
         }
         // `SplineRefigure`: the no-control flags agree at both ends; a
         // quadratic control keeps its number, so it stays even on an end.
@@ -956,14 +1028,22 @@ fn contour_of(o: &Set, order: &[usize], closed: bool, quadratic: bool) -> Contou
 }
 
 /// `SSttfApprox`: a contour as quadratic splines.
-fn ss_ttf_approx(c: &Contour, numbered: bool) -> Contour {
-    let Some(src) = Source::of(c, numbered) else { return c.clone() };
+fn ss_ttf_approx(c: &Contour, numbers: Option<&Numbers>) -> Contour {
+    let Some((o, closed)) = ss_ttf_approx_set(c, numbers) else { return c.clone() };
+    contour_of(&o, &o.walk(), closed, true)
+}
+
+/// [`ss_ttf_approx`] as the spline set, and whether it is closed.
+fn ss_ttf_approx_set(c: &Contour, numbers: Option<&Numbers>) -> Option<(Set, bool)> {
+    let src = Source::of(c, numbers)?;
     let mut o = Set::default();
     o.pts.push(Sp { next: None, prev: None, ..src.pts[0] });
     let mut last = 0;
     for i in 0..src.quad.len() {
         last = ttf_approx(&mut o, &src.cubic(i), last);
-        o.pts[last].numbered = src.pts[(i + 1) % src.pts.len()].numbered;
+        let to = src.pts[(i + 1) % src.pts.len()];
+        o.pts[last].nextcpindex = to.nextcpindex;
+        o.pts[last].ttfindex = to.ttfindex;
     }
     if src.closed && last != 0 {
         let l = o.pts[last];
@@ -980,7 +1060,80 @@ fn ss_ttf_approx(c: &Contour, numbered: bool) -> Contour {
     // `SPLCategorizePoints`: each spline's start, and an open contour's end.
     let kinds: Vec<Pt> = order.iter().map(|&i| if o.pts[i].next.is_some() || (order.len() > 1 && i == *order.last().unwrap()) { category(&o, i) } else { o.pts[i].pt }).collect();
     order.iter().zip(kinds).for_each(|(&i, k)| o.pts[i].pt = k);
-    contour_of(&o, &order, src.closed && o.pts[0].prev.is_some(), true)
+    let closed = src.closed && o.pts[0].prev.is_some();
+    Some((o, closed))
+}
+
+/// `SPInterpolate`: an on-curve point TrueType can leave out, midway
+/// (within .1) between its two control points.
+fn interpolates(o: &Set, i: usize) -> bool {
+    let sp = o.pts[i];
+    !sp.dont && !sp.nonextcp && !sp.noprevcp && (0..2).all(|k| {
+        let m = (sp.nextcp[k] + sp.prevcp[k]) / 2.0;
+        sp.me[k] >= m - 0.1 && sp.me[k] <= m + 0.1
+    })
+}
+
+/// `SSTtfNumberPoints` then `SSAddPoints` for one spline set: numbers its
+/// points from `pnum` and lists the ones `glyf` holds, unrounded. A control
+/// point without a spline gets a number when a stale one from reading the
+/// file happens to match, and is written too.
+fn tt_add_points(o: &mut Set, cp_first: bool, pnum: &mut u32) -> Vec<(f64, f64, bool)> {
+    let order = o.walk();
+    let start = *pnum;
+    let first_prev = o.pts[0].prev;
+    let starts_with_cp = !o.pts[0].noprevcp && (cp_first || interpolates(o, 0));
+    if let Some(p) = first_prev.filter(|_| starts_with_cp) {
+        o.pts[p].nextcpindex = *pnum;
+        *pnum += 1;
+    }
+    for &i in &order {
+        o.pts[i].ttfindex = if interpolates(o, i) {
+            0xffff
+        } else {
+            *pnum += 1;
+            *pnum - 1
+        };
+        let sp = o.pts[i];
+        if sp.nonextcp && sp.nextcpindex != *pnum {
+            o.pts[i].nextcpindex = 0xffff;
+        } else if !starts_with_cp || sp.next.is_some_and(|n| n != 0) {
+            o.pts[i].nextcpindex = *pnum;
+            *pnum += 1;
+        }
+    }
+    let mut out = Vec::new();
+    if first_prev.is_some_and(|p| o.pts[p].nextcpindex == start) {
+        out.push((o.pts[0].prevcp[0], o.pts[0].prevcp[1], false));
+    }
+    for &i in &order {
+        let sp = o.pts[i];
+        if sp.ttfindex != 0xffff || !interpolates(o, i) {
+            out.push((sp.me[0], sp.me[1], true));
+        }
+        if sp.nextcpindex == start {
+            break;
+        }
+        if (sp.nextcpindex != 0xffff && sp.nextcpindex != 0xfffe) || !sp.nonextcp {
+            out.push((sp.nextcp[0], sp.nextcp[1], false));
+        }
+        if sp.next.is_none() {
+            break;
+        }
+    }
+    out
+}
+
+/// A source contour linked as a spline set, as FontForge holds it.
+fn set_of(src: &Source) -> Set {
+    let mut o = Set { pts: src.pts.clone() };
+    let n = o.pts.len();
+    (0..src.quad.len()).for_each(|i| {
+        let j = (i + 1) % n;
+        let linear = o.pts[i].nonextcp;
+        o.link(i, j, linear);
+    });
+    o
 }
 
 /// `ImproveB3CPForQuadratic`: nudges one coordinate of the raised control
@@ -1030,7 +1183,7 @@ fn improve_b3(from: f64, ncp: &mut f64, pcp: &mut f64, to: f64) {
 
 /// `SSPSApprox`: a contour as cubic splines.
 fn ss_ps_approx(c: &Contour) -> Contour {
-    let Some(src) = Source::of(c, false) else { return c.clone() };
+    let Some(src) = Source::of(c, None) else { return c.clone() };
     let mut o = Set::default();
     o.pts.push(Sp { next: None, prev: None, ..src.pts[0] });
     let mut last = 0;
@@ -1080,7 +1233,30 @@ fn ss_ps_approx(c: &Contour) -> Contour {
 /// FontForge would have read from SFD or TrueType, whose points carry
 /// TrueType numbers; outlines built in Python do not.
 pub fn to_quadratic(cs: &[Contour], numbered: bool) -> Vec<Contour> {
-    cs.iter().map(|c| ss_ttf_approx(c, numbered)).collect()
+    to_quadratic_numbered(cs, numbered.then(|| sfd_numbers(cs, &[])).as_deref())
+}
+
+fn to_quadratic_numbered(cs: &[Contour], numbers: Option<&[Numbers]>) -> Vec<Contour> {
+    cs.iter().enumerate().map(|(i, c)| ss_ttf_approx(c, numbers.and_then(|n| n.get(i)))).collect()
+}
+
+/// Glyph lib key: per foreground contour, the points of a cubic SFD that
+/// end a curve read as a line (controls on its ends), which SFD loading
+/// still numbered as a curve.
+pub const FLAT: &str = "com.fontworks.attr.flatCurves";
+
+fn index_lists(g: &Glyph, key: &str) -> Vec<Vec<usize>> {
+    g.lib
+        .get(key)
+        .and_then(plist::Value::as_array)
+        .map(|cs| cs.iter().map(|c| c.as_array().map_or(Vec::new(), |v| v.iter().filter_map(|i| i.as_unsigned_integer().map(|i| i as usize)).collect())).collect())
+        .unwrap_or_default()
+}
+
+/// The SFD numbers of a glyph's foreground, when FontForge would still
+/// have them.
+fn glyph_numbers(g: &Glyph, font_numbered: bool) -> Option<Vec<Numbers>> {
+    glyph_numbered(g, font_numbered).then(|| sfd_numbers(&g.contours, &index_lists(g, FLAT)))
 }
 
 /// `SplineSetsPSApprox`.
@@ -1114,59 +1290,26 @@ pub const IMPLIED: &str = "com.fontworks.attr.ttImplied";
 /// point before it.
 pub fn tt_contours(font: &Font, g: &Glyph) -> Vec<Vec<(f64, f64, bool)>> {
     let quad = is_quadratic_font(font);
-    let contours = if quad { g.contours.clone() } else { to_quadratic(&g.contours, glyph_numbered(g, numbered(font))) };
-    let implied: Vec<Vec<usize>> = g
-        .lib
-        .get(IMPLIED)
-        .and_then(plist::Value::as_array)
-        .map(|cs| cs.iter().map(|c| c.as_array().map_or(Vec::new(), |v| v.iter().filter_map(|i| i.as_unsigned_integer().map(|i| i as usize)).collect())).collect())
-        .unwrap_or_default();
+    let numbers = if quad { None } else { glyph_numbers(g, numbered(font)) };
+    let implied = index_lists(g, IMPLIED);
     let read_from_glyf = font.format == crate::Format::TrueType;
     let has_code = g.instructions.as_ref().is_some_and(|c| !c.is_empty());
-    contours
+    let mut pnum = 0;
+    g.contours
         .iter()
         .enumerate()
-        .filter(|(_, c)| !c.points.is_empty())
-        .map(|(ci, c)| {
-            let closed = c.is_closed();
-            let listed = with_implied(c, true);
-            let n = listed.len();
-            let at = |k: usize| [dec(listed[k].0.x), dec(listed[k].0.y)];
-            let keep = |k: usize| match listed[k].1 {
-                None => false,
-                Some(_) if !quad => false,
-                Some(_) if read_from_glyf => true,
-                Some(i) => !implied.get(ci).is_some_and(|v| v.contains(&i)) && has_code,
+        .filter_map(|(ci, c)| {
+            let (mut o, cp_first) = if quad {
+                let src = Source::of(c, None)?;
+                let mut o = set_of(&src);
+                o.pts.iter_mut().zip(&src.idx).for_each(|(p, idx)| {
+                    p.dont = idx.is_some_and(|i| read_from_glyf || (has_code && !implied.get(ci).is_some_and(|v| v.contains(&i))));
+                });
+                (o, src.cp_first)
+            } else {
+                (ss_ttf_approx_set(c, numbers.as_ref().and_then(|n| n.get(ci)))?.0, false)
             };
-            let interpolated = |k: usize| {
-                if !listed[k].0.on_curve() || keep(k) || n < 3 || (!closed && (k == 0 || k == n - 1)) {
-                    return false;
-                }
-                let (a, b) = ((k + n - 1) % n, (k + 1) % n);
-                if listed[a].0.on_curve() || listed[b].0.on_curve() {
-                    return false;
-                }
-                let (p, pa, pb) = (at(k), at(a), at(b));
-                (0..2).all(|i| {
-                    let m = (pa[i] + pb[i]) / 2.0;
-                    p[i] >= m - 0.1 && p[i] <= m + 0.1
-                })
-            };
-            let starts_with_cp = closed && interpolated(0);
-            let mut out = Vec::new();
-            if starts_with_cp {
-                let p = at(n - 1);
-                out.push((p[0], p[1], false));
-            }
-            for k in 0..n {
-                let on = listed[k].0.on_curve();
-                if (on && interpolated(k)) || (!on && starts_with_cp && k == n - 1) {
-                    continue;
-                }
-                let p = at(k);
-                out.push((p[0], p[1], on));
-            }
-            out
+            Some(tt_add_points(&mut o, cp_first, &mut pnum))
         })
         .collect()
 }
@@ -1200,6 +1343,7 @@ pub enum Layer<'a> {
 /// the glyph lib kept for the old points no longer apply.
 pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbered: bool) {
     let numbered = glyph_numbered(g, numbered);
+    let flat = if layer == Layer::Fore { index_lists(g, FLAT) } else { Vec::new() };
     let cs = match layer {
         Layer::Fore => &mut g.contours,
         Layer::Back => &mut g.background,
@@ -1208,7 +1352,8 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
             None => return,
         },
     };
-    *cs = if quadratic { to_quadratic(cs, numbered) } else { to_cubic(cs) };
+    let numbers = numbered.then(|| sfd_numbers(cs, &flat));
+    *cs = if quadratic { to_quadratic_numbered(cs, numbers.as_deref()) } else { to_cubic(cs) };
     let index = match layer {
         Layer::Back => Some(0),
         Layer::Fore => Some(1),
@@ -1219,6 +1364,7 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
     }
     if layer == Layer::Fore {
         g.lib.remove(IMPLIED);
+        g.lib.remove(FLAT);
     }
     g.edited = true;
 }

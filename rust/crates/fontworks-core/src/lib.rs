@@ -7,6 +7,7 @@ mod sfd_lookups;
 pub mod ot_read;
 pub mod fvtrans;
 pub mod psdict;
+pub mod svgexport;
 pub mod autohint;
 pub mod autowidth;
 pub mod autotrace;

@@ -519,11 +519,27 @@ pub fn decompose(font: &Font, g: &mut Glyph) {
 pub fn unlink_refs(font: &Font, g: &mut Glyph, only: Option<&str>) -> bool {
     let (unlink, keep): (Vec<Component>, Vec<Component>) = std::mem::take(&mut g.components).into_iter().partition(|c| only.is_none_or(|n| c.base == n));
     g.components = keep;
+    // A reference's outline as SCReinstanciateRefChar makes it: the
+    // glyph's contours, then its own references', each point moved by the
+    // composed transform (trimmed to 1/1024) and never reversed.
+    fn instance(font: &Font, name: &str, t: [f64; 6], depth: usize) -> Vec<Contour> {
+        let Some(base) = font.glyph(name).filter(|_| depth < 16) else { return Vec::new() };
+        let mut out: Vec<Contour> = base.contours.iter().map(|c| {
+            let mut c = c.clone();
+            c.points.iter_mut().for_each(|p| (p.x, p.y) = crate::fvtrans::apply(&t, p.x, p.y));
+            c
+        }).collect();
+        base.components.iter().for_each(|r| {
+            let m = r.transform.map(crate::fvtrans::widen);
+            let composed = [m[0] * t[0] + m[1] * t[2], m[0] * t[1] + m[1] * t[3], m[2] * t[0] + m[3] * t[2], m[2] * t[1] + m[3] * t[3], m[4] * t[0] + m[5] * t[2] + t[4], m[4] * t[1] + m[5] * t[3] + t[5]];
+            out.extend(instance(font, &r.base, composed, depth + 1));
+        });
+        out
+    }
     unlink.iter().for_each(|c| {
-        let mut one = Glyph { components: vec![c.clone()], ..Default::default() };
-        decompose(font, &mut one);
+        let contours = instance(font, &c.base, c.transform.map(crate::fvtrans::widen), 0);
         let own = std::mem::take(&mut g.contours);
-        g.contours = one.contours.into_iter().chain(own).collect();
+        g.contours = contours.into_iter().chain(own).collect();
     });
     !unlink.is_empty()
 }

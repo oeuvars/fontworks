@@ -1511,7 +1511,7 @@ impl PyFont {
     fn addInflections(&self) {
         self.each_selected(|f, g, q| {
             if f.index_of(&g.name).is_some_and(|i| f.worth_outputting(i)) {
-                fontworks_core::splineutil::add_inflections(&mut g.contours, q);
+                fontworks_core::splineutil::add_inflections(g, q);
             }
         });
     }
@@ -1521,10 +1521,7 @@ impl PyFont {
     #[pyo3(signature = (within = 0.1, max = 0.5))]
     /// SCRoundToCluster over every foreground layer, hints included.
     fn cluster(&self, within: f64, max: f64) {
-        self.each_selected(|_, g, q| {
-            let mut layers: Vec<&mut Vec<Contour>> = std::iter::once(&mut g.contours).chain(g.layers.values_mut()).collect();
-            fontworks_core::splineutil::cluster(&mut layers, Some(&mut g.stems), within, max, q);
-        });
+        self.each_selected(|_, g, q| fontworks_core::splineutil::cluster(g, true, within, max, q));
     }
     fn nltransform(&self, xexpr: String, yexpr: String) -> PyResult<()> {
         self.each_try(|_, g, _| fontworks_core::geometry::nonlinear(&mut g.contours, &xexpr, &yexpr))

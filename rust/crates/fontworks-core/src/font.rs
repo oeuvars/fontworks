@@ -283,6 +283,32 @@ impl Font {
         Font { metrics: info.metrics(), info, features, glyphs, path, collection: None, format, source, kerning, vkerning: Kerning::default(), programs: None, math: None, base: None, jstf: Vec::new(), cid: None, strikes: Default::default(), layers: Vec::new(), lookups: Vec::new(), extra: Extra::default(), mm: None, index }
     }
 
+    /// A new font as FontForge's SplineFontNew makes one: no glyphs, an
+    /// ISO 8859-1 encoding, named UntitledN (counting up per session), an
+    /// em of 1000 with an 800 ascent, version 001.000.
+    pub fn ff_new() -> Font {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let name = format!("Untitled{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let mut font = Font::blank(PathBuf::from(format!("{name}.sfd")));
+        font.glyphs.clear();
+        font.reindex();
+        let year = crate::fontinfo::date(get_time()).get(..4).and_then(|y| y.parse::<i64>().ok()).unwrap_or(1970);
+        let mut info = font.info.clone();
+        info.family = name.clone();
+        info.postscript_name = name.clone();
+        info.style = "Regular".into();
+        info.version = "001.000".into();
+        info.copyright = format!("Copyright (c) {year}, {}", author().unwrap_or_else(|| "Anonymous".into()));
+        (info.typo_ascender, info.typo_descender, info.hhea_ascender, info.hhea_descender, info.win_ascent, info.win_descent) = (800.0, -200.0, 800.0, -200.0, 800.0, 200.0);
+        font.set_info(info);
+        let attr = |k: &str| format!("{}{k}", crate::ufo::ATTR_PREFIX);
+        font.extra.lib.insert(attr("encoding"), plist::Value::String("ISO8859-1".into()));
+        font.extra.lib.insert(attr("fullname"), plist::Value::String(name));
+        font.extra.lib.insert(attr("ascent"), plist::Value::Integer(800.into()));
+        font.extra.lib.insert(attr("descent"), plist::Value::Integer(200.into()));
+        font
+    }
+
     /// A new, empty font with the basic Latin letters, figures and space,
     /// to be saved as a UFO at `path`.
     pub fn blank(path: PathBuf) -> Font {
@@ -681,4 +707,32 @@ fn steps_bounds(path: &[Step]) -> Option<(f64, f64, f64, f64)> {
         }
     }
     b.map(|r| (r[0], r[1], r[2], r[3]))
+}
+
+/// GetTime: SOURCE_DATE_EPOCH when set, else now (seconds since 1970).
+pub fn get_time() -> i64 {
+    std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))
+}
+
+/// GetAuthor: $USER for reproducible builds (SOURCE_DATE_EPOCH), else
+/// the account's real name.
+pub fn author() -> Option<String> {
+    static AUTHOR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    AUTHOR
+        .get_or_init(|| {
+            if std::env::var_os("SOURCE_DATE_EPOCH").is_some() {
+                if let Ok(u) = std::env::var("USER") {
+                    return Some(u);
+                }
+            }
+            // The passwd entry's full name (g_get_real_name).
+            let out = std::process::Command::new("id").arg("-F").output().ok().filter(|o| o.status.success());
+            let name = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|n| !n.is_empty());
+            name.or_else(|| {
+                let user = std::env::var("USER").ok()?;
+                let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+                passwd.lines().find(|l| l.split(':').next() == Some(user.as_str())).and_then(|l| l.split(':').nth(4)).map(|g| g.split(',').next().unwrap_or("").to_string()).filter(|n| !n.is_empty())
+            })
+        })
+        .clone()
 }
