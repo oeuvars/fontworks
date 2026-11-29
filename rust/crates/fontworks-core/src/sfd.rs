@@ -337,6 +337,21 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
             let text: Vec<&str> = block[at + 1..].iter().take_while(|l| !l.starts_with("EndTTInstrs")).copied().collect();
             raw.glyph.instructions = crate::hinting::ff_parse(&text.join("\n"), &[]).ok();
         }
+        // FontForge's widthset: a "Flags:" line with W. Glyphs without it
+        // are not output unless they draw something.
+        let flags = block.iter().find_map(|l| l.strip_prefix("Flags:")).unwrap_or("");
+        if !flags.contains('W') {
+            raw.glyph.lib.insert(format!("{}widthset", crate::ufo::ATTR_PREFIX), plist::Value::Boolean(false));
+        }
+        // The other Flags letters: H changed since last hinted, M manual
+        // hints, O open in an editor, I instructions out of date.
+        [('H', "changedsincelasthinted"), ('M', "manualHints"), ('O', "wasopen"), ('I', "instructions_out_of_date")].iter().filter(|(c, _)| flags.contains(*c)).for_each(|(_, k)| {
+            raw.glyph.lib.insert(format!("{}{k}", crate::ufo::ATTR_PREFIX), plist::Value::Boolean(true));
+        });
+        if let Some(v) = block.iter().find_map(|l| l.strip_prefix("UnlinkRmOvrlpSave:")).and_then(|v| v.trim().parse::<i64>().ok()).filter(|v| *v != 0) {
+            raw.glyph.lib.insert(format!("{}unlinkRmOvrlpSave", crate::ufo::ATTR_PREFIX), plist::Value::Boolean(true));
+            let _ = v;
+        }
         if let Some(d) = pickle_in(&block.join("\n")) {
             raw.glyph.lib.insert(format!("{}persistent", crate::ufo::ATTR_PREFIX), plist::Value::Data(d));
         }
@@ -370,7 +385,19 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                 }
                 "AltUni2" => {
                     // Triples: unicode, variation selector, flags.
-                    nums(&l[8..]).chunks(3).filter(|c| c.get(1).is_some_and(|vs| *vs < 0.0)).filter_map(|c| char::from_u32(c[0] as u32)).for_each(|u| raw.glyph.unicodes.push(u));
+                    // Hex triples unicode.selector.fid; FontForge lists them
+                    // newest first, so they are kept in reverse file order.
+                    let alts: Vec<char> = l[8..]
+                        .split_whitespace()
+                        .filter_map(|t| {
+                            let p: Vec<&str> = t.split('.').collect();
+                            let u = u32::from_str_radix(p.first()?, 16).ok()?;
+                            let vs = p.get(1).map_or(Some(u32::MAX), |v| u32::from_str_radix(v, 16).ok())?;
+                            (vs == u32::MAX).then(|| char::from_u32(u)).flatten()
+                        })
+                        .collect();
+                    let at = raw.glyph.unicodes.len().min(1);
+                    alts.into_iter().for_each(|u| raw.glyph.unicodes.insert(at, u));
                 }
                 "AnchorPoint" => {
                     // AnchorPoint: "name" x y basechar|mark|basemark|ligature|entry|exit index
@@ -380,8 +407,60 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                         if let (Some(x), Some(y)) = (t.first().and_then(|v| v.parse::<f32>().ok()), t.get(1).and_then(|v| v.parse::<f32>().ok())) {
                             raw.anchor_types.push((name.to_string(), t.get(2).unwrap_or(&"").to_string()));
                             let mark = t.get(2).is_some_and(|k| *k == "mark");
+                            let mut kinds = crate::font::anchor_kinds(&raw.glyph);
                             raw.glyph.anchors.push(crate::font::Anchor { name: if mark { format!("_{name}") } else { name.to_string() }, x, y });
+                            let kind = match t.get(2).copied().unwrap_or("") {
+                                "mark" => "mark",
+                                "baselig" => "ligature",
+                                "basemark" => "basemark",
+                                "entry" => "entry",
+                                "exit" => "exit",
+                                _ => "base",
+                            };
+                            let index = if kind == "ligature" { t.get(3).and_then(|v| v.parse().ok()).unwrap_or(0) } else { -1 };
+                            kinds.push((kind.to_string(), index));
+                            crate::font::set_anchor_kinds(&mut raw.glyph, &kinds);
                         }
+                    }
+                }
+                // Diagonal stems: DStem2 holds left, right and unit; the
+                // old DStem holds four points, kept when they make a
+                // diagonal (SFDReadDHints).
+                "DStem2" | "DStem" => {
+                    let v: Vec<f64> = l[key.len() + 1..].split(|c: char| c.is_whitespace() || c == '<' || c == '>').filter_map(|t| t.parse().ok()).collect();
+                    let mut stems: Vec<DStem> = Vec::new();
+                    if key == "DStem2" {
+                        // Six numbers per stem, then its instances in <...>.
+                        let text = &l[key.len() + 1..];
+                        let mut rest = text;
+                        while !rest.trim().is_empty() {
+                            let (head, tail) = match rest.find('<') {
+                                Some(a) => (&rest[..a], &rest[rest[a..].find('>').map_or(rest.len(), |e| a + e + 1)..]),
+                                None => (rest, ""),
+                            };
+                            let n: Vec<f64> = head.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+                            if n.len() < 6 {
+                                break;
+                            }
+                            stems.push(DStem { left: (n[0], n[1]), right: (n[2], n[3]), unit: (n[4], n[5]), r#where: Vec::new() });
+                            rest = tail;
+                        }
+                    } else {
+                        v.chunks(8).filter(|c| c.len() == 8).for_each(|c| {
+                            let mut bp = [(c[0], c[1]), (c[2], c[3]), (c[4], c[5]), (c[6], c[7])];
+                            if let Some(unit) = points_diagonalable(upm as f64, &mut bp) {
+                                let mut cur = DStem { left: bp[0], right: bp[1], unit, r#where: Vec::new() };
+                                let off = |p: (f64, f64)| (p.0 - cur.left.0) * unit.0 + (p.1 - cur.left.1) * unit.1;
+                                let (rs, re, le) = (off(cur.right), off(bp[2]), off(bp[3]));
+                                cur.r#where = vec![(if rs > 0.0 { rs } else { 0.0 }, if re > le { le } else { re })];
+                                merge_dstem(upm as f64, &mut stems, cur);
+                            }
+                        });
+                    }
+                    if !stems.is_empty() {
+                        let p = |a: (f64, f64)| plist::Value::Array(vec![plist::Value::Real(a.0), plist::Value::Real(a.1)]);
+                        let list = stems.iter().map(|d| plist::Value::Array(vec![p(d.left), p(d.right), p(d.unit)])).collect();
+                        raw.glyph.lib.insert(format!("{}dhints", crate::ufo::ATTR_PREFIX), plist::Value::Array(list));
                     }
                 }
                 "HStem" | "VStem" => {
@@ -409,15 +488,54 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                 }
                 "Width" => raw.glyph.advance = nums(&l[6..]).first().copied().unwrap_or(0.0),
                 "VWidth" => raw.glyph.height = nums(&l[7..]).first().copied(),
+                // TeX: height depth, with two obsolete values after them
+                // in old files, where 0 0 meant unset.
+                "TeX" => {
+                    let v = nums(&l[4..]);
+                    let unset = v.len() > 2 && v[0] == 0.0 && v[1] == 0.0;
+                    if !unset {
+                        ["texheight", "texdepth"].iter().zip(&v).for_each(|(k, n)| {
+                            raw.glyph.lib.insert(format!("{}{k}", crate::ufo::ATTR_PREFIX), plist::Value::Integer((*n as i64).into()));
+                        });
+                    }
+                }
+                // Ligature carets: a count, then each caret's position; the
+                // old LCarets puts flags, a script index and a tag first.
+                "LCarets2" | "LCarets" => {
+                    let body = if key == "LCarets" { l.rsplit_once('\'').map_or("", |(_, r)| r) } else { &l[9..] };
+                    let v = nums(body);
+                    let n = v.first().copied().unwrap_or(0.0) as usize;
+                    v.iter().skip(1).take(n).enumerate().for_each(|(k, x)| raw.glyph.anchors.push(crate::font::Anchor { name: format!("caret_{}", k + 1), x: *x, y: 0.0 }));
+                }
+                "Colour" => {
+                    if let Ok(c) = u32::from_str_radix(l[7..].trim(), 16) {
+                        raw.glyph.lib.insert(format!("{}color", crate::ufo::ATTR_PREFIX), plist::Value::Integer(i64::from(c).into()));
+                        raw.glyph.mark = Some(format!("{},{},{},1", ((c >> 16) & 255) as f64 / 255.0, ((c >> 8) & 255) as f64 / 255.0, (c & 255) as f64 / 255.0));
+                    }
+                }
+                "GlyphClass" => {
+                    if let Ok(c) = l[11..].trim().parse::<i64>() {
+                        raw.glyph.lib.insert(format!("{}glyphclass", crate::ufo::ATTR_PREFIX), plist::Value::Integer(c.into()));
+                    }
+                }
                 "Refer" | "Ref" => {
                     let rest = l.split_once(':').map_or("", |(_, r)| r);
                     let toks: Vec<&str> = rest.split_whitespace().collect();
                     let target = toks.first().and_then(|t| t.parse::<usize>().ok());
                     // Refer: index unicode N|S a b c d e f [flags]; Ref: index unicode a b c d e f
-                    let matrix_at = if key == "Refer" { 3 } else { 2 };
+                    // The S/N selection flag may follow the index or the
+                    // unicode (SFD 1.0 "Ref: enc unicode S matrix").
+                    let flag_at = (1..3).find(|k| matches!(toks.get(*k), Some(&"S") | Some(&"N")));
+                    let matrix_at = flag_at.map_or(if key == "Refer" { 3 } else { 2 }, |k| k + 1);
                     let m: Vec<f32> = toks.iter().skip(matrix_at).take(6).filter_map(|t| t.parse().ok()).collect();
                     if let (Some(t), 6) = (target, m.len()) {
                         raw.refs.push((t, key == "Refer", [m[0], m[1], m[2], m[3], m[4], m[5]]));
+                        // Whether the reference is selected (S), in reference order.
+                        let selected = flag_at.and_then(|k| toks.get(k)) == Some(&"S");
+                        let attr = format!("{}refselected", crate::ufo::ATTR_PREFIX);
+                        if let plist::Value::Array(a) = raw.glyph.lib.entry(attr).or_insert_with(|| plist::Value::Array(Vec::new())) {
+                            a.push(plist::Value::Boolean(selected));
+                        }
                     }
                 }
                 "Kerns2" | "Kerns" | "KernsSLI" | "KernsSLIF" | "KernsSLIFO" | "VKerns2" | "VKerns" | "VKernsSLI" | "VKernsSLIF" | "VKernsSLIFO" => {
@@ -482,6 +600,29 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     }
 
     // Index maps for resolving references and kerning.
+    // Glyph positions as SFDGetChar assigns them: the file's orig_pos, a
+    // running count when it is missing or 65535 ("don't know"), and the
+    // end of the font when the position is already taken.
+    {
+        let (mut counter, mut count) = (0usize, 0usize);
+        let mut taken: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        raws.iter_mut().for_each(|r| {
+            let mut p = match r.orig {
+                Some(65535) | None => {
+                    counter += 1;
+                    counter - 1
+                }
+                Some(p) => p,
+            };
+            if p < count && taken.contains(&p) {
+                p = count;
+            }
+            count = count.max(p + 1);
+            counter = counter.max(p + 1);
+            taken.insert(p);
+            r.orig = Some(p);
+        });
+    }
     let by_orig: HashMap<usize, String> = raws.iter().enumerate().map(|(i, r)| (r.orig.unwrap_or(i), r.glyph.name.clone())).collect();
     let by_enc: HashMap<i64, String> = raws.iter().map(|r| (r.enc, r.glyph.name.clone())).collect();
     let resolve = |t: usize, orig: bool, has_orig: bool| -> Option<String> {
@@ -503,7 +644,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         r.glyph.components = r
             .refs
             .iter()
-            .filter_map(|(t, orig, m)| Some(Component { base: resolve(*t, *orig, has_orig)?, transform: *m }))
+            .filter_map(|(t, orig, m)| Some(Component { base: resolve(*t, *orig, false)?, transform: *m }))
             .collect();
         // Kern targets are encoding slots unless the keyword says otherwise
         // (Kerns2, KernsSLIFO), whatever the references use.
@@ -540,8 +681,11 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         })
     });
     font.lookups = ot.lookups;
+    // A "MarkAttachClasses: 1" header (class 0 only) is kept as an empty
+    // list: FontForge's feature file writer tells it from no header.
+    let empty_classes = head.iter().any(|l| l.trim_start() == "MarkAttachClasses: 1");
     for (key, list) in [("markClasses", &ot.mark_classes), ("markSets", &ot.mark_sets)] {
-        if !list.is_empty() {
+        if !list.is_empty() || (key == "markClasses" && empty_classes) {
             let v = list.iter().map(|(n, g)| plist::Value::Array(vec![plist::Value::String(n.clone()), plist::Value::Array(g.iter().cloned().map(plist::Value::String).collect())])).collect();
             font.extra.lib.insert(format!("{}{key}", crate::ufo::ATTR_PREFIX), plist::Value::Array(v));
         }
@@ -655,6 +799,48 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     info.x_height = x.unwrap_or(info.x_height);
     info.cap_height = h.unwrap_or(info.cap_height);
     font.set_info(info);
+    // A glyph that is only an unmoved reference to a glyph of its own name
+    // is another encoding of that glyph (SCDuplicate): FontForge drops it
+    // and gives the glyph its code point as an alternate.
+    if font.cid.is_none() {
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let mut k = 0;
+        while k < font.glyphs.len() {
+            let g = &font.glyphs[k];
+            let dup = g.contours.is_empty() && g.layers.is_empty() && g.components.len() == 1 && g.components[0].base == g.name && g.components[0].transform == identity;
+            let base = dup.then(|| font.glyphs.iter().position(|o| o.name == g.name)).flatten().filter(|b| *b != k);
+            match base {
+                Some(b) => {
+                    let gone = font.glyphs.remove(k);
+                    let b = if b > k { b - 1 } else { b };
+                    let target = &mut font.glyphs[b].unicodes;
+                    gone.unicodes.into_iter().for_each(|u| {
+                        if !target.contains(&u) {
+                            target.push(u);
+                        }
+                    });
+                }
+                None => k += 1,
+            }
+        }
+        font.reindex();
+    }
+    // GlyphClass (0 automatic, 1 no class, 2 base, 3 ligature, 4 mark,
+    // 5 component) becomes the glyph's OpenType category.
+    let class_attr = format!("{}glyphclass", crate::ufo::ATTR_PREFIX);
+    let classes: Vec<(String, &str)> = font
+        .glyphs
+        .iter_mut()
+        .filter_map(|g| {
+            let c = g.lib.remove(&class_attr)?.as_signed_integer()?;
+            Some((g.name.clone(), ["", "unassigned", "base", "ligature", "mark", "component"].get(c as usize).copied().filter(|c| !c.is_empty())?))
+        })
+        .collect();
+    if !classes.is_empty() {
+        let mut cats = font.extra.lib.get("public.openTypeCategories").and_then(|v| v.as_dictionary().cloned()).unwrap_or_default();
+        classes.into_iter().for_each(|(n, c)| drop(cats.insert(n, plist::Value::String(c.into()))));
+        font.extra.lib.insert("public.openTypeCategories".into(), plist::Value::Dictionary(cats));
+    }
     crate::lookups::sync(&mut font);
     Ok(font)
 }
@@ -1008,16 +1194,62 @@ pub fn write(font: &Font) -> String {
         if let Some(h) = g.height {
             o += &format!("VWidth: {}\n", fmt(h));
         }
-        o += "Flags: W\n";
+        let class = font.extra.lib.get("public.openTypeCategories").and_then(|v| v.as_dictionary()).and_then(|d| d.get(&g.name)).and_then(plist::Value::as_string);
+        if let Some(c) = class.and_then(|c| ["", "unassigned", "base", "ligature", "mark", "component"].iter().position(|k| *k == c)) {
+            o += &format!("GlyphClass: {c}\n");
+        }
+        if let Some(c) = gattr("color").and_then(plist::Value::as_signed_integer).filter(|c| *c >= 0) {
+            o += &format!("Colour: {c:x}\n");
+        }
+        let tex = |k: &str| gattr(k).and_then(plist::Value::as_signed_integer);
+        if tex("texheight").is_some() || tex("texdepth").is_some() {
+            o += &format!("TeX: {} {}\n", tex("texheight").unwrap_or(0x7fff), tex("texdepth").unwrap_or(0x7fff));
+        }
+        if gattr("unlinkRmOvrlpSave").and_then(plist::Value::as_boolean) == Some(true) {
+            o += "UnlinkRmOvrlpSave: 1\n";
+        }
+        let on = |k: &str| gattr(k).and_then(plist::Value::as_boolean) == Some(true);
+        let flags: String = [(on("changedsincelasthinted"), 'H'), (on("manualHints"), 'M'), (gattr("widthset").and_then(plist::Value::as_boolean) != Some(false), 'W'), (on("instructions_out_of_date"), 'I')]
+            .iter()
+            .filter(|(b, _)| *b)
+            .map(|(_, c)| *c)
+            .collect();
+        if !flags.is_empty() {
+            o += &format!("Flags: {flags}\n");
+        }
         let hints = |kind: &str, l: &[(f32, f32)]| if l.is_empty() { String::new() } else { format!("{kind}: {}\n", l.iter().map(|(a, w)| if *w < 0.0 { format!("{} {}G", fmt(*a), fmt(-w)) } else { format!("{} {}", fmt(*a), fmt(*w)) }).collect::<Vec<_>>().join(" ")) };
         o += &hints("HStem", &g.stems.h);
         o += &hints("VStem", &g.stems.v);
-        g.anchors.iter().for_each(|a| {
-            let (name, kind) = match a.name.strip_prefix('_') {
-                Some(n) => (n, "mark"),
-                None => (a.name.as_str(), "basechar"),
+        // Diagonal stems: left, right and unit per stem (SFDDumpDHintList).
+        if let Some(d) = gattr("dhints").and_then(plist::Value::as_array).filter(|d| !d.is_empty()) {
+            let n = |v: &plist::Value| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)).unwrap_or(0.0);
+            let stems: Vec<String> = d
+                .iter()
+                .filter_map(|s| {
+                    let p: Vec<f64> = s.as_array()?.iter().flat_map(|pt| pt.as_array().map(|a| a.iter().map(n).collect::<Vec<_>>()).unwrap_or_default()).collect();
+                    (p.len() == 6).then(|| p.iter().map(|v| fmt(*v as f32)).collect::<Vec<_>>().join(" "))
+                })
+                .collect();
+            o += &format!("DStem2: {}\n", stems.join(" "));
+        }
+        let kinds = crate::font::anchor_kinds(g);
+        // Ligature carets are kept as caret_N anchors.
+        let mut carets: Vec<(usize, f32)> = g.anchors.iter().filter_map(|a| Some((a.name.strip_prefix("caret_")?.parse().ok()?, a.x))).collect();
+        carets.sort_by_key(|c| c.0);
+        if !carets.is_empty() {
+            o += &format!("LCarets2: {} {}\n", carets.len(), carets.iter().map(|c| format!("{}", c.1.round() as i64)).collect::<Vec<_>>().join(" "));
+        }
+        g.anchors.iter().zip(&kinds).filter(|(a, _)| !a.name.starts_with("caret_")).for_each(|(a, (kind, index))| {
+            let name = a.name.strip_prefix('_').unwrap_or(&a.name);
+            let kind = match kind.as_str() {
+                "mark" => "mark",
+                "ligature" => "baselig",
+                "basemark" => "basemark",
+                "entry" => "entry",
+                "exit" => "exit",
+                _ => "basechar",
             };
-            o += &format!("AnchorPoint: \"{name}\" {} {} {kind} 0\n", fmt(a.x), fmt(a.y));
+            o += &format!("AnchorPoint: \"{name}\" {} {} {kind} {}\n", fmt(a.x), fmt(a.y), (*index).max(0));
         });
         o += "LayerCount: 2\n";
         if !g.background.is_empty() {
@@ -1031,10 +1263,12 @@ pub fn write(font: &Font) -> String {
             o += &spline(&g.contours.iter().flat_map(|c| c.path()).collect::<Vec<_>>());
             o += "EndSplineSet\n";
         }
-        g.components.iter().for_each(|c| {
+        let selected = gattr("refselected").and_then(plist::Value::as_array).cloned().unwrap_or_default();
+        g.components.iter().enumerate().for_each(|(k, c)| {
             if let Some(t) = font.index_of(&c.base) {
                 let [a, b, cc, d, e, f] = c.transform;
-                o += &format!("Refer: {t} {} N {} {} {} {} {} {} 2\n", font.glyphs[t].unicode().map_or(-1, |u| u as i64), fmt(a), fmt(b), fmt(cc), fmt(d), fmt(e), fmt(f));
+                let s = if selected.get(k).and_then(plist::Value::as_boolean) == Some(true) { "S" } else { "N" };
+                o += &format!("Refer: {t} {} {s} {} {} {} {} {} {} 2\n", font.glyphs[t].unicode().map_or(-1, |u| u as i64), fmt(a), fmt(b), fmt(cc), fmt(d), fmt(e), fmt(f));
             }
         });
         if let Some(lines) = ot.glyph_lines.get(&g.name) {
@@ -1128,7 +1362,8 @@ pub(crate) fn utf7_unquote(text: &str) -> String {
                         bytes.push((acc >> n & 255) as u8);
                     }
                 });
-                let units: Vec<u16> = bytes.chunks(2).filter(|c| c.len() == 2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                // A zero unit ends FontForge's C string, so it is dropped.
+                let units: Vec<u16> = bytes.chunks(2).filter(|c| c.len() == 2).map(|c| u16::from_be_bytes([c[0], c[1]])).filter(|u| *u != 0).collect();
                 out.push_str(&String::from_utf16_lossy(&units));
             }
             i = if b.get(j) == Some(&b'-') { j + 1 } else { j };
@@ -1367,5 +1602,125 @@ fn kern_classes(tables: &[crate::sfd_lookups::KernTable], pairs: &mut Pairs, gro
                 p.entry((g1, g2)).or_insert(*v);
             }
         });
+    }
+}
+
+/// A diagonal stem: its left and right edge points, the edges' unit
+/// vector and where along it the stem applies.
+struct DStem {
+    left: (f64, f64),
+    right: (f64, f64),
+    unit: (f64, f64),
+    r#where: Vec<(f64, f64)>,
+}
+
+/// FontForge's PointsDiagonalable: whether four points make two parallel
+/// diagonal edges, reordered to left start, right start, left end, right
+/// end, with the edges' unit vector.
+fn points_diagonalable(em: f64, bp: &mut [(f64, f64); 4]) -> Option<(f64, f64)> {
+    let dist_error_diag = 0.0065 * em;
+    let base = bp[0];
+    for i in 1..4 {
+        let mut line1 = [base, bp[i]];
+        let others: Vec<(f64, f64)> = (1..4).filter(|j| *j != i).map(|j| bp[j]).collect();
+        let mut line2 = [others[0], others[1]];
+        let mut u1 = (line1[1].0 - line1[0].0, line1[1].1 - line1[0].1);
+        let mut u2 = (line2[1].0 - line2[0].0, line2[1].1 - line2[0].1);
+        if u1.0 == 0.0 || u1.1 == 0.0 || u2.0 == 0.0 || u2.1 == 0.0 {
+            continue;
+        }
+        let len1 = (u1.0.powi(2) + u1.1.powi(2)).sqrt();
+        let len2 = (u2.0.powi(2) + u2.1.powi(2)).sqrt();
+        u1 = (u1.0 / len1, u1.1 / len1);
+        u2 = (u2.0 / len2, u2.1 / len2);
+        let dot = u1.0 * u2.1 - u1.1 * u2.0;
+        if dot <= -0.05 || dot >= 0.05 {
+            continue;
+        }
+        if u1.0 < 0.0 {
+            line1.swap(0, 1);
+            u1 = (-u1.0, -u1.1);
+        }
+        if u2.0 < 0.0 {
+            line2.swap(0, 1);
+            u2 = (-u2.0, -u2.1);
+        }
+        let off1 = (line1[1].0 - line1[0].0) * u2.1 - (line1[1].1 - line1[0].1) * u2.0;
+        let off2 = (line2[1].0 - line2[0].0) * u1.1 - (line2[1].1 - line2[0].1) * u1.0;
+        let unit = if len1 > len2 && off2.abs() < 2.0 * dist_error_diag {
+            u1
+        } else if off1.abs() < 2.0 * dist_error_diag {
+            u2
+        } else {
+            continue;
+        };
+        let width = (line2[0].0 - line1[0].0) * unit.1 - (line2[0].1 - line1[0].1) * unit.0;
+        if width.abs() > len1 || width.abs() > len2 {
+            continue;
+        }
+        if width < 0.0 {
+            std::mem::swap(&mut line1[0], &mut line2[0]);
+            std::mem::swap(&mut line1[1], &mut line2[1]);
+        }
+        *bp = [line1[0], line2[0], line1[1], line2[1]];
+        return Some(unit);
+    }
+    None
+}
+
+/// FontForge's MergeDStemInfo: adds a diagonal stem unless an equal or
+/// colinear one is there (which takes it as one more instance, or is
+/// replaced by it), keeping stems ordered left to right.
+fn merge_dstem(em: f64, ds: &mut Vec<DStem>, test: DStem) {
+    if ds.is_empty() {
+        ds.push(test);
+        return;
+    }
+    let dist_error_diag = em * 0.0065;
+    for k in 0..ds.len() {
+        let dn = &ds[k];
+        if test.unit == dn.unit && test.left == dn.left && test.right == dn.right {
+            return;
+        }
+        let dot = test.unit.0 * dn.unit.1 - test.unit.1 * dn.unit.0;
+        if dot <= -0.5 || dot >= 0.5 {
+            continue;
+        }
+        let loff = (test.left.0 - dn.left.0) * dn.unit.1 - (test.left.1 - dn.left.1) * dn.unit.0;
+        let roff = (test.right.0 - dn.right.0) * dn.unit.1 - (test.right.1 - dn.right.1) * dn.unit.0;
+        if loff <= -dist_error_diag || loff >= dist_error_diag || roff <= -dist_error_diag || roff >= dist_error_diag {
+            continue;
+        }
+        let soff = (test.left.0 - dn.left.0) * dn.unit.0 + (test.left.1 - dn.left.1) * dn.unit.1;
+        let (mut ibegin, mut iend) = (0.0, 0.0);
+        let overlap = if !dn.r#where.is_empty() && test.r#where.len() == 1 {
+            ibegin = test.r#where[0].0 + soff;
+            iend = test.r#where[0].1 + soff;
+            dn.r#where.iter().any(|&(b, e)| (b <= ibegin && ibegin <= e) || (b <= iend && iend <= e) || (ibegin <= b && e <= iend))
+        } else {
+            true
+        };
+        if !overlap {
+            ds[k].r#where.push((ibegin, iend));
+        } else {
+            ds[k] = test;
+        }
+        return;
+    }
+    // Ordered by the left edge's key point: x, then y downwards.
+    let key = |d: &DStem| if d.unit.1 < 0.0 { d.right } else { d.left };
+    let b = key(&test);
+    let first = key(&ds[0]);
+    if b.0 < first.0 || (b.0 == first.0 && b.1 >= first.1) {
+        ds.insert(0, test);
+        return;
+    }
+    for k in 0..ds.len() {
+        let p = key(&ds[k]);
+        let next = ds.get(k + 1).map(key);
+        if (p.0 < b.0 || (p.0 == b.0 && p.1 >= b.1)) && next.is_none_or(|n| b.0 < n.0 || (b.0 == n.0 && b.1 >= n.1)) {
+            ds.insert(k + 1, test);
+            return;
+        }
     }
 }

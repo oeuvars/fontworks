@@ -545,6 +545,12 @@ const XHEIGHT: &[(u32, u32)] = &[
 const ASCENDER: &[(u32, u32)] = &[(0x62, 0x62), (0x64, 0x64), (0x66, 0x66), (0x68, 0x68), (0x6b, 0x6b), (0x6c, 0x6c), (0x3b3, 0x3b3), (0x3b4, 0x3b4), (0x3b6, 0x3b6), (0x3b8, 0x3b8), (0x444, 0x444), (0x452, 0x452)];
 const DESCENDER: &[(u32, u32)] = &[(0x67, 0x67), (0x6a, 0x6a), (0x70, 0x70), (0x71, 0x71), (0x79, 0x79), (0x3b2, 0x3b2), (0x3b3, 0x3b3), (0x3c7, 0x3c7), (0x3c8, 0x3c8), (0x434, 0x434), (0x440, 0x440), (0x443, 0x443), (0x444, 0x444), (0x452, 0x452), (0x458, 0x458)];
 
+/// SFCapHeight and SFXHeight with their errors: None when no glyph of
+/// the list is in the font.
+pub(crate) fn cap_and_x_height(font: &Font) -> (Option<f64>, Option<f64>) {
+    (standard_height(font, true, CAPHEIGHT), standard_height(font, true, XHEIGHT))
+}
+
 /// SFStandardHeight: the mode of the flat tops (or bottoms) of the listed
 /// characters, else the mean of the curved ones, snapped to the bottom of
 /// the closest blue zone within an em/100. None when no glyph is there.
@@ -644,7 +650,7 @@ fn quick_xheight(font: &Font) -> f64 {
 /// Python form: kind name, then values in font units; or SetTeXParams'
 /// arguments: kind number, design size in points, slant in percent, then
 /// font units), defaulted by TeXDefaultParams when unset.
-fn tex_data(font: &Font) -> (u8, [i32; 22], i32) {
+pub(crate) fn tex_data(font: &Font) -> (u8, [i32; 22], i32) {
     let attr = |k: &str| font.extra.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
     let num = |v: &plist::Value| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)).unwrap_or(0.0);
     let em = em(font) as f64;

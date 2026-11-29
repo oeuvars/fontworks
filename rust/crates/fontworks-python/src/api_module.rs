@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, Weak};
 
-use pyo3::exceptions::PyEnvironmentError;
+use pyo3::exceptions::{PyEnvironmentError, PyTypeError};
 use pyo3::types::PyModule;
 
 use super::*;
@@ -39,6 +39,10 @@ fn set_hook(name: &str, o: Option<Py<PyAny>>) {
 
 pub(crate) fn separation_hook(_py: Python<'_>) -> Option<Py<PyAny>> {
     hook("separation")
+}
+
+fn hook_value(name: &str) -> Option<Py<PyAny>> {
+    hook(name)
 }
 
 /// The OpenType script tag of a character (ISO 15924, lower case, with
@@ -259,9 +263,24 @@ pub fn activeLayer() -> i64 {
     1
 }
 
+/// `(hook[, arg[, name]])`: `hook(glyph1, glyph2, context[, arg])` gives
+/// the visual separation of two glyphs for autoWidth and autoKern; None
+/// removes it. The name is ignored, as in FontForge.
 #[pyfunction]
-pub fn registerGlyphSeparationHook(hook: Py<PyAny>) {
+#[pyo3(signature = (hook, arg = None, name = None))]
+pub fn registerGlyphSeparationHook(py: Python<'_>, hook: Py<PyAny>, arg: Option<Py<PyAny>>, name: Option<Py<PyAny>>) -> PyResult<()> {
+    let _ = name;
+    if hook.is_none(py) {
+        set_hook("separation", None);
+        set_hook("separation_arg", None);
+        return Ok(());
+    }
+    if !hook.bind(py).is_callable() {
+        return Err(PyTypeError::new_err("First argument is not callable"));
+    }
     set_hook("separation", Some(hook));
+    set_hook("separation_arg", arg.filter(|a| !a.is_none(py)));
+    Ok(())
 }
 
 fn nib_token(tok: &str) -> PyResult<String> {
@@ -333,67 +352,68 @@ pub fn askMulti(args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> Py
 
 // ------------------------------------------------------ autowidth objects
 
-/// A glyph as a separation hook sees it (python.cpp's AWGlyph).
+/// A glyph as a separation hook sees it (python.cpp's AWGlyph): its box
+/// and edge samples as the autowidth code measured them.
 #[pyclass(name = "awglyph", module = "fontforge")]
 pub struct PyAWGlyph {
-    f: Shared,
-    name: String,
-}
-
-impl PyAWGlyph {
-    pub fn new(f: Shared, name: &str) -> Self {
-        PyAWGlyph { f, name: name.to_string() }
-    }
-    fn bounds(&self) -> (f32, f32, f32, f32) {
-        let s = self.f.lock().unwrap();
-        s.font.index_of(&self.name).and_then(|i| s.font.bounds(i)).unwrap_or_default()
-    }
+    glyph: Option<PyGlyph>,
+    bb: (f64, f64, f64, f64),
+    imin_y: i32,
+    imax_y: i32,
+    left: Py<PyAWGlyphIndex>,
+    right: Py<PyAWGlyphIndex>,
 }
 
 #[pymethods]
 impl PyAWGlyph {
     #[getter]
-    fn glyph(&self) -> PyGlyph {
-        PyGlyph { f: self.f.clone(), name: self.name.clone() }
+    fn glyph(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match &self.glyph {
+            Some(g) => Ok(Py::new(py, PyGlyph { f: g.f.clone(), name: g.name.clone() })?.into_any()),
+            None => Ok(py.None()),
+        }
     }
     #[getter]
     fn boundingbox(&self) -> (f64, f64, f64, f64) {
-        let b = self.bounds();
-        (b.0 as f64, b.1 as f64, b.2 as f64, b.3 as f64)
+        self.bb
     }
     #[getter]
-    fn iminY(&self) -> i64 {
-        self.bounds().1.floor() as i64
+    fn iminY(&self) -> i32 {
+        self.imin_y
     }
     #[getter]
-    fn imaxY(&self) -> i64 {
-        self.bounds().3.ceil() as i64
-    }
-    /// The ink's left edge at each unit height from iminY to imaxY.
-    #[getter]
-    fn left(&self) -> Vec<f64> {
-        self.edges(true)
+    fn imaxY(&self) -> i32 {
+        self.imax_y
     }
     #[getter]
-    fn right(&self) -> Vec<f64> {
-        self.edges(false)
+    fn left(&self, py: Python<'_>) -> Py<PyAWGlyphIndex> {
+        self.left.clone_ref(py)
+    }
+    #[getter]
+    fn right(&self, py: Python<'_>) -> Py<PyAWGlyphIndex> {
+        self.right.clone_ref(py)
     }
 }
 
-impl PyAWGlyph {
-    fn edges(&self, left: bool) -> Vec<f64> {
-        let s = self.f.lock().unwrap();
-        let Some(g) = s.font.glyph(&self.name) else { return Vec::new() };
-        let b = self.bounds();
-        let step = (s.font.info.units_per_em / 100.0).max(1.0);
-        let mut y = b.1.floor();
-        let mut out = Vec::new();
-        while y <= b.3.ceil() {
-            let edge = fontworks_core::geometry::bounds_at(&g.contours, true, y as f64, None);
-            out.push(edge.map_or(if left { f64::MAX } else { f64::MIN }, |e| if left { e.0 } else { e.1 }));
-            y += step;
+/// An AWGlyph's left or right edge, indexed by band from iminY to imaxY.
+#[pyclass(name = "awglyphIndex", module = "fontforge")]
+pub struct PyAWGlyphIndex {
+    imin_y: i32,
+    values: Vec<i16>,
+}
+
+#[pymethods]
+impl PyAWGlyphIndex {
+    fn __len__(&self) -> usize {
+        self.values.len()
+    }
+    fn __getitem__(&self, index: &Bound<'_, PyAny>) -> PyResult<i32> {
+        let pos: i64 = index.extract().map_err(|_| PyTypeError::new_err("Index must be an integer"))?;
+        let at = pos - self.imin_y as i64;
+        if at < 0 || at as usize >= self.values.len() {
+            return Err(PyTypeError::new_err("Index out of bounds"));
         }
-        out
+        Ok(self.values[at as usize] as i32)
     }
 }
 
@@ -401,20 +421,61 @@ impl PyAWGlyph {
 #[pyclass(name = "awcontext", module = "fontforge")]
 pub struct PyAWContext {
     #[pyo3(get)]
-    emSize: f64,
+    emSize: i32,
     #[pyo3(get)]
-    regionHeight: f64,
+    regionHeight: i32,
     #[pyo3(get)]
     denom: f64,
     #[pyo3(get)]
     font: Option<Py<PyFont>>,
 }
 
-impl PyAWContext {
-    pub fn new(font: &fontworks_core::Font) -> Self {
-        let em = font.info.units_per_em as f64;
-        PyAWContext { emSize: em, regionHeight: (em / 100.0).max(1.0), denom: em / 50.0, font: None }
-    }
+/// Runs `run` with the registered glyph separation hook, if any, as the
+/// autowidth code's separation. Each glyph gets one AWGlyph object for the
+/// run, as in FontForge. A hook that raises or returns a non-integer
+/// prints the error and counts as -1.
+pub(crate) fn with_separation_hook<R>(py: Python<'_>, f: &Shared, names: &[String], run: impl FnOnce(Option<fontworks_core::autowidth::SeparationHook>) -> R) -> R {
+    let Some(hook) = separation_hook(py) else { return run(None) };
+    let arg = hook_value("separation_arg");
+    let mut cache: HashMap<(Option<usize>, i32, i32), Py<PyAWGlyph>> = HashMap::new();
+    let mut ctx: Option<Py<PyAWContext>> = None;
+    let mut object = |g: &fontworks_core::autowidth::AwGlyph| -> PyResult<Py<PyAWGlyph>> {
+        let key = (g.glyph, g.imin_y, g.imax_y);
+        if let Some(o) = cache.get(&key) {
+            return Ok(o.clone_ref(py));
+        }
+        let side = |values: &[i16]| Py::new(py, PyAWGlyphIndex { imin_y: g.imin_y, values: values.to_vec() });
+        let o = Py::new(py, PyAWGlyph {
+            glyph: g.glyph.and_then(|i| names.get(i)).map(|n| PyGlyph { f: f.clone(), name: n.clone() }),
+            bb: (g.bb.min_x, g.bb.min_y, g.bb.max_x, g.bb.max_y),
+            imin_y: g.imin_y,
+            imax_y: g.imax_y,
+            left: side(&g.left)?,
+            right: side(&g.right)?,
+        })?;
+        cache.insert(key, o.clone_ref(py));
+        Ok(o)
+    };
+    let mut call = |a: &fontworks_core::autowidth::AwGlyph, b: &fontworks_core::autowidth::AwGlyph, c: &fontworks_core::autowidth::AwContext| -> i32 {
+        let result = (|| -> PyResult<i32> {
+            let (ga, gb) = (object(a)?, object(b)?);
+            if ctx.is_none() {
+                let font = if c.has_font { Some(Py::new(py, PyFont { f: f.clone() })?) } else { None };
+                ctx = Some(Py::new(py, PyAWContext { emSize: c.em_size, regionHeight: c.region_height, denom: c.denom, font })?);
+            }
+            let cx = ctx.as_ref().unwrap().clone_ref(py);
+            let r = match &arg {
+                Some(extra) => hook.call1(py, (ga, gb, cx, extra.clone_ref(py)))?,
+                None => hook.call1(py, (ga, gb, cx))?,
+            };
+            r.extract::<i64>(py).map(|v| v as i32)
+        })();
+        result.unwrap_or_else(|e| {
+            e.print(py);
+            -1
+        })
+    };
+    run(Some(&mut call))
 }
 
 // ------------------------------------------------------ pickling internals

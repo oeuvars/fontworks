@@ -451,8 +451,11 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         "GenerateFeatureFile" => {
             let path = arg(0).map(s).ok_or("GenerateFeatureFile needs a file name")?;
             let font = &session.font()?.font;
-            let fea = crate::kerning::vertical::with_feature(&font.features, &font.vkerning);
-            std::fs::write(path, fea).map_err(|e| e.to_string())?;
+            let fea = match arg(1).map(s) {
+                Some(name) => crate::fea_write::write_lookup(font, &name).ok_or("Unknown lookup")?,
+                None => crate::fea_write::write(font),
+            };
+            std::fs::write(path, fea).map_err(|_| "Failed to open output file".to_string())?;
             Ok(Value::Void)
         }
         "WritePfm" => {
@@ -1796,27 +1799,47 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             }
             Ok(())
         }),
+        // bAutoWidth: AutoWidth(separation[, min[, max]]), FontForge's
+        // AutoWidth2 with a maximum of twice the separation by default.
         "AutoWidth" => {
-            let open = session.font()?;
-            let sel = selected(open);
-            if let Some(reference) = open.font.index_of_char('H').or_else(|| open.font.index_of_char('n')) {
-                let top = open.font.info.cap_height;
-                crate::kerning::auto::width(&open.font, &sel, reference, top).into_iter().for_each(|(i, l, r)| {
-                    if let Some(b) = open.font.bounds(i) {
-                        let g = &mut open.font.glyphs[i];
-                        crate::ops::transform(g, [1.0, 0.0, 0.0, 1.0, l - b.0, 0.0]);
-                        g.advance = l + (b.2 - b.0) + r;
-                    }
-                });
+            if a.is_empty() || a.len() > 3 {
+                return Err("Wrong number of arguments".into());
             }
+            let int = |v: Option<&Value>| match v {
+                Some(Value::Int(i)) => Ok(*i as i32),
+                _ => Err("Bad argument type in AutoWidth".to_string()),
+            };
+            let sep = int(arg(0))?;
+            let min = if a.len() > 1 { int(arg(1))? } else { 10 };
+            let max = if a.len() > 2 { int(arg(2))? } else { 2 * sep };
+            let open = session.font()?;
+            let sel = open.selected.clone();
+            crate::autowidth::auto_width2(&mut open.font, &sel, sep, min, max, 0, 1, None);
+            open.changed = true;
             Ok(Value::Void)
         }
+        // bAutoKern: AutoKern(spacing, threshold, subtable[, kernfile]),
+        // FontForge's AutoKernScript.
         "AutoKern" => {
+            if a.len() == 2 {
+                return Err("This scripting function now needs the name of a lookup-subtable too.".into());
+            }
+            if a.len() != 3 && a.len() != 4 {
+                return Err("Wrong number of arguments".into());
+            }
+            let (Some(Value::Int(spacing)), Some(Value::Int(threshold)), Some(Value::Str(sub))) = (arg(0), arg(1), arg(2)) else { return Err("Bad argument type".into()) };
+            let kernfile = match arg(3) {
+                None => None,
+                Some(Value::Str(f)) => Some(f.clone()),
+                Some(_) => return Err("Bad argument type".into()),
+            };
             let open = session.font()?;
-            let sel = selected(open);
-            let reference = (open.font.index_of_char('H').unwrap_or(0), open.font.index_of_char('H').unwrap_or(0));
-            let pairs = crate::kerning::auto::kern(&open.font, &sel, reference);
-            pairs.into_iter().for_each(|(l, r, v): (String, String, f32)| open.font.kerning.set(&l, &r, Some(v)));
+            let (l, t) = crate::lookups::find_subtable(&open.font.lookups, sub).ok_or_else(|| format!("Unknown lookup subtable: {sub}"))?;
+            let sel = open.selected.clone();
+            if !crate::autowidth::auto_kern_script(&mut open.font, &sel, *spacing as i32, *threshold as i32, l, t, kernfile.as_deref()) {
+                return Err("No characters selected.".into());
+            }
+            open.changed = true;
             Ok(Value::Void)
         }
         "SetKern" | "SetVKern" => {

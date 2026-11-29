@@ -1137,23 +1137,81 @@ impl PyFont {
         s.font.glyphs.iter_mut().for_each(|g| g.anchors.retain(|a| a.name.trim_start_matches('_') != name));
         Ok(())
     }
+    /// The four forms python.cpp takes after the lookup and subtable names:
+    /// (classes1, classes2, offsets[, after]); (separation, classes1,
+    /// classes2[, onlyCloser[, autoKern], after]), kerned; (separation,
+    /// error, glyphs1, glyphs2[, onlyCloser[, autoKern], after]) and
+    /// (separation, error[, onlyCloser[, autoKern], after]) on the
+    /// selection, grouped into classes and kerned.
     #[pyo3(signature = (lookup, subtable, *args))]
-    fn addKerningClass(&self, lookup: String, subtable: String, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        // (first, second, offsets[, after]) or (separation, first, second[, onlyCloser, autoKern, after]).
-        let separation = args.get_item(0).ok().and_then(|a| a.extract::<i64>().ok());
-        let (first, second, offsets, after) = if let Some(sep) = separation {
-            let first = classes(&args.get_item(1)?)?;
-            let second = classes(&args.get_item(2)?)?;
-            let after = args.iter().skip(3).find_map(|a| a.extract::<String>().ok());
-            let offsets = self.class_kerns(&first, &second, sep as f32);
-            (first, second, offsets, after)
-        } else {
-            (classes(&args.get_item(0)?)?, classes(&args.get_item(1)?)?, args.get_item(2)?.extract::<Vec<i32>>()?, args.get_item(3).ok().and_then(|a| a.extract().ok()))
-        };
-        if offsets.len() != first.len() * second.len() {
-            return Err(PyValueError::new_err("there must be one offset for each pair of classes"));
+    fn addKerningClass(&self, py: Python<'_>, lookup: String, subtable: String, args: &Bound<'_, PyTuple>) -> PyResult<()> {
+        if args.len() + 2 < 4 {
+            return Err(PyEnvironmentError::new_err("Too few arguments."));
         }
-        self.addLookupSubtable(lookup, subtable.clone(), after)?;
+        let arg = |i: usize| args.get_item(i).ok();
+        let is_int = |o: &Option<Bound<'_, PyAny>>| o.as_ref().is_some_and(|o| o.is_instance_of::<pyo3::types::PyInt>());
+        let int_at = |i: usize| -> PyResult<i32> { arg(i).map_or(Ok(0), |o| o.extract()) };
+        let after_at = |i: usize| -> PyResult<Option<String>> { arg(i).map_or(Ok(None), |o| o.extract().map(Some)) };
+        // [only_closer[, autokern], after] from position `at`.
+        let tail = |at: usize| -> PyResult<(bool, bool, Option<String>)> {
+            if is_int(&arg(at + 1)) {
+                Ok((int_at(at)? != 0, int_at(at + 1)? != 0, after_at(at + 2)?))
+            } else {
+                Ok((int_at(at)? != 0, true, after_at(at + 1)?))
+            }
+        };
+        let r2l = self.f.lock().unwrap().font.lookups.iter().find(|l| l.name == lookup).is_some_and(|l| l.flags.iter().any(|f| f == "right_to_left"));
+        let snapshot = || {
+            let s = self.f.lock().unwrap();
+            (s.font.glyphs.iter().map(|g| g.name.clone()).collect::<Vec<String>>(), s.font.clone())
+        };
+        let (first, second, offsets, after) = if !is_int(&arg(0)) {
+            let (first, second) = (classes(&args.get_item(0)?)?, classes(&args.get_item(1)?)?);
+            let offsets = args.get_item(2)?;
+            let n = first.len() * second.len();
+            if offsets.len()? != n {
+                return Err(PyValueError::new_err(format!("There aren't enough kerning offsets for the number of kerning classes. Should be {n}")));
+            }
+            (first, second, offsets.extract::<Vec<i32>>()?, after_at(3)?)
+        } else {
+            let separation: i32 = args.get_item(0)?.extract()?;
+            let touch = separation == 0;
+            let error_given = arg(1).is_some_and(|o| o.is_instance_of::<pyo3::types::PyInt>() || o.is_instance_of::<pyo3::types::PyFloat>());
+            if !error_given {
+                // Classes given: kerned as they are, whatever autoKern says.
+                let (first, second) = (classes(&args.get_item(1)?)?, classes(&args.get_item(2)?)?);
+                let (only_closer, _, after) = tail(3)?;
+                let (names, font) = snapshot();
+                let (lefts, rights) = if r2l { (&second, &first) } else { (&first, &second) };
+                let kerns = crate::api_module::with_separation_hook(py, &self.f, &names, |hook| fontworks_core::autowidth::auto_kern2_new_class(&font, lefts, rights, separation, 0, touch, only_closer, 0, hook));
+                // Right to left, the kerns come second-class major.
+                let (fc, sc) = (first.len(), second.len());
+                let offsets = if r2l { (0..fc * sc).map(|at| kerns[(at % sc) * fc + at / sc]).collect() } else { kerns };
+                (first, second, offsets, after)
+            } else {
+                let error: f64 = args.get_item(1)?.extract()?;
+                let lists = arg(2).filter(|o| args.len() + 2 > 5 && o.is_instance_of::<PyTuple>());
+                let ((left, right), at) = match lists {
+                    Some(l1) => {
+                        let s = self.f.lock().unwrap();
+                        ((glyphs_from_tuple(&self.f, &s.font, Some(&l1))?, glyphs_from_tuple(&self.f, &s.font, arg(3).as_ref())?), 4)
+                    }
+                    None => {
+                        let list = self.glyphs_from_selection()?;
+                        ((list.clone(), list), 2)
+                    }
+                };
+                let (only_closer, autokern, after) = tail(at)?;
+                let (names, font) = snapshot();
+                let kc = crate::api_module::with_separation_hook(py, &self.f, &names, |hook| fontworks_core::autowidth::auto_kern2_build_classes(&font, &left, &right, r2l, separation, 0, touch, only_closer, autokern, error, hook));
+                (kc.first, kc.second, kc.offsets, after)
+            }
+        };
+        self.addLookupSubtable(lookup.clone(), subtable.clone(), after)?;
+        let kind = self.f.lock().unwrap().font.lookups.iter().find(|l| l.name == lookup).map(|l| l.kind.clone()).unwrap_or_default();
+        if kind != "gpos_pair" {
+            return Err(PyEnvironmentError::new_err(format!("Cannot add kerning data to {lookup}, it has the wrong lookup type")));
+        }
         self.subtable(&subtable, |lk, s| {
             lk.subtables[s].kern_class = Some(KernClass { first, second, offsets });
             Ok(())
@@ -1261,33 +1319,33 @@ impl PyFont {
             Ok(())
         })
     }
-    #[pyo3(signature = (subtable, separation, list1 = None, list2 = None, *args))]
-    fn autoKern(&self, py: Python<'_>, subtable: String, separation: f64, list1: Option<Bound<'_, PyAny>>, list2: Option<Bound<'_, PyAny>>, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = args;
-        let pick = |l: &Option<Bound<'_, PyAny>>| -> PyResult<Vec<String>> {
-            match l {
-                Some(l) if !l.is_none() => l.try_iter()?.map(|g| {
-                    let g = g?;
-                    Ok(match g.extract::<PyRef<PyGlyph>>() {
-                        Ok(g) => g.name.clone(),
-                        Err(_) => g.extract::<String>()?,
-                    })
-                }).collect(),
-                _ => {
-                    let targets = self.targets();
-                    let s = self.f.lock().unwrap();
-                    Ok(targets.iter().map(|&i| s.font.glyphs[i].name.clone()).collect())
-                }
+    /// FontForge's AutoKern2 into a pair subtable, between two glyph lists
+    /// or the selection against itself.
+    #[pyo3(signature = (subTableName, separation, list1 = None, list2 = None, minKern = 10, touch = 0, onlyCloser = 0, height = 0))]
+    #[allow(clippy::too_many_arguments)]
+    fn autoKern(&self, py: Python<'_>, subTableName: String, separation: i32, list1: Option<Bound<'_, PyAny>>, list2: Option<Bound<'_, PyAny>>, minKern: i32, touch: i32, onlyCloser: i32, height: i32) -> PyResult<()> {
+        let (l, st, r2l) = {
+            let s = self.f.lock().unwrap();
+            let (l, st) = lookups::find_subtable(&s.font.lookups, &subTableName).ok_or_else(|| PyEnvironmentError::new_err(format!("No subtable named {subTableName} exists")))?;
+            let lk = &s.font.lookups[l];
+            if lk.kind != "gpos_pair" || lk.subtables[st].kern_class.is_some() {
+                return Err(PyEnvironmentError::new_err(format!("{subTableName} is not a kerning pair subtable")));
+            }
+            (l, st, lk.flags.iter().any(|f| f == "right_to_left"))
+        };
+        let (first, second) = match &list1 {
+            Some(l1) => {
+                let s = self.f.lock().unwrap();
+                (glyphs_from_tuple(&self.f, &s.font, Some(l1))?, glyphs_from_tuple(&self.f, &s.font, list2.as_ref())?)
+            }
+            None => {
+                let list = self.glyphs_from_selection()?;
+                (list.clone(), list)
             }
         };
-        let (left, right) = (pick(&list1)?, pick(&list2)?);
-        let pairs = self.pair_kerns(py, &left, &right, separation as f32)?;
-        self.subtable(&subtable, |lk, s| {
-            let st = &mut lk.subtables[s];
-            st.rules.retain(|r| !matches!(r, Rule::Pair { glyph, other, .. } if left.contains(glyph) && right.contains(other)));
-            pairs.into_iter().filter(|(_, _, v)| *v != 0).for_each(|(a, b, v)| st.rules.push(Rule::Pair { glyph: a, other: b, first: [0, 0, v, 0], second: [0; 4] }));
-            Ok(())
-        })
+        let (left, right) = if r2l { (second, first) } else { (first, second) };
+        self.with_font_for_hook(py, |font, _, hook| fontworks_core::autowidth::auto_kern2(font, &left, &right, l, st, separation, minKern, touch != 0, onlyCloser != 0, height, hook));
+        Ok(())
     }
 
     // ---- clipboard ----
@@ -1397,26 +1455,10 @@ impl PyFont {
         s.selected.resize(n, false);
         Ok(())
     }
-    #[pyo3(signature = (separation, min_bearing = -1e9, max_bearing = 1e9, *args))]
-    fn autoWidth(&self, separation: f64, min_bearing: f64, max_bearing: f64, args: &Bound<'_, PyTuple>) {
-        let _ = args;
-        let targets = self.targets();
-        let mut s = self.f.lock().unwrap();
-        let reference = s.font.index_of_char('H').or_else(|| s.font.index_of_char('n')).unwrap_or(0);
-        let top = s.font.info.cap_height;
-        let sides = fontworks_core::kerning::auto::width(&s.font, &targets, reference, top);
-        // The reference's mean space becomes `separation` / 2 a side.
-        let reference_side = fontworks_core::kerning::auto::width(&s.font, &[reference], reference, top).first().map_or(0.0, |r| (r.1 + r.2) / 2.0);
-        let shift = separation as f32 / 2.0 - reference_side;
-        sides.into_iter().for_each(|(i, l, r)| {
-            let (l, r) = (((l + shift) as f64).clamp(min_bearing, max_bearing) as f32, ((r + shift) as f64).clamp(min_bearing, max_bearing) as f32);
-            if let Some(b) = s.font.bounds(i) {
-                let g = &mut s.font.glyphs[i];
-                fontworks_core::ops::transform(g, [1.0, 0.0, 0.0, 1.0, l - b.0, 0.0]);
-                g.advance = l + (b.2 - b.0) + r;
-                g.edited = true;
-            }
-        });
+    /// FontForge's AutoWidth2 over the selected glyphs.
+    #[pyo3(signature = (separation, minBearing = 10, maxBearing = -1, height = 0, loopCnt = 1))]
+    fn autoWidth(&self, py: Python<'_>, separation: i32, minBearing: i32, maxBearing: i32, height: i32, loopCnt: i32) {
+        self.with_font_for_hook(py, |font, selected, hook| fontworks_core::autowidth::auto_width2(font, selected, separation, minBearing, maxBearing, height, loopCnt, hook));
     }
     #[pyo3(signature = (pt_err = 0.5, spline_err = 1.0, *args))]
     fn compareGlyphs(&self, pt_err: f64, spline_err: f64, args: &Bound<'_, PyTuple>) -> bool {
@@ -1619,42 +1661,58 @@ impl PyFont {
             g.edited = true;
         });
     }
-    /// Kerns for every pair of the two glyph lists: through the glyph
-    /// separation hook when one is registered, else the built-in measure.
-    fn pair_kerns(&self, py: Python<'_>, left: &[String], right: &[String], separation: f32) -> PyResult<Vec<(String, String, i32)>> {
-        if let Some(hook) = crate::api_module::separation_hook(py) {
-            let ctx = Py::new(py, crate::api_module::PyAWContext::new(&self.f.lock().unwrap().font))?;
-            let mut out = Vec::new();
-            for a in left {
-                for b in right {
-                    let ga = Py::new(py, crate::api_module::PyAWGlyph::new(self.f.clone(), a))?;
-                    let gb = Py::new(py, crate::api_module::PyAWGlyph::new(self.f.clone(), b))?;
-                    let d: f64 = hook.call1(py, (ga, gb, ctx.clone_ref(py)))?.extract(py)?;
-                    out.push((a.clone(), b.clone(), (separation as f64 - d).round() as i32));
-                }
-            }
-            return Ok(out);
+    /// Runs an autowidth entry point on the font and selection. With a
+    /// separation hook registered it runs on a copy, which is then kept, so
+    /// the hook can read the font through its glyph objects.
+    fn with_font_for_hook(&self, py: Python<'_>, run: impl FnOnce(&mut Font, &[bool], Option<fontworks_core::autowidth::SeparationHook>)) {
+        if crate::api_module::separation_hook(py).is_none() {
+            let mut s = self.f.lock().unwrap();
+            let s = &mut *s;
+            run(&mut s.font, &s.selected, None);
+            return;
         }
+        let (mut font, selected) = {
+            let s = self.f.lock().unwrap();
+            (s.font.clone(), s.selected.clone())
+        };
+        let names: Vec<String> = font.glyphs.iter().map(|g| g.name.clone()).collect();
+        crate::api_module::with_separation_hook(py, &self.f, &names, |hook| run(&mut font, &selected, hook));
+        self.f.lock().unwrap().font = font;
+    }
+    /// python.cpp's GlyphsFromSelection: the selected glyphs worth
+    /// outputting, at least two of them.
+    fn glyphs_from_selection(&self) -> PyResult<Vec<usize>> {
         let s = self.f.lock().unwrap();
-        let idx: Vec<usize> = left.iter().chain(right).filter_map(|n| s.font.index_of(n)).collect();
-        let reference = (s.font.index_of_char('H').unwrap_or(0), s.font.index_of_char('H').unwrap_or(0));
-        let measured = fontworks_core::kerning::auto::kern(&s.font, &idx, reference);
-        let _ = separation;
-        Ok(measured.into_iter().filter(|(a, b, _)| left.contains(a) && right.contains(b)).map(|(a, b, v)| (a, b, v.round() as i32)).collect())
+        let list: Vec<usize> = (0..s.font.glyphs.len()).filter(|&i| s.selected.get(i).copied().unwrap_or(false) && fontworks_core::autowidth::worth_outputting(&s.font, i)).collect();
+        if list.len() <= 1 {
+            return Err(PyEnvironmentError::new_err("Please select some glyphs in the font view for FontForge to put into classes."));
+        }
+        Ok(list)
     }
-    /// Offsets for class kerning made by autokern: each class pair's first
-    /// members, measured.
-    fn class_kerns(&self, first: &[Vec<String>], second: &[Vec<String>], separation: f32) -> Vec<i32> {
-        let reps = |c: &[Vec<String>]| c.iter().map(|g| g.first().cloned()).collect::<Vec<_>>();
-        let (l, r) = (reps(first), reps(second));
-        let lefts: Vec<String> = l.iter().flatten().cloned().collect();
-        let rights: Vec<String> = r.iter().flatten().cloned().collect();
-        let pairs = Python::attach(|py| self.pair_kerns(py, &lefts, &rights, separation)).unwrap_or_default();
-        l.iter().flat_map(|a| r.iter().map(move |b| (a.clone(), b.clone()))).map(|(a, b)| match (a, b) {
-            (Some(a), Some(b)) => pairs.iter().find(|(x, y, _)| *x == a && *y == b).map_or(0, |p| p.2),
-            _ => 0,
-        }).collect()
+}
+
+/// python.cpp's GlyphsFromTuple: a string of glyph names, or a sequence of
+/// glyphs and glyph names, all of this font.
+fn glyphs_from_tuple(f: &Shared, font: &Font, o: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<usize>> {
+    let o = o.ok_or_else(|| PyTypeError::new_err("Unspecified argument."))?;
+    let named = |n: &str| font.index_of(n).ok_or_else(|| PyTypeError::new_err(format!("String, {n}, is not the name of a glyph in the expected font.")));
+    if let Ok(text) = o.cast::<PyString>() {
+        return text.to_cow()?.split(' ').filter(|n| !n.is_empty()).map(named).collect();
     }
+    let items = o.try_iter().map_err(|_| PyTypeError::new_err("Expected tuple of glyph names"))?;
+    items
+        .map(|g| {
+            let g = g?;
+            if let Ok(g) = g.extract::<PyRef<PyGlyph>>() {
+                if !Arc::ptr_eq(&g.f, f) {
+                    return Err(PyTypeError::new_err(format!("Glyph object, {}, must belong to the expected font.", g.name)));
+                }
+                return named(&g.name);
+            }
+            let n: String = g.extract().map_err(|_| PyTypeError::new_err("Expected a name of a glyph in the expected font."))?;
+            named(&n)
+        })
+        .collect()
 }
 
 /// Validates FontForge's style set and character variant names:

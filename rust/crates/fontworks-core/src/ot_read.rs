@@ -503,8 +503,10 @@ pub fn merge_feature(font: &mut Font, fea: &str, ignore_invalid: bool) -> Result
     };
     let existing: std::collections::HashSet<String> = font.lookups.iter().map(|l| l.name.clone()).collect();
     let mut sets = crate::lookups::mark_sets(font);
+    let mut renamed: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     merged.iter_mut().enumerate().for_each(|(i, lk)| {
         let (table, index) = if i < gsub_count { ("GSUB", i) } else { ("GPOS", i - gsub_count) };
+        let before = lk.name.clone();
         if let Some(n) = debug_name(table, index) {
             lk.name = n;
         } else if existing.contains(&lk.name) {
@@ -518,9 +520,22 @@ pub fn merge_feature(font: &mut Font, fea: &str, ignore_invalid: bool) -> Result
             }
             *f = name;
         });
+        renamed.insert(before, lk.name.clone());
         // The font's kerning does not hold the file's pairs.
         lk.subtables.iter_mut().for_each(|s| s.kerning = false);
         name_subtables(lk);
+    });
+    // Contextual rules call lookups by the names they were read with.
+    merged.iter_mut().flat_map(|lk| lk.subtables.iter_mut()).filter_map(|s| s.context.as_mut()).for_each(|c| {
+        let mut out = String::new();
+        let mut rest = c.rule.as_str();
+        while let Some(at) = rest.find("@<") {
+            let Some(end) = rest[at..].find('>') else { break };
+            let name = &rest[at + 2..at + end];
+            out += &format!("{}@<{}>", &rest[..at], renamed.get(name).map_or(name, String::as_str));
+            rest = &rest[at + end + 1..];
+        }
+        c.rule = out + rest;
     });
     if !sets.is_empty() {
         let list = sets.iter().map(|(n, g)| plist::Value::Array(vec![plist::Value::String(n.clone()), plist::Value::Array(g.iter().cloned().map(plist::Value::String).collect())])).collect();

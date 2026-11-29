@@ -35,6 +35,45 @@ fn encoding_name(f: &Font) -> String {
 /// the glyph index for Custom and Original, the code point for Unicode,
 /// the code-page position for 8-bit encodings; glyphs the encoding has
 /// no slot for follow in glyph order.
+/// A stem as FontForge's python reports it: a ghost (kept here with a
+/// negative width) moves its start past its width and reports the width
+/// negative (PyFF_Glyph_get_hints).
+fn hint_py(at: f32, w: f32) -> (f64, f64) {
+    if w < 0.0 { (dec(at) - dec(w), dec(w)) } else { (dec(at), dec(w)) }
+}
+
+/// The reverse, as PyFF_Glyph_set_hints takes stems: widths -20 and -21
+/// are ghosts, and any negative width runs back from its start.
+fn hint_in(start: f64, width: f64) -> (f32, f32) {
+    let ghost = width == -20.0 || width == -21.0;
+    let (start, width) = if width < 0.0 { (start + width, -width) } else { (start, width) };
+    (start as f32, if ghost { -width as f32 } else { width as f32 })
+}
+
+/// An anchor point from FontForge's (class, type, x, y[, selected][, lig index])
+/// tuple, checked as APFromTuple checks it.
+fn anchor_from_tuple(t: &Bound<'_, PyTuple>) -> PyResult<(fontworks_core::Anchor, (String, i64))> {
+    let class: String = t.get_item(0)?.extract()?;
+    let kind: String = t.get_item(1)?.extract()?;
+    let (x, y): (f64, f64) = (t.get_item(2)?.extract()?, t.get_item(3)?.extract()?);
+    // A fifth item is the selection when it is a bool, else the index.
+    let rest: Vec<Bound<'_, PyAny>> = (4..t.len()).map(|k| t.get_item(k)).collect::<PyResult<_>>()?;
+    let lig = rest.iter().find(|v| !v.is_instance_of::<pyo3::types::PyBool>()).map(|v| v.extract::<i64>()).transpose()?.unwrap_or(-1);
+    let kind = match kind.as_str() {
+        "mark" | "base" | "ligature" | "basemark" | "entry" | "exit" => kind,
+        "baselig" => "ligature".to_string(),
+        other => return Err(pyo3::exceptions::PyValueError::new_err(format!("Unknown anchor type: {other}"))),
+    };
+    if lig == -1 && kind == "ligature" {
+        return Err(pyo3::exceptions::PyTypeError::new_err("You must specify a ligature index for a ligature anchor point"));
+    }
+    if lig != -1 && kind != "ligature" {
+        return Err(pyo3::exceptions::PyTypeError::new_err("You may not specify a ligature index for a non-ligature anchor point"));
+    }
+    let name = if kind == "mark" { format!("_{class}") } else { class };
+    Ok((fontworks_core::Anchor { name, x: x as f32, y: y as f32 }, (kind, lig)))
+}
+
 fn encoding_slots(f: &Font) -> Vec<i64> {
     let name = encoding_name(f);
     let low = name.to_lowercase();
@@ -51,9 +90,14 @@ fn encoding_slots(f: &Font) -> Vec<i64> {
         None => 0x10000,
     };
     let mut next = size;
+    // In an 8-bit encoding the slots an SFD gave stand (FontForge keeps the
+    // file's map); the rest follow the encoding.
     f.glyphs
         .iter()
         .map(|g| {
+            if let Some(given) = g.lib.get(&attr).and_then(plist::Value::as_signed_integer).filter(|v| *v >= 0 && table.is_some()) {
+                return given;
+            }
             let slot = match (&table, g.unicode()) {
                 (Some(t), Some(c)) => t.iter().position(|x| *x == c).map(|p| p as i64 + 0x20).filter(|_| (c as u32) >= 0x20),
                 (None, Some(c)) if (c as i64) < size => Some(c as i64),
@@ -457,6 +501,9 @@ impl PyContour {
         PyBool::new(py, area < 0.0).to_owned().into_any().unbind()
     }
     fn boundingBox(&self) -> (f64, f64, f64, f64) {
+        if self.pts().is_empty() {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
         self.pts().iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y)))
     }
     fn transform<'py>(slf: Bound<'py, Self>, m: (f64, f64, f64, f64, f64, f64)) -> Bound<'py, Self> {
@@ -683,6 +730,8 @@ impl PyGlyph {
             let q = quadratic(font);
             f(&snapshot, &mut font.glyphs[i], q);
             font.glyphs[i].edited = true;
+            // A change makes an earlier validation stale (SCCharChangedUpdate).
+            font.glyphs[i].lib.remove(&format!("{}validated", fontworks_core::ATTR_PREFIX));
         })
     }
 }
@@ -710,16 +759,20 @@ impl PyGlyph {
         self.with(|f, _| f.reindex())
     }
     #[getter]
-    fn width(&self) -> PyResult<f64> {
-        self.with(|f, i| dec(f.glyphs[i].advance))
+    fn width(&self) -> PyResult<i64> {
+        // FontForge keeps widths as integers.
+        self.with(|f, i| f.glyphs[i].advance.round() as i64)
     }
     #[setter]
     fn set_width(&self, w: f64) -> PyResult<()> {
-        self.edit(|_, g, _| g.advance = w as f32)
+        self.edit(|_, g, _| {
+            g.advance = w as f32;
+            g.lib.remove(&format!("{}widthset", fontworks_core::ATTR_PREFIX));
+        })
     }
     #[getter]
-    fn vwidth(&self) -> PyResult<f64> {
-        self.with(|f, i| f.glyphs[i].height.unwrap_or(f.metrics.units_per_em) as f64)
+    fn vwidth(&self) -> PyResult<i64> {
+        self.with(|f, i| f.glyphs[i].height.unwrap_or(f.metrics.units_per_em).round() as i64)
     }
     #[setter]
     fn set_vwidth(&self, h: f64) -> PyResult<()> {
@@ -727,7 +780,7 @@ impl PyGlyph {
     }
     #[getter]
     fn left_side_bearing(&self) -> PyResult<f64> {
-        self.with(|f, i| f.bounds(i).map_or(0.0, |b| b.0 as f64))
+        self.with(|f, i| f.exact_bounds(i).map_or(0.0, |b| b.0))
     }
     #[setter]
     fn set_left_side_bearing(&self, v: f64) -> PyResult<()> {
@@ -740,7 +793,7 @@ impl PyGlyph {
     }
     #[getter]
     fn right_side_bearing(&self) -> PyResult<f64> {
-        self.with(|f, i| f.bounds(i).map_or(f.glyphs[i].advance as f64, |b| (f.glyphs[i].advance - b.2) as f64))
+        self.with(|f, i| f.exact_bounds(i).map_or(f.glyphs[i].advance as f64, |b| f.glyphs[i].advance as f64 - b.2))
     }
     #[setter]
     fn set_right_side_bearing(&self, v: f64) -> PyResult<()> {
@@ -773,17 +826,23 @@ impl PyGlyph {
     }
     #[getter]
     fn layer_cnt(&self) -> PyResult<usize> {
-        self.with(|f, i| 2 + f.glyphs[i].layers.len())
+        // Every glyph has the font's layers (sc->layer_cnt).
+        self.with(|f, i| 2 + f.layer_names().len().max(f.glyphs[i].layers.len()))
     }
     #[getter]
-    fn references(&self) -> PyResult<Vec<(String, (f64, f64, f64, f64, f64, f64))>> {
-        self.with(|f, i| f.glyphs[i].components.iter().map(|c| (c.base.clone(), {
-            let t = c.transform.map(|v| v as f64);
-            (t[0], t[1], t[2], t[3], t[4], t[5])
-        })).collect())
+    fn references(&self) -> PyResult<Vec<(String, (f64, f64, f64, f64, f64, f64), bool)>> {
+        // (name, transform, selected), as FontForge reports them.
+        self.with(|f, i| {
+            let sel = f.glyphs[i].lib.get(&format!("{}refselected", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_array).cloned().unwrap_or_default();
+            f.glyphs[i].components.iter().enumerate().map(|(k, c)| (c.base.clone(), {
+                let t = c.transform.map(dec);
+                (t[0], t[1], t[2], t[3], t[4], t[5])
+            }, sel.get(k).and_then(plist::Value::as_boolean).unwrap_or(false))).collect()
+        })
     }
     #[setter]
-    fn set_references(&self, refs: Vec<(String, (f64, f64, f64, f64, f64, f64))>) -> PyResult<()> {
+    fn set_references(&self, refs: Vec<Bound<'_, PyTuple>>) -> PyResult<()> {
+        let refs: Vec<(String, (f64, f64, f64, f64, f64, f64))> = refs.iter().map(|t| Ok((t.get_item(0)?.extract()?, t.get_item(1)?.extract()?))).collect::<PyResult<_>>()?;
         self.edit(|_, g, _| {
             g.components = refs.iter().map(|(b, m)| fontworks_core::Component { base: b.clone(), transform: [m.0, m.1, m.2, m.3, m.4, m.5].map(|v| v as f32) }).collect()
         })
@@ -792,29 +851,58 @@ impl PyGlyph {
     fn addReference(&self, name: String, matrix: (f64, f64, f64, f64, f64, f64)) -> PyResult<()> {
         self.edit(|_, g, _| g.components.push(fontworks_core::Component { base: name, transform: [matrix.0, matrix.1, matrix.2, matrix.3, matrix.4, matrix.5].map(|v| v as f32) }))
     }
+    /// (class, type, x, y), plus the ligature index for ligature anchors,
+    /// as FontForge reports them.
     #[getter]
-    fn anchorPoints(&self) -> PyResult<Vec<(String, String, f64, f64)>> {
-        self.with(|f, i| f.glyphs[i].anchors.iter().map(|a| (a.name.trim_start_matches('_').to_string(), if a.name.starts_with('_') { "mark" } else { "base" }.to_string(), dec(a.x), dec(a.y))).collect())
+    fn anchorPoints(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let items = self.with(|f, i| {
+            let g = &f.glyphs[i];
+            // Ligature carets (caret_N anchors) are not anchor points.
+            g.anchors.iter().zip(fontworks_core::anchor_kinds(g)).filter(|(a, _)| !a.name.starts_with("caret_")).map(|(a, (k, idx))| (a.name.trim_start_matches('_').to_string(), k, dec(a.x), dec(a.y), idx)).collect::<Vec<_>>()
+        })?;
+        let t: Vec<Bound<'_, PyAny>> = items
+            .into_iter()
+            .map(|(n, k, x, y, idx)| if k == "ligature" { (n, k, x, y, idx).into_pyobject(py).map(|t| t.into_any()) } else { (n, k, x, y).into_pyobject(py).map(|t| t.into_any()) })
+            .collect::<PyResult<_>>()?;
+        Ok(PyTuple::new(py, t)?.into_any().unbind())
     }
-    fn addAnchorPoint(&self, class: String, kind: String, x: f64, y: f64) -> PyResult<()> {
+    #[setter]
+    fn set_anchorPoints(&self, value: Vec<Bound<'_, PyTuple>>) -> PyResult<()> {
+        let parsed: Vec<(fontworks_core::Anchor, (String, i64))> = value.iter().map(anchor_from_tuple).collect::<PyResult<_>>()?;
+        self.edit(|_, g, _| {
+            // Ligature carets stay; they are not anchor points.
+            let carets: Vec<fontworks_core::Anchor> = g.anchors.iter().filter(|a| a.name.starts_with("caret_")).cloned().collect();
+            g.anchors = parsed.iter().map(|(a, _)| a.clone()).collect();
+            fontworks_core::set_anchor_kinds(g, &parsed.iter().map(|(_, k)| k.clone()).collect::<Vec<_>>());
+            g.anchors.extend(carets);
+        })
+    }
+    #[pyo3(signature = (class, kind, x, y, lig_index = -1))]
+    fn addAnchorPoint(&self, py: Python<'_>, class: String, kind: String, x: f64, y: f64, lig_index: i64) -> PyResult<()> {
+        let (a, k) = anchor_from_tuple(&PyTuple::new(py, [class.into_pyobject(py)?.into_any(), kind.into_pyobject(py)?.into_any(), x.into_pyobject(py)?.into_any(), y.into_pyobject(py)?.into_any(), lig_index.into_pyobject(py)?.into_any()])?)?;
         // FontForge puts a new anchor point first.
-        self.edit(|_, g, _| g.anchors.insert(0, fontworks_core::Anchor { name: if kind == "mark" { format!("_{class}") } else { class }, x: x as f32, y: y as f32 }))
+        self.edit(|_, g, _| {
+            let mut kinds = fontworks_core::anchor_kinds(g);
+            g.anchors.insert(0, a);
+            kinds.insert(0, k);
+            fontworks_core::set_anchor_kinds(g, &kinds);
+        })
     }
     #[getter]
     fn hhints(&self) -> PyResult<Vec<(f64, f64)>> {
-        self.with(|f, i| f.glyphs[i].stems.h.iter().map(|(a, w)| (*a as f64, *w as f64)).collect())
+        self.with(|f, i| f.glyphs[i].stems.h.iter().map(|(a, w)| hint_py(*a, *w)).collect())
     }
     #[getter]
     fn vhints(&self) -> PyResult<Vec<(f64, f64)>> {
-        self.with(|f, i| f.glyphs[i].stems.v.iter().map(|(a, w)| (*a as f64, *w as f64)).collect())
+        self.with(|f, i| f.glyphs[i].stems.v.iter().map(|(a, w)| hint_py(*a, *w)).collect())
     }
     #[setter]
     fn set_hhints(&self, h: Vec<(f64, f64)>) -> PyResult<()> {
-        self.edit(|_, g, _| g.stems.h = h.iter().map(|(a, w)| (*a as f32, *w as f32)).collect())
+        self.edit(|_, g, _| g.stems.h = h.iter().map(|(a, w)| hint_in(*a, *w)).collect())
     }
     #[setter]
     fn set_vhints(&self, v: Vec<(f64, f64)>) -> PyResult<()> {
-        self.edit(|_, g, _| g.stems.v = v.iter().map(|(a, w)| (*a as f32, *w as f32)).collect())
+        self.edit(|_, g, _| g.stems.v = v.iter().map(|(a, w)| hint_in(*a, *w)).collect())
     }
     #[getter]
     fn ttinstrs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
@@ -829,7 +917,9 @@ impl PyGlyph {
     #[getter]
     fn color(&self) -> PyResult<i64> {
         self.with(|f, i| {
-            f.glyphs[i].mark.as_deref().map_or(-1, |m| {
+            // FontForge's COLOR_DEFAULT reads as -2.
+            let raw = f.glyphs[i].lib.get(&format!("{}color", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_signed_integer);
+            f.glyphs[i].mark.as_deref().map_or(raw.unwrap_or(-2), |m| {
                 let v: Vec<f64> = m.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                 v.iter().take(3).fold(0i64, |acc, c| acc << 8 | (c * 255.0).round() as i64)
             })
@@ -837,7 +927,15 @@ impl PyGlyph {
     }
     #[setter]
     fn set_color(&self, c: i64) -> PyResult<()> {
-        self.edit(|_, g, _| g.mark = (c >= 0).then(|| format!("{},{},{},1", ((c >> 16) & 255) as f64 / 255.0, ((c >> 8) & 255) as f64 / 255.0, (c & 255) as f64 / 255.0)))
+        self.edit(|_, g, _| {
+            g.mark = (c >= 0).then(|| format!("{},{},{},1", ((c >> 16) & 255) as f64 / 255.0, ((c >> 8) & 255) as f64 / 255.0, (c & 255) as f64 / 255.0));
+            let key = format!("{}color", fontworks_core::ATTR_PREFIX);
+            if c < 0 && c != -2 {
+                g.lib.insert(key, plist::Value::Integer(c.into()));
+            } else {
+                g.lib.remove(&key);
+            }
+        })
     }
     #[getter]
     fn changed(&self) -> PyResult<bool> {
@@ -863,7 +961,7 @@ impl PyGlyph {
     fn boundingBox(&self, layer: Option<Bound<'_, PyAny>>) -> PyResult<(f64, f64, f64, f64)> {
         // The foreground with its references, and, with no layer named,
         // every other layer but the background too.
-        let fore = |f: &Font, i: usize| f.bounds(i).map(|b| (dec(b.0), dec(b.1), dec(b.2), dec(b.3)));
+        let fore = |f: &Font, i: usize| f.exact_bounds(i);
         let union = |a: Option<(f64, f64, f64, f64)>, b: Option<(f64, f64, f64, f64)>| match (a, b) {
             (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))),
             (a, b) => a.or(b),
@@ -873,7 +971,7 @@ impl PyGlyph {
                 return fore(f, i);
             }
             let l = api_glyph::load_layer(f, &f.glyphs[i], li)?;
-            (!l.to_core().is_empty()).then(|| l.boundingBox())
+            fontworks_core::path_bounds(&l.to_core().iter().flat_map(|c| c.path()).collect::<Vec<_>>())
         };
         let b = match layer {
             Some(layer) => self.with(|f, i| api_glyph::layer_arg_pub(f, &layer).map(|li| of_layer(f, i, li)))??,
@@ -955,7 +1053,13 @@ impl PyGlyph {
         })
     }
     fn isWorthOutputting(&self) -> PyResult<bool> {
-        self.with(|f, i| !f.glyphs[i].contours.is_empty() || !f.glyphs[i].components.is_empty() || f.glyphs[i].advance != 0.0)
+        // SCWorthOutputting: it draws, its width was set, it has anchors,
+        // or other glyphs use it.
+        self.with(|f, i| {
+            let g = &f.glyphs[i];
+            let width_set = g.lib.get(&format!("{}widthset", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_boolean) != Some(false);
+            !f.outline(i).is_empty() || g.image.is_some() || width_set || !g.anchors.is_empty() || !f.used_by(&g.name).is_empty()
+        })
     }
     #[pyo3(name = "import")]
     fn import_(&self, file: PathBuf) -> PyResult<()> {
@@ -1532,8 +1636,12 @@ impl PyFont {
             return Ok(PyGlyph { f: self.f.clone(), name: s.font.glyphs[i].name.clone() });
         }
         let name = name.unwrap_or_else(|| c.map_or_else(|| format!("glyph{}", s.font.glyphs.len()), |c| fontworks_core::encoding::name_for(c, fontworks_core::encoding::Names::Friendly)));
-        let width = s.font.info.units_per_em / 2.0;
+        // A new glyph is an em wide with its width not yet set (SFMakeChar).
+        let width = s.font.info.units_per_em;
         s.font.add_glyph(&name, c, width).map_err(err)?;
+        if let Some(i) = s.font.index_of(&name) {
+            s.font.glyphs[i].lib.insert(format!("{}widthset", fontworks_core::ATTR_PREFIX), plist::Value::Boolean(false));
+        }
         s.selected.push(false);
         Ok(PyGlyph { f: self.f.clone(), name })
     }
@@ -1643,8 +1751,18 @@ impl PyFont {
         let mut s = self.f.lock().unwrap();
         fontworks_core::ot_read::merge_feature(&mut s.font, &fea, ignore_invalid).map_err(err)
     }
-    fn generateFeatureFile(&self, file: PathBuf) -> PyResult<()> {
-        std::fs::write(file, self.f.lock().unwrap().font.features.clone()).map_err(err)
+    /// The font's lookups, or one lookup, as FontForge writes a feature
+    /// file.
+    #[pyo3(signature = (file, lookup = None))]
+    fn generateFeatureFile(&self, file: PathBuf, lookup: Option<String>) -> PyResult<()> {
+        let fea = {
+            let s = self.f.lock().unwrap();
+            match lookup {
+                Some(name) => fontworks_core::fea_write::write_lookup(&s.font, &name).ok_or_else(|| pyo3::exceptions::PyEnvironmentError::new_err(format!("No lookup named {name}")))?,
+                None => fontworks_core::fea_write::write(&s.font),
+            }
+        };
+        std::fs::write(file, fea).map_err(err)
     }
     fn mergeKern(&self, file: PathBuf) -> PyResult<()> {
         // An AFM, AMFM, TFM, OFM, PFM, feature or Mac resource file, as

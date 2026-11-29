@@ -42,6 +42,36 @@ pub struct Anchor {
     pub y: f32,
 }
 
+/// Each anchor's FontForge type (`mark`, `base`, `ligature`, `basemark`,
+/// `entry`, `exit`) and ligature index (-1 for none), kept in the glyph
+/// lib beside the anchors; without that, `_name` anchors are marks and
+/// the rest bases.
+pub fn anchor_kinds(g: &Glyph) -> Vec<(String, i64)> {
+    // Stored for the anchors that are not ligature carets (caret_N).
+    let real = g.anchors.iter().filter(|a| !a.name.starts_with("caret_")).count();
+    let stored = g.lib.get(&format!("{}anchorkinds", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_array).filter(|a| a.len() == real);
+    let mut k = 0;
+    g.anchors
+        .iter()
+        .map(|a| {
+            if a.name.starts_with("caret_") {
+                return ("base".to_string(), -1);
+            }
+            k += 1;
+            stored
+                .and_then(|s| s[k - 1].as_array())
+                .and_then(|e| Some((e.first()?.as_string()?.to_string(), e.get(1)?.as_signed_integer()?)))
+                .unwrap_or_else(|| (if a.name.starts_with('_') { "mark" } else { "base" }.to_string(), -1))
+        })
+        .collect()
+}
+
+/// Stores [`anchor_kinds`] for the glyph's anchors.
+pub fn set_anchor_kinds(g: &mut Glyph, kinds: &[(String, i64)]) {
+    let v = kinds.iter().zip(&g.anchors).filter(|(_, a)| !a.name.starts_with("caret_")).map(|(k, _)| k).map(|(k, i)| plist::Value::Array(vec![plist::Value::String(k.clone()), plist::Value::Integer((*i).into())])).collect();
+    g.lib.insert(format!("{}anchorkinds", crate::ufo::ATTR_PREFIX), plist::Value::Array(v));
+}
+
 /// A reference to another glyph, drawn through an affine transform
 /// `[xx, xy, yx, yy, dx, dy]` (UFO component order).
 #[derive(Clone, Debug, PartialEq)]
@@ -283,7 +313,8 @@ impl Font {
     }
 
     pub fn reindex(&mut self) {
-        self.index = self.glyphs.iter().enumerate().map(|(i, g)| (g.name.clone(), i)).collect();
+        // A name used twice finds its first glyph, as FontForge's lookup does.
+        self.index = self.glyphs.iter().enumerate().rev().map(|(i, g)| (g.name.clone(), i)).collect();
     }
 
     /// Renames a glyph and every component and kerning entry that names it.
@@ -355,6 +386,8 @@ impl Font {
             }
             // A Unicode value already taken here stays with the old glyph.
             g.unicodes.retain(|c| self.index_of_char(*c).is_none());
+            // Its slot belonged to the other font's encoding.
+            g.lib.remove(&format!("{}slot", crate::ufo::ATTR_PREFIX));
             // The glyph's MATH data comes with it.
             if let Some(om) = &other.math {
                 let m = self.math.get_or_insert_with(|| crate::tables::MathInfo { constants: om.constants.clone(), min_connector_overlap: om.min_connector_overlap, ..Default::default() });
@@ -457,6 +490,53 @@ impl Font {
         })
     }
 
+    /// The glyph's bounds at its curves' extrema, in doubles, as FontForge's
+    /// SplineCharFindBounds finds them (control points do not count).
+    pub fn exact_bounds(&self, index: usize) -> Option<(f64, f64, f64, f64)> {
+        // References are placed in doubles, as FontForge transforms them.
+        fn collect(font: &Font, index: usize, t: [f64; 6], depth: usize, out: &mut Vec<Step>) {
+            if depth > MAX_COMPONENT_DEPTH {
+                return;
+            }
+            let g = &font.glyphs[index];
+            let at = |x: f32, y: f32| {
+                let (x, y) = (widen(x), widen(y));
+                (t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5])
+            };
+            out.extend(g.contours.iter().flat_map(|c| c.path()).filter_map(|el| match el {
+                PathEl::MoveTo(x, y) => Some(Step::Move(at(x, y).0, at(x, y).1)),
+                PathEl::LineTo(x, y) => Some(Step::Line(at(x, y).0, at(x, y).1)),
+                PathEl::QuadTo(a, b, x, y) => {
+                    let (q, p) = (at(a, b), at(x, y));
+                    Some(Step::Quad(q.0, q.1, p.0, p.1))
+                }
+                PathEl::CubicTo(a, b, c, d, x, y) => {
+                    let (p1, p2, p) = (at(a, b), at(c, d), at(x, y));
+                    Some(Step::Cubic(p1.0, p1.1, p2.0, p2.1, p.0, p.1))
+                }
+                PathEl::Close => None,
+            }));
+            g.components.iter().for_each(|c| {
+                if let Some(base) = font.index_of(&c.base) {
+                    let m = c.transform.map(widen);
+                    let composed = [
+                        t[0] * m[0] + t[2] * m[1],
+                        t[1] * m[0] + t[3] * m[1],
+                        t[0] * m[2] + t[2] * m[3],
+                        t[1] * m[2] + t[3] * m[3],
+                        t[0] * m[4] + t[2] * m[5] + t[4],
+                        t[1] * m[4] + t[3] * m[5] + t[5],
+                    ];
+                    collect(font, base, composed, depth + 1, out);
+                }
+            });
+        }
+        let mut path = Vec::new();
+        collect(self, index, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0, &mut path);
+        steps_bounds(&path)
+    }
+
+
     /// Glyphs that use `name` as a component.
     pub fn used_by(&self, name: &str) -> Vec<usize> {
         (0..self.glyphs.len()).filter(|&i| self.glyphs[i].components.iter().any(|c| c.base == name)).collect()
@@ -475,4 +555,99 @@ fn compose(outer: &[f32; 6], inner: &[f32; 6]) -> [f32; 6] {
         a * ie + c * if_ + e,
         b * ie + d * if_ + f,
     ]
+}
+
+/// An f32 coordinate as the double FontForge holds for the same file: the
+/// shortest decimal that reads back to it.
+fn widen(v: f32) -> f64 {
+    if v.fract() == 0.0 { v as f64 } else { v.to_string().parse().unwrap_or(v as f64) }
+}
+
+/// One step of a path in doubles.
+#[derive(Clone, Copy)]
+enum Step {
+    Move(f64, f64),
+    Line(f64, f64),
+    Quad(f64, f64, f64, f64),
+    Cubic(f64, f64, f64, f64, f64, f64),
+}
+
+/// Exact bounds of a path at its curves' extrema (SplineSetFindBounds).
+pub fn path_bounds(path: &[PathEl]) -> Option<(f64, f64, f64, f64)> {
+    let steps: Vec<Step> = path
+        .iter()
+        .filter_map(|el| match *el {
+            PathEl::MoveTo(x, y) => Some(Step::Move(widen(x), widen(y))),
+            PathEl::LineTo(x, y) => Some(Step::Line(widen(x), widen(y))),
+            PathEl::QuadTo(a, b, x, y) => Some(Step::Quad(widen(a), widen(b), widen(x), widen(y))),
+            PathEl::CubicTo(a, b, c, d, x, y) => Some(Step::Cubic(widen(a), widen(b), widen(c), widen(d), widen(x), widen(y))),
+            PathEl::Close => None,
+        })
+        .collect();
+    steps_bounds(&steps)
+}
+
+/// Bounds computed as FontForge's SplineFindBounds does: end points, then
+/// the zeros of each spline's derivative (`a t³ + b t² + c t + d` per axis,
+/// SplineRefigure's coefficients) inside (0, 1).
+fn steps_bounds(path: &[Step]) -> Option<(f64, f64, f64, f64)> {
+    let mut b: Option<[f64; 4]> = None;
+    let mut last = (0.0f64, 0.0f64);
+    let point = |b: &mut Option<[f64; 4]>, x: f64, y: f64| {
+        let r = b.get_or_insert([x, y, x, y]);
+        *r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
+    };
+    let axis = |(min, max): (f64, f64), a: f64, bb: f64, c: f64, d: f64| {
+        let (mut min, mut max) = (min, max);
+        let mut try_t = |t: f64, v: f64| {
+            if t > 0.0 && t < 1.0 {
+                min = min.min(v);
+                max = max.max(v);
+            }
+        };
+        if a != 0.0 {
+            let disc = 4.0 * bb * bb - 12.0 * a * c;
+            if disc >= 0.0 {
+                let sq = disc.sqrt();
+                for t in [(-2.0 * bb + sq) / (6.0 * a), (-2.0 * bb - sq) / (6.0 * a)] {
+                    try_t(t, ((a * t + bb) * t + c) * t + d);
+                }
+            }
+        } else if bb != 0.0 {
+            let t = -c / (2.0 * bb);
+            try_t(t, (bb * t + c) * t + d);
+        }
+        (min, max)
+    };
+    let spline = |b: &mut Option<[f64; 4]>, cx: [f64; 4], cy: [f64; 4], to: (f64, f64)| {
+        point(b, to.0, to.1);
+        let r = b.as_mut().unwrap();
+        (r[0], r[2]) = axis((r[0], r[2]), cx[0], cx[1], cx[2], cx[3]);
+        (r[1], r[3]) = axis((r[1], r[3]), cy[0], cy[1], cy[2], cy[3]);
+    };
+    for st in path.iter().copied() {
+        match st {
+            Step::Move(x, y) | Step::Line(x, y) => {
+                last = (x, y);
+                point(&mut b, x, y);
+            }
+            Step::Quad(qx, qy, x, y) => {
+                // Second order: d = from, c = 2 (cp - from), b = to - from - c.
+                let co = |f: f64, p: f64, t: f64| [0.0, t - f - 2.0 * (p - f), 2.0 * (p - f), f];
+                spline(&mut b, co(last.0, qx, x), co(last.1, qy, y), (x, y));
+                last = (x, y);
+            }
+            Step::Cubic(ax, ay, bx, by, x, y) => {
+                // d = from, c = 3 (cp1 - from), b = 3 (cp2 - cp1) - c, a = to - from - c - b.
+                let co = |f: f64, c1: f64, c2: f64, t: f64| {
+                    let c = 3.0 * (c1 - f);
+                    let bb = 3.0 * (c2 - c1) - c;
+                    [t - f - c - bb, bb, c, f]
+                };
+                spline(&mut b, co(last.0, ax, bx, x), co(last.1, ay, by, y), (x, y));
+                last = (x, y);
+            }
+        }
+    }
+    b.map(|r| (r[0], r[1], r[2], r[3]))
 }

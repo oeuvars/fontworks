@@ -6,6 +6,7 @@ mod ot_names;
 mod sfd_lookups;
 pub mod ot_read;
 pub mod autohint;
+pub mod autowidth;
 pub mod autotrace;
 pub mod bitfonts;
 pub mod bitmaps;
@@ -16,6 +17,7 @@ pub mod edit;
 pub mod encoding;
 pub mod export;
 pub mod family;
+pub mod fea_write;
 pub mod ffscript;
 pub mod generate;
 pub mod hinting;
@@ -64,7 +66,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub use document::Document;
-pub use font::{Anchor, BACKGROUND, GlyphImage, Category, Cid, Component, Extra, Font, Format, Glyph, Metrics, Source};
+pub use font::{anchor_kinds, path_bounds, set_anchor_kinds, Anchor, BACKGROUND, GlyphImage, Category, Cid, Component, Extra, Font, Format, Glyph, Metrics, Source};
 pub use outline::{Contour, PathEl, Point, PointType};
 
 #[derive(Debug)]
@@ -470,9 +472,23 @@ pub fn python_cli(file: &str, source: &str, args: &[String]) -> i32 {
         if let Some(lib) = lib {
             let _ = std::fs::create_dir_all(&dir);
             let module = dir.join("fontforge.so");
-            let _ = std::fs::remove_file(&module);
-            let _ = std::fs::copy(&lib, &module);
-            let _ = std::fs::write(dir.join("psMat.py"), "import sys\nfrom fontforge import psMat as _m\nsys.modules[__name__] = _m\n");
+            // Refreshed only when the library changed, through a rename, so
+            // scripts running at the same time never load a partial copy.
+            let stamp = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.len(), m.modified().ok()));
+            let current = std::fs::metadata(&module).ok().zip(std::fs::metadata(&lib).ok()).is_some_and(|(m, l)| m.len() == l.len() && m.modified().ok() >= l.modified().ok());
+            if !current && stamp(&lib).is_some() {
+                let tmp = dir.join(format!(".fontforge.so.{}", std::process::id()));
+                if std::fs::copy(&lib, &tmp).is_ok() {
+                    let _ = std::fs::rename(&tmp, &module);
+                }
+            }
+            let ps = dir.join("psMat.py");
+            if !ps.exists() {
+                let tmp = dir.join(format!(".psMat.py.{}", std::process::id()));
+                if std::fs::write(&tmp, "import sys\nfrom fontforge import psMat as _m\nsys.modules[__name__] = _m\n").is_ok() {
+                    let _ = std::fs::rename(&tmp, &ps);
+                }
+            }
         }
         Some(dir)
     });

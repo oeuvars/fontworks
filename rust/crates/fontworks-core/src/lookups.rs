@@ -134,7 +134,7 @@ fn glyph_ref(name: &str) -> String {
 
 /// The tokens of a contextual rule: coverage tables `[a b]` and lookup
 /// calls `@<name>` (lookup names may hold spaces) stay whole.
-fn rule_tokens(s: &str) -> Vec<String> {
+pub(crate) fn rule_tokens(s: &str) -> Vec<String> {
     let mut v = Vec::new();
     let mut cur = String::new();
     let mut close: Option<char> = None;

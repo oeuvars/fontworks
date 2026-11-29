@@ -336,7 +336,19 @@ impl PyGlyph {
                 s.glyph_objects.get(&(self.name.clone(), k.to_string())).map_or_else(|| py.None(), |o| o.clone_ref(py))
             }
             "activeLayer" => obj(py, s.active_layer)?,
-            "anchorPointsWithSel" => obj(py, PyTuple::new(py, g.anchors.iter().map(|a| (a.name.trim_start_matches('_').to_string(), if a.name.starts_with('_') { "mark" } else { "base" }, dec(a.x), dec(a.y), false)))?)?,
+            "anchorPointsWithSel" => {
+                let t: Vec<Bound<'_, PyAny>> = g
+                    .anchors
+                    .iter()
+                    .zip(fontworks_core::anchor_kinds(g))
+                    .filter(|(a, _)| !a.name.starts_with("caret_"))
+                    .map(|(a, (k, idx))| {
+                        let n = a.name.trim_start_matches('_').to_string();
+                        if k == "ligature" { (n, k, dec(a.x), dec(a.y), false, idx).into_pyobject(py).map(|t| t.into_any()) } else { (n, k, dec(a.x), dec(a.y), false).into_pyobject(py).map(|t| t.into_any()) }
+                    })
+                    .collect::<PyResult<_>>()?;
+                PyTuple::new(py, t)?.into_any().unbind()
+            }
             "codepoint" => g.unicode().map_or_else(|| Ok(py.None()), |c| obj(py, format!("U+{:04X}", c as u32)))?,
             "altuni" => {
                 if g.unicodes.len() < 2 {
@@ -372,16 +384,28 @@ impl PyGlyph {
                 obj(py, c.map_or(0, |c| c.italic))?
             }
             "mathKern" => Py::new(py, PyMathKern { f: self.f.clone(), name: self.name.clone() })?.into_any(),
-            "script" => obj(py, g.unicode().map_or_else(|| "DFLT".to_string(), crate::api_module::script_tag))?,
+            // SCScriptFromUnicode: the code point, the name's base, a uniXXXX
+            // name, then the script of a lookup the glyph has entries in.
+            "script" => {
+                let u = g.unicode().map(|c| c as u32);
+                let by_name = fontworks_core::lookups::glyph_script(&g.name, u);
+                let from_lookups = || {
+                    font.lookups.iter().filter(|l| l.subtables.iter().any(|st| st.rules.iter().any(|r| r.glyph() == g.name))).find_map(|l| l.features.first().and_then(|(_, s)| s.first()).map(|(s, _)| s.clone()))
+                };
+                let named = u.is_some_and(|u| !(0xe000..0xf8ff).contains(&u) && !(0xf0000..0x10ffff).contains(&u)) || by_name != "DFLT" || g.name.starts_with("uni");
+                obj(py, if named { by_name.to_string() } else { from_lookups().unwrap_or_else(|| by_name.to_string()) })?
+            }
             "texheight" | "texdepth" => obj(py, crate::convert::int(lib(name).as_ref()).unwrap_or(0x7fff))?,
-            "unlinkRmOvrlpSave" | "manualHints" => PyBool::new(py, lib(name).and_then(|v| v.as_boolean()).unwrap_or(false)).to_owned().into_any().unbind(),
+            // Integers in FontForge.
+            "unlinkRmOvrlpSave" | "manualHints" => obj(py, i64::from(lib(name).and_then(|v| v.as_boolean()).unwrap_or(false)))?,
             "dhints" => lib(name).map_or_else(|| Ok(PyTuple::empty(py).into_any().unbind()), |v| to_py(py, &v))?,
             "lcarets" => {
                 let mut carets: Vec<(usize, i64)> = g.anchors.iter().filter_map(|a| Some((a.name.strip_prefix("caret_")?.parse().ok()?, a.x.round() as i64))).collect();
                 carets.sort();
                 obj(py, PyTuple::new(py, carets.into_iter().map(|c| c.1))?)?
             }
-            "validation_state" => obj(py, validation(font, i))?,
+            // What the last validate() found; 0 until then.
+            "validation_state" => obj(py, font.glyphs[i].lib.get(&format!("{}validated", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_signed_integer).unwrap_or(0))?,
             _ => return Ok(None),
         }))
     }
@@ -637,7 +661,11 @@ impl PyGlyph {
     #[pyo3(signature = (force = false))]
     fn validate(&self, force: bool) -> PyResult<i64> {
         let _ = force;
-        self.with(|f, i| validation(f, i))
+        self.with(|f, i| {
+            let v = validation(f, i);
+            f.glyphs[i].lib.insert(format!("{}validated", fontworks_core::ATTR_PREFIX), plist::Value::Integer(v.into()));
+            v
+        })
     }
     fn addHint(&self, is_vertical: bool, start: f64, width: f64) -> PyResult<()> {
         self.edit(|_, g, _| g.stems.add(!is_vertical, start as f32, width as f32))
@@ -798,6 +826,7 @@ impl PyGlyph {
         };
         let nums = |from: usize| -> PyResult<Vec<i32>> { args.iter().skip(from).map(|x| x.extract::<f64>().map(|v| v.round() as i32)).collect() };
         let four = |v: &[i32]| [0, 1, 2, 3].map(|k| v.get(k).copied().unwrap_or(0));
+        let binary = matches!(self.f.lock().unwrap().font.source, fontworks_core::Source::Binary { .. });
         self.subtable_rules(&subtable, |lk, st, me| {
             let rule = match lk.kind.as_str() {
                 "gsub_single" => Rule::Single { glyph: me.into(), by: names(0)?.into_iter().next().ok_or_else(|| PyValueError::new_err("a replacement glyph is needed"))? },
@@ -814,7 +843,12 @@ impl PyGlyph {
                 }
                 other => return Err(PyTypeError::new_err(format!("{other} lookups do not take glyph entries"))),
             };
-            lk.subtables[st].rules.push(rule.clone());
+            // FontForge puts a glyph's new entry first in its list. A binary
+            // font's entries are kept in file order, which FontForge lists
+            // reversed, so its new entries go last.
+            let rules = &mut lk.subtables[st].rules;
+            let at = if binary { rules.len() } else { rules.iter().position(|r| r.glyph() == me).unwrap_or(rules.len()) };
+            rules.insert(at, rule.clone());
             Ok((lk.subtables[st].kerning, lk.subtables[st].vertical || lk.features.iter().any(|(t, _)| t == "vkrn"), rule))
         })
         .map(|(kerning, vertical, rule)| {
