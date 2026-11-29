@@ -96,14 +96,54 @@ fn notdef_width(name: &str) -> std::collections::BTreeMap<String, plist::Value> 
     lib
 }
 
-/// HintCleanup (autohint.c): a negative width runs back from its start
-/// and makes a ghost (kept here with its width negative); then the hints
-/// sort by start and width, and exact repeats go.
-fn hint_cleanup(raw: &[(f64, f64)]) -> Vec<(f32, f32)> {
-    let mut list: Vec<(f64, f64, bool)> = raw.iter().map(|&(s, w)| if w < 0.0 { (s + w, -w, true) } else { (s, w, false) }).collect();
-    list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    list.dedup_by(|b, a| a.0 == b.0 && a.1 == b.1);
-    list.into_iter().map(|(s, w, ghost)| (s as f32, if ghost { -w as f32 } else { w as f32 })).collect()
+/// HintCleanup (autohint.c): a negative width runs back from its start and
+/// makes a ghost; the hints sort by start and width and exact repeats go.
+/// Then HintsRenumber: the hints are numbered in order, h then v, and the
+/// mapping from the charstring's numbers is returned for the masks.
+fn hint_cleanup_numbered(h: &[(f64, f64, u32)], v: &[(f64, f64, u32)]) -> (Vec<(f64, f64, bool)>, Vec<(f64, f64, bool)>, Vec<u32>) {
+    let clean = |raw: &[(f64, f64, u32)]| {
+        let mut list: Vec<(f64, f64, bool, u32)> = raw.iter().map(|&(s, w, n)| if w < 0.0 { (s + w, -w, true, n) } else { (s, w, false, n) }).collect();
+        list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        list.dedup_by(|b, a| a.0 == b.0 && a.1 == b.1 && a.3 == b.3);
+        list
+    };
+    let (h, v) = (clean(h), clean(v));
+    let mut mapping: Vec<u32> = (0..96).collect();
+    let mut i = 0u32;
+    h.iter().chain(v.iter()).for_each(|s| {
+        if s.3 < 96 && i < 96 {
+            mapping[s.3 as usize] = i;
+            i += 1;
+        }
+    });
+    let strip = |l: Vec<(f64, f64, bool, u32)>| l.into_iter().map(|(s, w, g, _)| (s, w, g)).collect();
+    (strip(h), strip(v), mapping)
+}
+
+/// The hint lists and point masks as the glyph lib keeps an SFD's
+/// (`splinesave::stash_sfd`), the masks renumbered (RemapHintMask).
+fn hint_stash(h: &[(f64, f64, bool)], v: &[(f64, f64, bool)], masks: &[(usize, usize, u128)], mapping: &[u32], shape: &[usize]) -> Option<plist::Value> {
+    use plist::Value;
+    if h.is_empty() && v.is_empty() && masks.is_empty() {
+        return None;
+    }
+    let list = |l: &[(f64, f64, bool)]| Value::Array(l.iter().map(|s| Value::Array(vec![Value::Real(s.0), Value::Real(s.1), Value::Boolean(s.2), Value::Array(Vec::new())])).collect());
+    let hex = |m: u128| {
+        let mut bytes = [0u8; 12];
+        (0..96).filter(|n| m >> n & 1 == 1).for_each(|n| {
+            let to = mapping[n] as usize;
+            bytes[to >> 3] |= 0x80 >> (to & 7);
+        });
+        let last = bytes.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+        bytes[..last.max(1)].iter().map(|b| format!("{b:02x}")).collect::<String>()
+    };
+    let mut d = plist::Dictionary::new();
+    d.insert("h".into(), list(h));
+    d.insert("v".into(), list(v));
+    d.insert("counters".into(), Value::Array(Vec::new()));
+    d.insert("masks".into(), Value::Array(masks.iter().map(|&(c, k, m)| Value::Array(vec![Value::Integer((c as i64).into()), Value::Integer((k as i64).into()), Value::String(hex(m))])).collect()));
+    d.insert("shape".into(), Value::Array(shape.iter().map(|&n| Value::Integer((n as i64).into())).collect()));
+    Some(Value::Dictionary(d))
 }
 
 /// The current point after each step, to 1/1024 as psread.c keeps it.
@@ -122,9 +162,17 @@ struct Machine<'a> {
     current: Vec<Point>,
     flex: Option<Vec<(f64, f64)>>,
     seac: Option<(f64, f64, f64, usize, usize)>,
-    /// Hints as the charstring gives them, before HintCleanup.
-    raw_h: Vec<(f64, f64)>,
-    raw_v: Vec<(f64, f64)>,
+    /// Hints as the charstring gives them, before HintCleanup: the
+    /// glyph's lists (ret->hstem), then the group being declared (activeh).
+    raw_h: Vec<(f64, f64, u32)>,
+    raw_v: Vec<(f64, f64, u32)>,
+    active_h: Vec<(f64, f64, u32)>,
+    active_v: Vec<(f64, f64, u32)>,
+    hint_cnt: u32,
+    /// The mask the next point takes (pending_hm), and the masks points
+    /// took: (contour, on-curve point, mask).
+    pending: Option<u128>,
+    masks: Vec<(usize, usize, u128)>,
     /// Left sidebearing point from `hsbw`/`sbw`; vstems are relative to it.
     lsb: f64,
     ops: usize,
@@ -143,6 +191,9 @@ impl Machine<'_> {
         if closed && pts.len() > 1 {
             let (first, last) = (pts[0], pts[pts.len() - 1]);
             if (first.x as f64 - last.x as f64).abs() <= 0.05 && (first.y as f64 - last.y as f64).abs() <= 0.05 {
+                // The last point goes, with its mask.
+                let (c, k) = (self.contours.len(), pts.iter().filter(|p| p.on_curve()).count() - 1);
+                self.masks.retain(|m| !(m.0 == c && m.1 == k));
                 pts.pop();
                 let n = pts.len();
                 if n > 1 && !pts[n - 1].on_curve() {
@@ -157,12 +208,46 @@ impl Machine<'_> {
         self.contours.push(Contour { points: pts });
     }
 
+    /// A hint: the number of the same hint already in the glyph's lists
+    /// (SameH), else the next; its bit goes in the pending mask.
+    fn hint(&mut self, horizontal: bool, start: f64, width: f64) {
+        let merged = if horizontal { &self.raw_h } else { &self.raw_v };
+        let num = match merged.iter().find(|h| h.0 == start && h.1 == width) {
+            Some(h) => h.2,
+            None => {
+                self.hint_cnt += 1;
+                self.hint_cnt - 1
+            }
+        };
+        if horizontal { &mut self.active_h } else { &mut self.active_v }.push((start, width, num));
+        if num < 96 {
+            *self.pending.get_or_insert(0) |= 1u128 << num;
+        }
+    }
+
+    /// HintsAppend: the group joins the glyph's lists.
+    fn merge_hints(&mut self) {
+        let (h, v) = (std::mem::take(&mut self.active_h), std::mem::take(&mut self.active_v));
+        self.raw_h.extend(h);
+        self.raw_v.extend(v);
+    }
+
+    /// The point about to be added takes the pending mask.
+    fn mark_point(&mut self) {
+        if let Some(m) = self.pending.take() {
+            let at = self.current.iter().filter(|p| p.on_curve()).count();
+            self.masks.push((self.contours.len(), at, m));
+        }
+    }
+
     fn line(&mut self, dx: f64, dy: f64) {
+        self.mark_point();
         (self.x, self.y) = (trim(self.x + dx), trim(self.y + dy));
         self.current.push(Point::new(self.x as f32, self.y as f32, PointType::Line));
     }
 
     fn curve(&mut self, d: [f64; 6]) {
+        self.mark_point();
         let (x0, y0) = (self.x, self.y);
         let (x1, y1) = (trim(self.x + d[0]), trim(self.y + d[1]));
         let (x2, y2) = (trim(x1 + d[2]), trim(y1 + d[3]));
@@ -178,6 +263,7 @@ impl Machine<'_> {
     /// A curve to `to` from `from`; controls on their own points make a
     /// line (nonextcp, noprevcp).
     fn curve_to(&mut self, from: Option<(f64, f64)>, c1: (f64, f64), c2: (f64, f64), to: (f64, f64)) {
+        self.mark_point();
         if from == Some(c1) && c2 == to {
             self.current.push(Point::new(to.0 as f32, to.1 as f32, PointType::Line));
             return;
@@ -193,9 +279,12 @@ impl Machine<'_> {
         (self.x, self.y) = (trim(self.x + dx), trim(self.y + dy));
         if let Some(points) = &mut self.flex {
             points.push((self.x, self.y));
+            // The flex moveto's own point takes the pending mask, and goes.
+            self.pending = None;
             return;
         }
         self.finish(false);
+        self.mark_point();
         self.current.push(Point::new(self.x as f32, self.y as f32, PointType::Move));
     }
 
@@ -241,10 +330,10 @@ impl Machine<'_> {
                 107 => {
                     (self.x, self.y, self.advance, self.lsb) = (a(0), a(1), a(2), a(0).trunc());
                 }
-                1 => self.raw_h.push((a(0), a(1))),
-                3 => self.raw_v.push((self.lsb + a(0), a(1))),
-                102 => (0..3).for_each(|k| self.raw_h.push((a(2 * k), a(2 * k + 1)))),
-                101 => (0..3).for_each(|k| self.raw_v.push((self.lsb + a(2 * k), a(2 * k + 1)))),
+                1 => self.hint(true, a(0), a(1)),
+                3 => self.hint(false, self.lsb + a(0), a(1)),
+                102 => (0..3).for_each(|k| self.hint(true, a(2 * k), a(2 * k + 1))),
+                101 => (0..3).for_each(|k| self.hint(false, self.lsb + a(2 * k), a(2 * k + 1))),
                 21 => self.move_to(a(0), a(1)),
                 22 => self.move_to(a(0), 0.0),
                 4 => self.move_to(0.0, a(0)),
@@ -305,6 +394,11 @@ impl Machine<'_> {
                             self.ps = vec![self.y, self.x];
                         }
                         2 => {}
+                        // Hint replacement: the declared group joins the lists.
+                        3 => {
+                            self.merge_hints();
+                            self.ps = args.into_iter().rev().collect();
+                        }
                         _ => self.ps = args.into_iter().rev().collect(),
                     }
                 }
@@ -391,7 +485,7 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
     let glyphs: Vec<Glyph> = programs
         .iter()
         .map(|(name, code)| {
-            let mut m = Machine { subrs: &subrs, stack: Vec::new(), ps: Vec::new(), x: 0.0, y: 0.0, advance: 0.0, contours: Vec::new(), current: Vec::new(), flex: None, seac: None, raw_h: Vec::new(), raw_v: Vec::new(), lsb: 0.0, ops: 0 };
+            let mut m = Machine { subrs: &subrs, stack: Vec::new(), ps: Vec::new(), x: 0.0, y: 0.0, advance: 0.0, contours: Vec::new(), current: Vec::new(), flex: None, seac: None, raw_h: Vec::new(), raw_v: Vec::new(), active_h: Vec::new(), active_v: Vec::new(), hint_cnt: 0, pending: None, masks: Vec::new(), lsb: 0.0, ops: 0 };
             m.run(code, 0);
             m.finish(false);
             // seac draws a StandardEncoding base and accent, the accent's
@@ -405,12 +499,22 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
                     .collect()
             });
             // The width is an int16 in FontForge: C truncates it.
-            Glyph { name: name.clone(), unicodes: crate::agl::unicode(name).into_iter().collect(), advance: m.advance.trunc() as f32, contours: {
-                // FontForge reverses PostScript outlines to its TrueType direction (psread.c).
-                let mut cs = m.contours;
-                cs.iter_mut().for_each(crate::problems::reverse_keeping_start);
-                cs
-            }, components, stems: crate::pshints::Stems { h: hint_cleanup(&m.raw_h), v: hint_cleanup(&m.raw_v) }, lib: notdef_width(name), ..Default::default() }
+            m.merge_hints();
+            // Paths never closed are closed at the end (PSCharStringToSplines).
+            let mut cs = std::mem::take(&mut m.contours);
+            cs.iter_mut().filter(|c| !c.points.is_empty() && c.points[0].typ == PointType::Move).for_each(|c| c.points[0].typ = PointType::Line);
+            // FontForge reverses PostScript outlines to its TrueType direction
+            // (psread.c), keeping the start; the other points' places turn.
+            let on_counts: Vec<usize> = cs.iter().map(|c| c.points.iter().filter(|p| p.on_curve()).count()).collect();
+            cs.iter_mut().for_each(crate::problems::reverse_keeping_start);
+            let masks: Vec<(usize, usize, u128)> = m.masks.iter().map(|&(c, k, mask)| (c, on_counts.get(c).map_or(k, |&n| if n == 0 { k } else { (n - k) % n }), mask)).collect();
+            let (h, v, mapping) = hint_cleanup_numbered(&m.raw_h, &m.raw_v);
+            let mut lib = notdef_width(name);
+            if let Some(stash) = hint_stash(&h, &v, &masks, &mapping, &on_counts) {
+                lib.insert(format!("{}ffhints", crate::ufo::ATTR_PREFIX), stash);
+            }
+            let stems = crate::pshints::Stems { h: h.iter().map(|s| (s.0 as f32, if s.2 { -s.1 as f32 } else { s.1 as f32 })).collect(), v: v.iter().map(|s| (s.0 as f32, if s.2 { -s.1 as f32 } else { s.1 as f32 })).collect() };
+            Glyph { name: name.clone(), unicodes: crate::agl::unicode(name).into_iter().collect(), advance: m.advance.trunc() as f32, contours: cs, components, stems, lib, ..Default::default() }
         })
         .collect();
 
