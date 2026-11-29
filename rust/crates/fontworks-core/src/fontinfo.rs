@@ -51,9 +51,42 @@ pub fn from_binary(data: &[u8]) -> plist::Dictionary {
         d.insert("openTypeOS2Selection".into(), Value::Array([7u16, 8, 9].iter().filter(|b| os2.fs_selection().bits() >> **b & 1 == 1).map(|b| int(*b as i64)).collect()));
         d.insert("com.fontworks.os2Version".into(), int(os2.version() as i64));
     }
-    if let Ok(post) = f.post() {
+    // A CFF font's underline and weight come from its top DICT
+    // (cffinfofillup; post is not read for them); the position kept here
+    // is post's, the top of the underline.
+    let top = f.cff().ok().and_then(|c| c.top_dicts().get(0).map(|t| (c.clone(), crate::psdict::parse_dict(t))));
+    if let Some((cff, ops)) = &top {
+        let get = |op: u16| ops.iter().find(|(o, _)| *o == op).and_then(|(_, v)| v.last().copied());
+        let (upos, uwidth) = (get((12 << 8) | 3).unwrap_or(-100.0), get((12 << 8) | 4).unwrap_or(50.0));
+        let num = |v: f64| if v.fract() == 0.0 { int(v as i64) } else { Value::Real(v) };
+        d.insert("postscriptUnderlinePosition".into(), num(upos + (uwidth as i64 / 2) as f64));
+        d.insert("postscriptUnderlineThickness".into(), num(uwidth));
+        if let Some(sid) = get(4) {
+            if let Some(w) = cff.string(read_fonts::ps::Sid::new(sid as u16)) {
+                d.insert("postscriptWeightName".into(), Value::String(String::from_utf8_lossy(w).into_owned()));
+            }
+        }
+    } else if let Ok(post) = f.post() {
         d.insert("postscriptUnderlinePosition".into(), int(post.underline_position().to_i16() as i64));
         d.insert("postscriptUnderlineThickness".into(), int(post.underline_thickness().to_i16() as i64));
+    }
+    // Else the weight from the OS/2 class (parsettf.c).
+    if !d.contains_key("postscriptWeightName") {
+        if let Ok(os2) = f.os2() {
+            let w = os2.us_weight_class();
+            let name = match w {
+                0..=100 => "Thin",
+                101..=200 => "Extra-Light",
+                201..=300 => "Light",
+                301..=400 => "Book",
+                401..=500 => "Medium",
+                501..=600 => "Demi",
+                601..=700 => "Bold",
+                701..=800 => "Heavy",
+                _ => "Black",
+            };
+            d.insert("postscriptWeightName".into(), Value::String(name.into()));
+        }
     }
     if let Ok(head) = f.head() {
         let flags = head.flags().bits();

@@ -560,8 +560,8 @@ fn name_keyed(font: &Font, mut scs: Vec<Sc>, order: Vec<Option<usize>>, round: b
         op(&mut top, ESC | 2);
     }
     let em = asc + desc;
-    let upos = info_num(font, "postscriptUnderlinePosition").unwrap_or(-(em as f64) / 10.0);
-    let uwidth = info_num(font, "postscriptUnderlineThickness").unwrap_or(em as f64 / 20.0);
+    // sf->upos and sf->uwidth.
+    let (upos, uwidth) = crate::pfminfo::underline(font);
     if upos != -100.0 {
         dict_real(&mut top, upos);
         op(&mut top, ESC | 3);

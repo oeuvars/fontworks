@@ -97,7 +97,7 @@ fn from_hints(ps: &crate::pshints::PsHints) -> Vec<(String, String)> {
 
 /// A CFF DICT's operators and operands, reals read from their decimal
 /// digits (readcffthing).
-fn parse_dict(b: &[u8]) -> Vec<(u16, Vec<f64>)> {
+pub(crate) fn parse_dict(b: &[u8]) -> Vec<(u16, Vec<f64>)> {
     let mut out = Vec::new();
     let mut stack: Vec<f64> = Vec::new();
     let mut i = 0;

@@ -303,8 +303,7 @@ fn weight_name(font: &Font) -> String {
 /// `sf->upos` and `sf->uwidth`: the underline, FontForge's -em/10 and
 /// em/20 when unset.
 fn underline(font: &Font) -> (f64, f64) {
-    let e = font.info.units_per_em as f64;
-    (info_num(font, "postscriptUnderlinePosition").unwrap_or(-e / 10.0), info_num(font, "postscriptUnderlineThickness").unwrap_or(e / 20.0))
+    crate::pfminfo::underline(font)
 }
 
 fn kurbo_path(els: &[PathEl]) -> kurbo::BezPath {
