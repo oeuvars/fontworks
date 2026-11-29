@@ -72,6 +72,16 @@ fn anchor_from_tuple(t: &Bound<'_, PyTuple>) -> PyResult<(fontworks_core::Anchor
     Ok((fontworks_core::Anchor { name, x: x as f32, y: y as f32 }, (kind, lig)))
 }
 
+/// A transformation flag tuple, each name checked against `known`.
+fn trans_flags(o: Option<&Bound<'_, PyAny>>, known: &[&str]) -> PyResult<Vec<String>> {
+    let Some(o) = o.filter(|o| !o.is_none()) else { return Ok(Vec::new()) };
+    let words: Vec<String> = if let Ok(w) = o.extract::<String>() { vec![w] } else { o.try_iter()?.filter(|w| w.as_ref().map_or(true, |w| !w.is_none())).map(|w| w?.extract::<String>()).collect::<PyResult<_>>()? };
+    if let Some(bad) = words.iter().find(|w| !known.contains(&w.as_str())) {
+        return Err(PyValueError::new_err(format!("Unknown transformation flag: {bad}")));
+    }
+    Ok(words)
+}
+
 fn encoding_slots(f: &Font) -> Vec<i64> {
     fontworks_core::encoding::encoding_slots(f)
 }
@@ -963,9 +973,17 @@ impl PyGlyph {
         Ok(b.unwrap_or((0.0, 0.0, 0.0, 0.0)))
     }
     #[pyo3(signature = (matrix, flags = None))]
+    /// PyFFGlyph_Transform: FVTrans on every layer, references taking the
+    /// whole transform; flags "partialRefs" and "round".
     fn transform(&self, matrix: (f64, f64, f64, f64, f64, f64), flags: Option<Bound<'_, PyAny>>) -> PyResult<()> {
-        let _ = flags;
-        self.edit(|_, g, _| fontworks_core::ops::transform(g, [matrix.0, matrix.1, matrix.2, matrix.3, matrix.4, matrix.5].map(|v| v as f32)))
+        let words = trans_flags(flags.as_ref(), &["partialRefs", "round"])?;
+        let flags = fontworks_core::fvtrans::Flags { all_layers: true, partial_refs: words.contains(&"partialRefs".to_string()), round: words.contains(&"round".to_string()), ..Default::default() };
+        let m = [matrix.0, matrix.1, matrix.2, matrix.3, matrix.4, matrix.5];
+        let name = self.name.clone();
+        let mut s = self.f.lock().unwrap();
+        let i = s.font.index_of(&name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
+        fontworks_core::fvtrans::trans_glyph(&mut s.font, i, m, &[], flags);
+        Ok(())
     }
     fn removeOverlap(&self) -> PyResult<()> {
         self.edit(|_, g, q| drop(fontworks_core::ops::remove_overlap(g, q)))
@@ -1674,10 +1692,17 @@ impl PyFont {
         }
         Ok(())
     }
-    #[pyo3(signature = (matrix, *args))]
-    fn transform(&self, matrix: (f64, f64, f64, f64, f64, f64), args: &Bound<'_, PyTuple>) {
-        let _ = args;
-        self.each_selected(|_, g, _| fontworks_core::ops::transform(g, [matrix.0, matrix.1, matrix.2, matrix.3, matrix.4, matrix.5].map(|v| v as f32)));
+    /// PyFFFont_Transform: FVTransFunc over the selection, on every layer
+    /// unless "activeLayer"; "noWidth", "round", "simplePos", "kernClasses".
+    #[pyo3(signature = (matrix, flags = None))]
+    fn transform(&self, matrix: (f64, f64, f64, f64, f64, f64), flags: Option<Bound<'_, PyAny>>) -> PyResult<()> {
+        let words = trans_flags(flags.as_ref(), &["activeLayer", "guide", "noWidth", "round", "simplePos", "kernClasses"])?;
+        let has = |w: &str| words.iter().any(|x| x == w);
+        let flags = fontworks_core::fvtrans::Flags { all_layers: !has("activeLayer"), keep_width: has("noWidth"), round: has("round"), scale_positioning: has("simplePos"), scale_kern_classes: has("kernClasses"), partial_refs: false };
+        let mut s = self.f.lock().unwrap();
+        let selected = s.selected.clone();
+        fontworks_core::fvtrans::trans_font(&mut s.font, &selected, [matrix.0, matrix.1, matrix.2, matrix.3, matrix.4, matrix.5], false, flags);
+        Ok(())
     }
     fn removeOverlap(&self) {
         self.each_selected(|_, g, q| drop(fontworks_core::ops::remove_overlap(g, q)));

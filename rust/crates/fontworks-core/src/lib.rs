@@ -5,6 +5,7 @@ mod agl;
 mod ot_names;
 mod sfd_lookups;
 pub mod ot_read;
+pub mod fvtrans;
 pub mod autohint;
 pub mod autowidth;
 pub mod autotrace;
