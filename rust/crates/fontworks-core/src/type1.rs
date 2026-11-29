@@ -414,54 +414,93 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
         })
         .collect();
 
-    let matrix = numbers("/FontMatrix");
-    let upm = matrix.first().filter(|s| **s > 0.0).map_or(1000.0, |s| (1.0 / s).round());
-    let bbox = numbers("/FontBBox");
-    let family = string("/FamilyName").or_else(|| string("/FontName")).unwrap_or_else(|| path.file_stem().map_or("Type 1".into(), |s| s.to_string_lossy().into_owned()));
-    let weight = string("/Weight").unwrap_or_else(|| "Regular".into());
-    // Hint values live in the decrypted private dictionary.
-    let private_numbers = |key: &str| -> Vec<f32> {
-        find(&private, key.as_bytes(), 0).map_or(Vec::new(), |at| {
-            let rest = &private[at + key.len()..];
-            let open = rest.iter().position(|b| *b == b'[' || *b == b'{');
-            let close = rest.iter().position(|b| *b == b']' || *b == b'}');
-            match (open, close) {
-                (Some(o), Some(c)) if o < c && rest[..o].iter().all(u8::is_ascii_whitespace) => {
-                    String::from_utf8_lossy(&rest[o + 1..c]).split_whitespace().filter_map(|t| t.parse().ok()).collect()
-                }
-                _ => Vec::new(),
+    // The dictionaries as parsepfa.c reads them, then SplineFontMetaData:
+    // the font takes them as an SFD header would give them.
+    let fd = crate::parsepfa::parse(text.as_bytes(), &private);
+    let g = |v: f64| crate::ffscript::format_g(v);
+    let esc = |t: &str| t.replace('\\', "\\\\").replace('\n', "\\n");
+    let fontname = fd.fontname.clone().filter(|n| !n.is_empty()).or_else(|| fd.fullname.as_deref().map(|n| n.chars().filter(|c| !c.is_whitespace()).collect())).or_else(|| fd.familyname.as_deref().map(|n| n.chars().filter(|c| !c.is_whitespace()).collect())).unwrap_or_else(|| "Untitled1".into());
+    let em = if fd.fontmatrix[0] == 0.0 || fd.fontmatrix[0] == 1.0 { 1000 } else { (1.0 / fd.fontmatrix[0]).round_ties_even() as i64 };
+    let (mut ascent, mut descent) = (fd.ascent, fd.descent);
+    if ascent == 0 && descent != 0 {
+        ascent = em - descent;
+    } else if (fd.fontbb[3] - fd.fontbb[1]) as i64 == em && fd.fontbb[3] - fd.fontbb[1] == em as f64 {
+        if ascent == 0 {
+            ascent = fd.fontbb[3] as i64;
+        }
+        if descent == 0 {
+            descent = fd.fontbb[1] as i64;
+        }
+    } else if ascent == 0 {
+        ascent = 8 * em / 10;
+    }
+    descent = em - ascent;
+    let mut h = String::from("SplineFontDB: 3.0\n");
+    h += &format!("FontName: {fontname}\n");
+    h += &format!("FullName: {}\n", fd.fullname.as_deref().map_or(fontname.clone(), crate::parsepfa::copyparse));
+    h += &format!("FamilyName: {}\n", fd.familyname.as_deref().map_or(fontname.clone(), crate::parsepfa::copyparse));
+    h += &format!("Weight: {}\n", fd.weight.as_deref().map_or(String::new(), crate::parsepfa::copyparse));
+    if let Some(n) = &fd.notice {
+        h += &format!("Copyright: {}\n", esc(&crate::parsepfa::copyparse(n)));
+    }
+    if let Some(v) = &fd.version {
+        h += &format!("Version: {}\n", crate::parsepfa::copyparse(v));
+    }
+    h += &format!("ItalicAngle: {}\nUnderlinePosition: {}\nUnderlineWidth: {}\nAscent: {ascent}\nDescent: {descent}\n", g(fd.italicangle), g(fd.underlineposition), g(fd.underlinethickness));
+    if fd.fstype != -1 {
+        h += &format!("FSType: {}\n", fd.fstype);
+    }
+    if fd.uniqueid != 0 {
+        h += &format!("UniqueID: {}\n", fd.uniqueid);
+    }
+    if let Some(last) = fd.xuid.iter().rposition(|v| *v != 0) {
+        h += &format!("XUID: [{}]\n", fd.xuid[..=last].iter().map(i64::to_string).collect::<Vec<_>>().join(" "));
+    }
+    if fd.painttype == 2 {
+        h += &format!("StrokedFont: 1\nStrokeWidth: {}\n", g(fd.strokewidth));
+    }
+    h += &format!("Encoding: {}\n", if fd.encoding_name.is_empty() { "Custom" } else { fd.encoding_name.as_str() });
+    let private_list: Vec<&(String, String)> = fd.private.iter().filter(|(k, _)| k != "OtherSubrs").collect();
+    if !private_list.is_empty() {
+        h += &format!("BeginPrivate: {}\n", private_list.len());
+        private_list.iter().for_each(|(k, v)| h += &format!("{k} {} {v}\n", v.len()));
+        h += "EndPrivate\n";
+    }
+    let mut font = crate::sfd::parse_header(&h, path)?;
+    // The encoding's map: each glyph at the first slot naming it, the rest
+    // after the 256 (_SplineFontFromType1).
+    let slot_key = format!("{}slot", crate::ufo::ATTR_PREFIX);
+    let mut glyphs = glyphs;
+    let notdef = glyphs.iter().position(|g| g.name == ".notdef");
+    let mut next = 256i64;
+    let mut backmap: Vec<Option<i64>> = vec![None; glyphs.len()];
+    (0..256).for_each(|i| {
+        let k = fd.encoding[i].as_deref().and_then(|n| glyphs.iter().position(|g| g.name == n)).or(notdef);
+        if let Some(k) = k {
+            if backmap[k].is_none() {
+                backmap[k] = Some(i as i64);
             }
-        })
-    };
-    let ps = crate::pshints::PsHints {
-        blue_values: private_numbers("/BlueValues"),
-        other_blues: private_numbers("/OtherBlues"),
-        stem_snap_h: { let v = private_numbers("/StemSnapH"); if v.is_empty() { private_numbers("/StdHW") } else { v } },
-        stem_snap_v: { let v = private_numbers("/StemSnapV"); if v.is_empty() { private_numbers("/StdVW") } else { v } },
-    };
-    let mut font = Font::new(Info::default(), String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::default());
-    let top = |name: &str| font.index_of(name).and_then(|i| font.bounds(i)).map(|b| b.3);
-    let (ascent, descent) = (bbox.get(3).copied().unwrap_or(upm * 0.8), bbox.get(1).copied().unwrap_or(-upm * 0.2));
-    let info = Info {
-        family,
-        style: if weight == "Medium" || weight == "Book" || weight == "Roman" { "Regular".into() } else { weight },
-        version: string("/version").unwrap_or_else(|| "1.000".into()),
-        copyright: string("/Notice").unwrap_or_default(),
-        weight_class: 400.0,
-        units_per_em: upm,
-        typo_ascender: ascent,
-        typo_descender: descent,
-        hhea_ascender: ascent,
-        hhea_descender: descent,
-        win_ascent: ascent,
-        win_descent: -descent,
-        cap_height: top("H").unwrap_or(ascent * 0.9),
-        x_height: top("x").unwrap_or(ascent * 0.6),
-        italic_angle: numbers("/ItalicAngle").first().copied().unwrap_or(0.0),
-        ps,
-        ..Default::default()
-    };
-    font.set_info(info);
+        }
+    });
+    glyphs.iter_mut().enumerate().for_each(|(k, gl)| {
+        let in_enc = fd.encoding.iter().any(|e| e.as_deref() == Some(gl.name.as_str()));
+        let slot = match backmap[k] {
+            Some(s) => s,
+            None if !in_enc => {
+                next += 1;
+                next - 1
+            }
+            None => -1,
+        };
+        if slot >= 0 {
+            gl.lib.insert(slot_key.clone(), plist::Value::Integer(slot.into()));
+        }
+    });
+    font.glyphs = glyphs;
+    font.reindex();
+    font.path = path.to_path_buf();
+    font.source = Source::Imported;
+    font.format = Format::Sfd;
     font.mm = crate::mm::from_type1(&font, &data).map(Box::new);
     Ok(font)
 }

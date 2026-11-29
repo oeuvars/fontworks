@@ -76,6 +76,7 @@ pub mod winfonts;
 pub mod tables;
 pub mod texfonts;
 mod type1;
+pub mod parsepfa;
 mod ufo;
 
 use std::fmt;

@@ -350,6 +350,12 @@ pub fn load_mm(path: &Path) -> Result<Option<(crate::family::Family, Vec<Font>)>
     Ok(Some((Family { path: dir.join(format!("{stem}.designspace")), axes, masters, instances }, fonts)))
 }
 
+/// A font from an SFD header alone: what FontForge's fields give when read
+/// from another format (as the Type 1 reader builds them).
+pub(crate) fn parse_header(header: &str, path: &Path) -> Result<Font, LoadError> {
+    parse(&format!("{header}BeginChars: 0 0\nEndChars\nEndSplineFont\n"), path)
+}
+
 fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     let lines: Vec<&str> = text.lines().collect();
     let header: HashMap<&str, &str> = lines
@@ -1041,17 +1047,37 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         tables.into_iter().filter(|(t, _)| !["fpgm", "prep", "cvt ", "maxp"].contains(&t.as_str())).for_each(|(t, d)| drop(font.extra.tables.insert(t, d)));
     }
     // The Private dictionary in file order: `Key length value` lines.
-    if let Some(at) = lines.iter().take_while(|l| !l.starts_with("BeginChars:")).position(|l| l.starts_with("BeginPrivate:")) {
-        let list: Vec<(String, String)> = lines[at + 1..]
-            .iter()
-            .take_while(|l| !l.starts_with("EndPrivate"))
-            .filter_map(|l| {
-                let (key, rest) = l.split_once(' ')?;
-                let (len, value) = rest.trim_start().split_once(' ').unwrap_or((rest.trim(), ""));
-                let n: usize = len.parse().ok()?;
-                Some((key.to_string(), value.chars().take(n).collect::<String>()))
-            })
-            .collect();
+    // SFDGetPrivate: a count, then `name length` and exactly that many
+    // bytes after one space, which may run over lines.
+    let head_end = text.find("\nBeginChars:").unwrap_or(text.len());
+    if let Some(at) = text[..head_end].find("BeginPrivate:").filter(|&p| p == 0 || text.as_bytes()[p - 1] == b'\n') {
+        let b = text.as_bytes();
+        let mut i = at + "BeginPrivate:".len();
+        let skip_ws = |i: &mut usize| {
+            while *i < b.len() && b[*i].is_ascii_whitespace() {
+                *i += 1;
+            }
+        };
+        let word = |i: &mut usize| -> String {
+            let s = *i;
+            while *i < b.len() && !b[*i].is_ascii_whitespace() {
+                *i += 1;
+            }
+            String::from_utf8_lossy(&b[s..*i]).into_owned()
+        };
+        skip_ws(&mut i);
+        let cnt: usize = word(&mut i).parse().unwrap_or(0);
+        let mut list: Vec<(String, String)> = Vec::new();
+        for _ in 0..cnt {
+            skip_ws(&mut i);
+            let key = word(&mut i);
+            skip_ws(&mut i);
+            let n: usize = word(&mut i).parse().unwrap_or(0);
+            i += 1;
+            let end = (i + n).min(b.len());
+            list.push((key, String::from_utf8_lossy(&b[i.min(end)..end]).into_owned()));
+            i = end;
+        }
         let v = list.iter().map(|(k, v)| plist::Value::Array(vec![plist::Value::String(k.clone()), plist::Value::String(v.clone())])).collect();
         font.extra.lib.insert(format!("{}privatedict", crate::ufo::ATTR_PREFIX), plist::Value::Array(v));
     }
