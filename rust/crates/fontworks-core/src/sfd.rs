@@ -721,7 +721,11 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         if let Some(v) = index_lists(&flat) {
             raw.glyph.lib.insert(crate::order2::FLAT.to_string(), v);
         }
-        if !quadratic && !raw.glyph.contours.is_empty() && renumbered_on_load(text, block) {
+        let guessed = !raw.glyph.contours.is_empty() && renumbered_on_load(text, block);
+        if guessed {
+            crate::splineutil::splineoverlap::remove_null_splines(&mut raw.glyph, quadratic);
+        }
+        if !quadratic && guessed {
             raw.glyph.lib.insert(crate::order2::RENUMBERED.to_string(), plist::Value::Boolean(true));
         }
         others.iter().for_each(|(li, ls)| {
@@ -1470,7 +1474,7 @@ fn renumbered_on_load(text: &str, block: &[&str]) -> bool {
         })
     };
     let old_dstems = block.iter().any(|l| l.starts_with("DStem:"));
-    if version < 2.0 { lacking("HStem:", 2) || lacking("VStem:", 2) || lacking("DStem2:", 6) } else { old_dstems }
+    if version < 2.0 { lacking("HStem:", 2) || lacking("VStem:", 2) || lacking("DStem2:", 6) || old_dstems } else { old_dstems }
 }
 
 /// Writes a FontForge `.sfd` (version 3): font names and metrics, every

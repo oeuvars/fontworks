@@ -3327,6 +3327,27 @@ pub fn overlap(g: &mut Glyph, ot: Overlap, order2: bool) {
     run(g, order2, |sp| sp.remove_overlap(ot));
 }
 
+/// What SSsToMContours leaves in a glyph it reads (GlyphDataInit, when
+/// FontForge guesses an old file's hint zones): each closed contour loses
+/// its zero-length splines (SSRmNullSplines).
+pub fn remove_null_splines(g: &mut Glyph, order2: bool) {
+    if g.contours.is_empty() {
+        return;
+    }
+    let mut sp = glyph_splines(g, order2);
+    let mut ov = Ov { sp: &mut sp, m: Vec::new(), ml: Vec::new(), il: Vec::new() };
+    for si in 0..ov.sp.sets.len() {
+        let Some(ss) = ov.sp.sets[si] else { continue };
+        let f = ss.first;
+        let Some(prev) = ov.sp.p[f].prev else { continue };
+        if ov.sp.s[prev].from == f && ov.sp.p[f].noprevcp && ov.sp.p[f].nonextcp {
+            continue;
+        }
+        ov.rm_null_splines(si);
+    }
+    set_glyph(g, &sp);
+}
+
 /// `glyph.exclude(layer)` / `layer.exclude(other)`: `other` is appended
 /// with the first point of each of its contours selected, then
 /// [`Overlap::Exclude`] runs.
