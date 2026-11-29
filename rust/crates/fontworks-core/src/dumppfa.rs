@@ -238,7 +238,7 @@ fn font_info(font: &Font, fixed: bool) -> String {
     if fstype != -1 {
         o += &format!(" /FSType {fstype} def\n");
     }
-    o += &format!(" /ItalicAngle {} def\n", g(ss::widen(i.italic_angle)));
+    o += &format!(" /ItalicAngle {} def\n", g(i.italic_angle));
     o += &format!(" /isFixedPitch {} def\n", if fixed { "true" } else { "false" });
     if upos != 0.0 {
         o += &format!(" /UnderlinePosition {} def\n", g(upos));

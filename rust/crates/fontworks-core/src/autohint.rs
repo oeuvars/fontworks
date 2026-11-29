@@ -14,8 +14,8 @@ use crate::pshints;
 
 /// One zone's two edges in the control values: flat, then overshoot.
 struct Zone {
-    flat: f32,
-    over: f32,
+    flat: f64,
+    over: f64,
     top: bool,
 }
 
@@ -26,7 +26,7 @@ struct Zone {
 pub fn autohint(font: &mut Font) -> Result<(Programs, usize), String> {
     let measured = (font.info.ps.blue_values.is_empty() || font.info.ps.stem_snap_h.is_empty()).then(|| pshints::measure(font));
     let ps = measured.as_ref().unwrap_or(&font.info.ps);
-    let pairs = |v: &[f32]| v.chunks_exact(2).map(|p| (p[0], p[1])).collect::<Vec<_>>();
+    let pairs = |v: &[f64]| v.chunks_exact(2).map(|p| (p[0], p[1])).collect::<Vec<_>>();
     let zones: Vec<Zone> = pairs(&ps.blue_values)
         .into_iter()
         .map(|(lo, hi)| if hi <= 0.0 { Zone { flat: hi, over: lo, top: false } } else { Zone { flat: lo, over: hi, top: true } })
@@ -116,18 +116,22 @@ mod tests {
 
     /// The highest y the pen reaches, in pixels.
     #[derive(Default)]
-    struct Top(f32);
+    struct Top(f64);
     impl OutlinePen for Top {
         fn move_to(&mut self, _: f32, y: f32) {
+            let y = y as f64;
             self.0 = self.0.max(y);
         }
         fn line_to(&mut self, _: f32, y: f32) {
+            let y = y as f64;
             self.0 = self.0.max(y);
         }
         fn quad_to(&mut self, _: f32, _: f32, _: f32, y: f32) {
+            let y = y as f64;
             self.0 = self.0.max(y);
         }
         fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, y: f32) {
+            let y = y as f64;
             self.0 = self.0.max(y);
         }
         fn close(&mut self) {}
@@ -145,7 +149,7 @@ mod tests {
         let outlines = f.outline_glyphs();
         let x = outlines.get(f.charmap().map('x').unwrap()).unwrap();
         // Sizes where the x-height falls between pixels.
-        let tops: Vec<(f32, f32)> = [11.0f32, 13.0, 17.0]
+        let tops: Vec<(f64, f64)> = [11.0f32, 13.0, 17.0]
             .iter()
             .map(|&ppem| {
                 let size = Size::new(ppem);

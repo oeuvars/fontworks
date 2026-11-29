@@ -23,14 +23,10 @@ pub struct Flags {
     pub partial_refs: bool,
 }
 
-pub(crate) fn widen(v: f32) -> f64 {
-    if v.fract() == 0.0 { v as f64 } else { v.to_string().parse().unwrap_or(v as f64) }
-}
-
 /// _BpTransform: the point moves, then is trimmed to 1/1024 (rint).
-pub(crate) fn apply(t: &[f64; 6], x: f32, y: f32) -> (f32, f32) {
-    let (x, y) = (widen(x), widen(y));
-    let trim = |v: f64| ((1024.0 * v).round_ties_even() / 1024.0) as f32;
+pub(crate) fn apply(t: &[f64; 6], x: f64, y: f64) -> (f64, f64) {
+    let (x, y) = (x, y);
+    let trim = |v: f64| ((1024.0 * v).round_ties_even() / 1024.0) as f64;
     (trim(t[0] * x + t[2] * y + t[4]), trim(t[1] * x + t[3] * y + t[5]))
 }
 
@@ -40,10 +36,10 @@ fn trans_contours(cs: &mut [crate::outline::Contour], t: &[f64; 6]) {
 
 /// TransHints for one direction: ghosts keep their marker (negative width
 /// here), and a mirror moves the start to the other edge.
-fn trans_hints(list: &mut [(f32, f32)], mul: f64, off: f64, round: bool) {
+fn trans_hints(list: &mut [(f64, f64)], mul: f64, off: f64, round: bool) {
     list.iter_mut().for_each(|(at, w)| {
         let ghost = *w < 0.0;
-        let (mut start, mut width) = (widen(*at), widen(w.abs()));
+        let (mut start, mut width) = (*at, (w.abs()));
         start = start * mul + off;
         width *= mul;
         if round {
@@ -54,8 +50,8 @@ fn trans_hints(list: &mut [(f32, f32)], mul: f64, off: f64, round: bool) {
             start += width;
             width = -width;
         }
-        *at = start as f32;
-        *w = if ghost { -(width as f32) } else { width as f32 };
+        *at = start as f64;
+        *w = if ghost { -(width as f64) } else { width as f64 };
     });
 }
 
@@ -70,9 +66,9 @@ pub fn trans_glyph(font: &mut Font, index: usize, t: [f64; 6], selected: &[bool]
         let g: &mut Glyph = &mut font.glyphs[index];
         // Widths are integers in FontForge: the new value is truncated.
         if !flags.keep_width && t[0] > 0.0 && t[3] > 0.0 && t[1] == 0.0 && t[2] == 0.0 {
-            g.advance = (widen(g.advance) * t[0] + t[4]).trunc() as f32;
+            g.advance = (g.advance * t[0] + t[4]).trunc() as f64;
             if let Some(h) = g.height {
-                g.height = Some((widen(h) * t[3] + t[5]).trunc() as f32);
+                g.height = Some((h * t[3] + t[5]).trunc() as f64);
             }
         }
         for (k, axis) in [("texheight", 3), ("texdepth", 3)] {
@@ -87,12 +83,12 @@ pub fn trans_glyph(font: &mut Font, index: usize, t: [f64; 6], selected: &[bool]
             g.layers.values_mut().for_each(|l| trans_contours(l, &t));
         }
         g.components.iter_mut().for_each(|c| {
-            let m = c.transform.map(widen);
+            let m = c.transform;
             let referred_selected = snapshot_names.iter().position(|n| *n == c.base).is_some_and(|i| selected.get(i).copied().unwrap_or(false));
             if referred_selected || flags.partial_refs {
                 // The referred glyph is transformed itself: only the offset moves.
-                c.transform[4] = (m[4] * t[0] + m[5] * t[2]) as f32;
-                c.transform[5] = (m[4] * t[1] + m[5] * t[3]) as f32;
+                c.transform[4] = (m[4] * t[0] + m[5] * t[2]) as f64;
+                c.transform[5] = (m[4] * t[1] + m[5] * t[3]) as f64;
             } else {
                 c.transform = [
                     m[0] * t[0] + m[1] * t[2],
@@ -102,13 +98,13 @@ pub fn trans_glyph(font: &mut Font, index: usize, t: [f64; 6], selected: &[bool]
                     m[4] * t[0] + m[5] * t[2] + t[4],
                     m[4] * t[1] + m[5] * t[3] + t[5],
                 ]
-                .map(|v| v as f32);
+                .map(|v| v as f64);
             }
         });
         if t[1] == 0.0 && t[2] == 0.0 {
             if t[0] == 1.0 && t[3] == 1.0 && t[5] == 0.0 && t[4] != 0.0 && alpha {
                 // SCSynchronizeLBearing: vertical stems and diagonals move.
-                g.stems.v.iter_mut().for_each(|(at, _)| *at = (widen(*at) + t[4]) as f32);
+                g.stems.v.iter_mut().for_each(|(at, _)| *at = (*at + t[4]) as f64);
                 shift_dhints(g, t[4]);
             } else {
                 trans_hints(&mut g.stems.h, t[3], t[5], flags.round);
@@ -138,8 +134,8 @@ pub fn trans_glyph(font: &mut Font, index: usize, t: [f64; 6], selected: &[bool]
         }
     }
     if flags.scale_positioning {
-        let pairs: Vec<((String, String), f32)> = font.kerning.pairs().iter().filter(|((l, _), _)| *l == name).map(|(k, v)| (k.clone(), *v)).collect();
-        pairs.into_iter().for_each(|((l, r), v)| font.kerning.set(&l, &r, Some((v as f64 * t[0]).round() as f32)));
+        let pairs: Vec<((String, String), f64)> = font.kerning.pairs().iter().filter(|((l, _), _)| *l == name).map(|(k, v)| (k.clone(), *v)).collect();
+        pairs.into_iter().for_each(|((l, r), v)| font.kerning.set(&l, &r, Some((v as f64 * t[0]).round() as f64)));
     }
 }
 
@@ -212,8 +208,8 @@ pub fn trans_font(font: &mut Font, selected: &[bool], t: [f64; 6], about_centre:
     }
     if flags.scale_kern_classes {
         // Class kerning lives in group pairs of the font's kerning.
-        let pairs: Vec<((String, String), f32)> = font.kerning.pairs().iter().filter(|((l, r), _)| l.starts_with("public.kern") || r.starts_with("public.kern")).map(|(k, v)| (k.clone(), *v)).collect();
-        pairs.into_iter().for_each(|((l, r), v)| font.kerning.set(&l, &r, Some((v as f64 * t[0]).round() as f32)));
+        let pairs: Vec<((String, String), f64)> = font.kerning.pairs().iter().filter(|((l, r), _)| l.starts_with("public.kern") || r.starts_with("public.kern")).map(|(k, v)| (k.clone(), *v)).collect();
+        pairs.into_iter().for_each(|((l, r), v)| font.kerning.set(&l, &r, Some((v as f64 * t[0]).round() as f64)));
         if let Some(m) = font.math.as_mut() {
             m.constants.iter_mut().for_each(|(name, v)| {
                 let horizontal = ["SpaceAfterScript", "SkewedFractionHorizontalGap", "RadicalKernBeforeDegree", "RadicalKernAfterDegree"].contains(&name.as_str());

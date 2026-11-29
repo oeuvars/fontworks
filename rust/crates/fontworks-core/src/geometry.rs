@@ -13,7 +13,7 @@ pub fn segments(c: &Contour) -> (Vec<PathSeg>, bool) {
     let mut out = Vec::new();
     let mut last = KPoint::ZERO;
     let mut first = KPoint::ZERO;
-    let k = |x: f32, y: f32| KPoint::new(x as f64, y as f64);
+    let k = |x: f64, y: f64| KPoint::new(x as f64, y as f64);
     c.path().into_iter().for_each(|el| match el {
         PathEl::MoveTo(x, y) => {
             last = k(x, y);
@@ -42,7 +42,7 @@ pub fn segments(c: &Contour) -> (Vec<PathSeg>, bool) {
 
 /// Rebuilds a contour from segments.
 pub fn from_segments(segs: &[PathSeg], closed: bool) -> Contour {
-    let pt = |p: KPoint, typ| Point { x: p.x as f32, y: p.y as f32, typ, smooth: false };
+    let pt = |p: KPoint, typ| Point { x: p.x as f64, y: p.y as f64, typ, smooth: false };
     let Some(first) = segs.first() else { return Contour::default() };
     let mut pts = vec![pt(first.eval(0.0), PointType::Move)];
     segs.iter().for_each(|s| match s {
@@ -184,9 +184,9 @@ pub fn cluster(contours: &mut [Contour], within: f64, max: f64) {
             let v = get(p);
             if let Some(g) = groups.iter().find(|g| g.0 <= v && v <= g.1 && g.1 > g.0) {
                 if x_axis {
-                    p.x = g.2 as f32;
+                    p.x = g.2 as f64;
                 } else {
-                    p.y = g.2 as f32;
+                    p.y = g.2 as f64;
                 }
             }
         });
@@ -286,8 +286,8 @@ pub fn spline_after(c: &Contour, index: usize) -> Option<([f64; 4], [f64; 4])> {
 pub fn nonlinear(contours: &mut [Contour], xe: &str, ye: &str) -> Result<(), String> {
     for p in contours.iter_mut().flat_map(|c| c.points.iter_mut()) {
         let (x, y) = (p.x as f64, p.y as f64);
-        p.x = eval(xe, x, y)? as f32;
-        p.y = eval(ye, x, y)? as f32;
+        p.x = eval(xe, x, y)? as f64;
+        p.y = eval(ye, x, y)? as f64;
     }
     Ok(())
 }
@@ -306,7 +306,7 @@ pub fn exclude(g: &mut Glyph, other: &[Contour], quadratic: bool) -> Result<(), 
 }
 
 /// Point-by-point interpolation of two outlines with the same structure.
-pub fn interpolate(a: &[Contour], b: &[Contour], t: f32) -> Result<Vec<Contour>, String> {
+pub fn interpolate(a: &[Contour], b: &[Contour], t: f64) -> Result<Vec<Contour>, String> {
     if a.len() != b.len() || a.iter().zip(b).any(|(x, y)| x.points.len() != y.points.len()) {
         return Err("the layers are not compatible".into());
     }
@@ -477,7 +477,7 @@ mod tests {
     use super::*;
 
     fn square() -> Contour {
-        let p = |x: f32, y: f32| Point { x, y, typ: PointType::Line, smooth: false };
+        let p = |x: f64, y: f64| Point { x, y, typ: PointType::Line, smooth: false };
         Contour { points: vec![p(0.0, 0.0), p(0.0, 100.0), p(100.0, 100.0), p(100.0, 0.0)] }
     }
 
@@ -489,7 +489,7 @@ mod tests {
         assert_eq!(bounds_at(&sq, true, 50.0, None), Some((0.0, 100.0)));
         assert!(!self_intersects(&sq) && similar(&sq, &sq, 0.5));
         // An S curve has one inflection; splitting keeps the shape.
-        let pt = |x: f32, y: f32, typ| Point { x, y, typ, smooth: false };
+        let pt = |x: f64, y: f64, typ| Point { x, y, typ, smooth: false };
         let mut s = Contour { points: vec![pt(0.0, 0.0, PointType::Move), pt(100.0, 0.0, PointType::OffCurve), pt(0.0, 100.0, PointType::OffCurve), pt(100.0, 100.0, PointType::Curve)] };
         let before = s.clone();
         assert_eq!(add_inflections(&mut s), 1);

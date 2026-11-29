@@ -40,8 +40,8 @@ pub fn parse_bdf(text: &str, path: &Path) -> Result<Font, LoadError> {
     let descent = header("FONT_DESCENT ").and_then(|s| ints(&s).first().copied()).unwrap_or(ppem / 5);
     // One pixel becomes this many font units and the em is SIZE pixels, so
     // the outline renders back to the same bitmap at that size.
-    let unit = ((1000.0 / ppem as f32).round()).max(1.0);
-    let upm = unit * ppem as f32;
+    let unit = ((1000.0 / ppem as f64).round()).max(1.0);
+    let upm = unit * ppem as f64;
     let family = header("FAMILY_NAME ").map(|s| s.trim_matches('"').to_string()).unwrap_or_else(|| path.file_stem().map_or("Bitmap".into(), |s| s.to_string_lossy().into_owned()));
 
     let mut glyphs: Vec<Glyph> = Vec::new();
@@ -74,12 +74,12 @@ pub fn parse_bdf(text: &str, path: &Path) -> Result<Font, LoadError> {
         let mut g = Glyph {
             name: name.trim().to_string(),
             unicodes: (enc >= 0).then(|| char::from_u32(enc as u32)).flatten().into_iter().collect(),
-            advance: dwidth as f32 * unit,
+            advance: dwidth as f64 * unit,
             ..Default::default()
         };
         // Runs of ink per row become rectangles, merged afterwards.
         rows.iter().enumerate().for_each(|(r, row)| {
-            let y = (top - r as i32 - 1) as f32 * unit;
+            let y = (top - r as i32 - 1) as f64 * unit;
             let mut x = 0;
             while x < row.len() {
                 if !row[x] {
@@ -90,7 +90,7 @@ pub fn parse_bdf(text: &str, path: &Path) -> Result<Font, LoadError> {
                 while x < row.len() && row[x] {
                     x += 1;
                 }
-                let (x0, x1) = ((xoff + start as i32) as f32 * unit, (xoff + x as i32) as f32 * unit);
+                let (x0, x1) = ((xoff + start as i32) as f64 * unit, (xoff + x as i32) as f64 * unit);
                 crate::edit::add_rectangle(&mut g, (x0, y), (x1, y + unit), true);
             }
         });
@@ -104,8 +104,8 @@ pub fn parse_bdf(text: &str, path: &Path) -> Result<Font, LoadError> {
     if glyphs.is_empty() {
         return Err(err("the BDF file has no characters"));
     }
-    let a = ascent as f32 * unit;
-    let d = -(descent as f32) * unit;
+    let a = ascent as f64 * unit;
+    let d = -(descent as f64) * unit;
     // FONT_VERSION, quoted or a bare atom; FontForge's default otherwise.
     let font_version = text.lines().find_map(|l| l.strip_prefix("FONT_VERSION")).map(|v| v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty() && !v.contains(['\r', '\n']));
     let info = Info {

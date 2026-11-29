@@ -359,16 +359,16 @@ pub fn blank_math() -> MathInfo {
 /// table goes into; `bounds` gives a glyph's (xMin, yMin, xMax, yMax), from
 /// which variant and part advances are measured, as ufo2ft does. Glyphs
 /// the font lacks are left out.
-pub fn compile_math(m: &MathInfo, gid: &dyn Fn(&str) -> Option<u16>, bounds: &dyn Fn(&str) -> Option<(f32, f32, f32, f32)>) -> Result<Vec<u8>, String> {
+pub fn compile_math(m: &MathInfo, gid: &dyn Fn(&str) -> Option<u16>, bounds: &dyn Fn(&str) -> Option<(f64, f64, f64, f64)>) -> Result<Vec<u8>, String> {
     use write_fonts::tables::layout::CoverageTable;
     use write_fonts::tables::math as w;
     use write_fonts::types::{FWord, GlyphId16, UfWord};
     let rec = |v: i32| w::MathValueRecord::new(FWord::new(v.clamp(i16::MIN as i32, i16::MAX as i32) as i16), None);
-    let uf = |v: f32| UfWord::new(v.round().clamp(0.0, u16::MAX as f32) as u16);
+    let uf = |v: f64| UfWord::new(v.round().clamp(0.0, u16::MAX as f64) as u16);
     let c = |name: &str| m.constants.iter().find(|c| c.0 == name).map_or(0, |c| c.1);
     let k: Vec<i32> = NAMES.iter().map(|n| c(n)).collect();
     let constants = w::MathConstants::new(
-        k[0] as i16, k[1] as i16, uf(k[2] as f32), uf(k[3] as f32),
+        k[0] as i16, k[1] as i16, uf(k[2] as f64), uf(k[3] as f64),
         rec(k[4]), rec(k[5]), rec(k[6]), rec(k[7]), rec(k[8]), rec(k[9]), rec(k[10]), rec(k[11]), rec(k[12]), rec(k[13]), rec(k[14]), rec(k[15]),
         rec(k[16]), rec(k[17]), rec(k[18]), rec(k[19]), rec(k[20]), rec(k[21]), rec(k[22]), rec(k[23]), rec(k[24]), rec(k[25]), rec(k[26]), rec(k[27]),
         rec(k[28]), rec(k[29]), rec(k[30]), rec(k[31]), rec(k[32]), rec(k[33]), rec(k[34]), rec(k[35]), rec(k[36]), rec(k[37]), rec(k[38]), rec(k[39]),
@@ -410,7 +410,7 @@ pub fn compile_math(m: &MathInfo, gid: &dyn Fn(&str) -> Option<u16>, bounds: &dy
                     .iter()
                     .filter_map(|p| {
                         let flags = if p.extender { w::PartFlags::EXTENDER_FLAG } else { w::PartFlags::empty() };
-                        Some(w::GlyphPartRecord::new(GlyphId16::new(gid(&p.glyph)?), uf(p.start as f32), uf(p.end as f32), uf(size(&p.glyph)), flags))
+                        Some(w::GlyphPartRecord::new(GlyphId16::new(gid(&p.glyph)?), uf(p.start as f64), uf(p.end as f64), uf(size(&p.glyph)), flags))
                     })
                     .collect();
                 (g, w::MathGlyphConstruction::new((!parts.is_empty()).then(|| w::GlyphAssembly::new(rec(c.italic), parts)), variants))
@@ -419,7 +419,7 @@ pub fn compile_math(m: &MathInfo, gid: &dyn Fn(&str) -> Option<u16>, bounds: &dy
     };
     let (v, h) = (constructions(&m.vertical, true), constructions(&m.horizontal, false));
     let variants = w::MathVariants::new(
-        uf(m.min_connector_overlap as f32),
+        uf(m.min_connector_overlap as f64),
         (!v.is_empty()).then(|| coverage(&v.iter().map(|x| x.0).collect::<Vec<_>>())),
         (!h.is_empty()).then(|| coverage(&h.iter().map(|x| x.0).collect::<Vec<_>>())),
         v.into_iter().map(|x| x.1).collect(),
@@ -568,22 +568,22 @@ pub fn math_from_plist(v: &plist::Value) -> Option<MathInfo> {
 /// A glyph's MATH anchors (ufo2ft names): italic correction and accent
 /// attachment at their x, kern points at (value, height) per corner, x
 /// measured from the advance on the right and mirrored on the left.
-pub fn math_anchors(m: &MathInfo, glyph: &str, width: f32) -> Vec<(String, f32, f32)> {
+pub fn math_anchors(m: &MathInfo, glyph: &str, width: f64) -> Vec<(String, f64, f64)> {
     let mut out = Vec::new();
     if let Some(v) = m.italics.get(glyph) {
-        out.push(("math.ic".to_string(), width + *v as f32, 0.0));
+        out.push(("math.ic".to_string(), width + *v as f64, 0.0));
     }
     if let Some(v) = m.accents.get(glyph) {
-        out.push(("math.ta".to_string(), *v as f32, 0.0));
+        out.push(("math.ta".to_string(), *v as f64, 0.0));
     }
     m.kerns.get(glyph).into_iter().for_each(|corners| {
         corners.iter().zip(CORNERS).for_each(|(k, (side, short))| {
             let Some(k) = k else { return };
-            let x = |v: i32| if side.ends_with("Right") { width + v as f32 } else { -(v as f32) };
+            let x = |v: i32| if side.ends_with("Right") { width + v as f64 } else { -(v as f64) };
             k.values.iter().enumerate().for_each(|(i, v)| {
                 // The last value has no height of its own; it sits above the rest.
                 let y = k.heights.get(i).copied().unwrap_or_else(|| k.heights.last().map_or(0, |h| h + 1));
-                out.push((format!("math.{short}{i}"), x(*v), y as f32));
+                out.push((format!("math.{short}{i}"), x(*v), y as f64));
             });
         });
     });
@@ -592,7 +592,7 @@ pub fn math_anchors(m: &MathInfo, glyph: &str, width: f32) -> Vec<(String, f32, 
 
 /// Takes a `math.*` anchor into `m`; false when the anchor is not one.
 /// Call [`finish_math_anchors`] after the last glyph.
-pub fn read_math_anchor(m: &mut MathInfo, kern_points: &mut BTreeMap<(String, usize), Vec<(f32, f32)>>, glyph: &str, width: f32, name: &str, x: f32, y: f32) -> bool {
+pub fn read_math_anchor(m: &mut MathInfo, kern_points: &mut BTreeMap<(String, usize), Vec<(f64, f64)>>, glyph: &str, width: f64, name: &str, x: f64, y: f64) -> bool {
     let Some(rest) = name.strip_prefix("math.") else { return false };
     match rest {
         "ic" => drop(m.italics.insert(glyph.to_string(), (x - width).round() as i32)),
@@ -610,7 +610,7 @@ pub fn read_math_anchor(m: &mut MathInfo, kern_points: &mut BTreeMap<(String, us
 
 /// Turns collected kern points into kerns, and takes each assembly's
 /// italic correction from its last part, as ufo2ft does.
-pub fn finish_math_anchors(m: &mut MathInfo, kern_points: BTreeMap<(String, usize), Vec<(f32, f32)>>) {
+pub fn finish_math_anchors(m: &mut MathInfo, kern_points: BTreeMap<(String, usize), Vec<(f64, f64)>>) {
     kern_points.into_iter().for_each(|((g, i), mut pts)| {
         pts.sort_by(|a, b| a.1.total_cmp(&b.1));
         let k = MathKern { heights: pts[..pts.len() - 1].iter().map(|p| p.1.round() as i32).collect(), values: pts.iter().map(|p| p.0.round() as i32).collect() };

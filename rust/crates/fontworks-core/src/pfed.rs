@@ -126,7 +126,7 @@ pub fn contours_from_plist(v: &Value) -> Vec<Contour> {
                     ps.iter()
                         .filter_map(|p| {
                             let p = p.as_array()?;
-                            Some(Point { x: real(p.first())? as f32, y: real(p.get(1))? as f32, typ: typ(p.get(2)?.as_signed_integer()?), smooth: false })
+                            Some(Point { x: real(p.first())? as f64, y: real(p.get(1))? as f64, typ: typ(p.get(2)?.as_signed_integer()?), smooth: false })
                         })
                         .collect()
                 }),
@@ -304,7 +304,7 @@ fn guides(font: &Font) -> Option<Vec<u8>> {
     if grid.is_empty() {
         return None;
     }
-    let (mut vs, mut hs): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+    let (mut vs, mut hs): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     grid.iter().for_each(|c| {
         let (start, segs, _) = segments(c);
         let mut from = start;
@@ -321,7 +321,7 @@ fn guides(font: &Font) -> Option<Vec<u8>> {
         });
     });
     // Sorted, in range, without repeats.
-    let sort_uniq = |a: &mut Vec<f32>| {
+    let sort_uniq = |a: &mut Vec<f64>| {
         a.sort_by(|x, y| x.total_cmp(y));
         a.dedup();
         a.retain(|p| (-32768.0..=32767.0).contains(p));
@@ -436,7 +436,7 @@ fn glyph_layer(o: &mut Vec<u8>, contours: &[Contour]) {
     });
 }
 
-type P = (f32, f32);
+type P = (f64, f64);
 
 #[derive(Clone, Copy)]
 enum Seg {
@@ -499,7 +499,7 @@ fn segments(c: &Contour) -> (P, Vec<Seg>, bool) {
 }
 
 /// The smallest data size holding `v` exactly: byte, short or 24.8 fixed.
-fn data_size(v: f32) -> u8 {
+fn data_size(v: f64) -> u8 {
     let i = v.round_ties_even();
     if i != v || !(-32768.0..=32767.0).contains(&i) {
         V_F
@@ -510,7 +510,7 @@ fn data_size(v: f32) -> u8 {
     }
 }
 
-fn put_verb(o: &mut Vec<u8>, verb: u8, vals: &[f32]) {
+fn put_verb(o: &mut Vec<u8>, verb: u8, vals: &[f64]) {
     let m = vals.iter().map(|&v| data_size(v)).max().unwrap_or(V_B);
     o.push(verb | m);
     vals.iter().for_each(|&v| match m {
@@ -602,11 +602,11 @@ impl Cur<'_> {
         self.at += 4;
         Some(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
-    fn coord(&mut self, m: u8) -> Option<f32> {
+    fn coord(&mut self, m: u8) -> Option<f64> {
         Some(match m {
-            V_B => self.u8()? as i8 as f32,
-            V_S => self.u16()? as i16 as f32,
-            _ => self.u32()? as i32 as f32 / 256.0,
+            V_B => self.u8()? as i8 as f64,
+            V_S => self.u16()? as i16 as f64,
+            _ => self.u32()? as i32 as f64 / 256.0,
         })
     }
 }
@@ -710,8 +710,8 @@ fn read_guides(d: &[u8], base: usize, font: &mut Font) {
         // Positions only: lines across three ems, newest first as
         // FontForge prepends them.
         let em = font.info.units_per_em;
-        let pos: Vec<f32> = (0..v as usize + h as usize).map_while(|_| {
-                let p = r.u16()? as i16 as f32;
+        let pos: Vec<f64> = (0..v as usize + h as usize).map_while(|_| {
+                let p = r.u16()? as i16 as f64;
                 r.u16()?; // name offset
                 Some(p)
             })
@@ -887,11 +887,11 @@ mod tests {
     use super::*;
     use crate::font::Glyph;
 
-    fn pt(x: f32, y: f32, typ: PointType) -> Point {
+    fn pt(x: f64, y: f64, typ: PointType) -> Point {
         Point::new(x, y, typ)
     }
 
-    fn shape(cs: &[Contour]) -> Vec<Vec<(f32, f32, PointType)>> {
+    fn shape(cs: &[Contour]) -> Vec<Vec<(f64, f64, PointType)>> {
         cs.iter().map(|c| c.points.iter().map(|p| (p.x, p.y, p.typ)).collect()).collect()
     }
 

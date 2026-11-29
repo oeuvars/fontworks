@@ -18,6 +18,13 @@ pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), St
 pub fn generate_with(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crate::pfed::Flags) -> Result<(), String> {
     let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().to_lowercase());
     let ext = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
+    // FontForge's Balance can leave NaN control points (it does on
+    // Ambrosia's bar). Its writers then stop with "NaN value in spline
+    // creation"; cu2qu and the charstring writers would recurse without end.
+    let source = matches!(ext.as_str(), "sfd" | "sfdir" | "ufo" | "ufo2" | "ufo3");
+    if !source && font.glyphs.iter().any(|g| g.contours.iter().flat_map(|c| &c.points).any(|p| !p.x.is_finite() || !p.y.is_finite())) {
+        return Err("Internal Error: NaN value in spline creation".into());
+    }
     let sizes = if bitmap_sizes.is_empty() { crate::bitmaps::STRIKES.to_vec() } else { bitmap_sizes.to_vec() };
     let strikes = || sizes.iter().map(|&p| Strike::from_font(font, p)).collect::<Vec<_>>();
     // A scratch UFO for the formats fontc compiles.

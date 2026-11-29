@@ -496,7 +496,7 @@ struct Path {
 fn paths(els: impl IntoIterator<Item = PathEl>) -> Vec<Path> {
     let mut out: Vec<Path> = Vec::new();
     let mut cur = [0.0, 0.0];
-    let p = |x: f32, y: f32| [x as f64, y as f64];
+    let p = |x: f64, y: f64| [x as f64, y as f64];
     els.into_iter().for_each(|el| {
         let seg = match el {
             PathEl::MoveTo(x, y) => {
@@ -981,7 +981,7 @@ fn synchronize_width(font: &mut Font, index: usize, new: f64, old: f64, selected
     if new == old {
         return;
     }
-    g.advance = (new as i16) as f32;
+    g.advance = (new as i16) as f64;
     g.edited = true;
     if depth > 16 || !is_probably_base(g.unicode()) {
         return;
@@ -995,16 +995,16 @@ fn synchronize_width(font: &mut Font, index: usize, new: f64, old: f64, selected
 }
 
 /// `_BpTransform` for a move: FontForge trims moved points to 1/1024.
-fn moved(v: f32, off: f64) -> f32 {
-    (rint(1024.0 * (v as f64 + off)) / 1024.0) as f32
+fn moved(v: f64, off: f64) -> f64 {
+    (rint(1024.0 * (v as f64 + off)) / 1024.0) as f64
 }
 
 /// Moves a glyph's outlines, the references `keep` accepts and its
 /// vertical hints by `off`.
 fn shift(g: &mut crate::font::Glyph, off: f64, keep: impl Fn(&str) -> bool) {
     g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| p.x = moved(p.x, off));
-    g.components.iter_mut().filter(|c| keep(&c.base)).for_each(|c| c.transform[4] = (c.transform[4] as f64 + off) as f32);
-    g.stems.v.iter_mut().for_each(|s| s.0 = (s.0 as f64 + off) as f32);
+    g.components.iter_mut().filter(|c| keep(&c.base)).for_each(|c| c.transform[4] = (c.transform[4] as f64 + off) as f64);
+    g.stems.v.iter_mut().for_each(|s| s.0 = (s.0 as f64 + off) as f64);
     g.edited = true;
 }
 
@@ -1319,7 +1319,7 @@ impl PairTable {
     fn prepend(&self, font: &mut Font, mut pairs: Vec<(String, String, i32)>) {
         if self.backed {
             let k = self.kerning(font);
-            pairs.iter().for_each(|(l, r, v)| k.set(l, r, Some(*v as f32)));
+            pairs.iter().for_each(|(l, r, v)| k.set(l, r, Some(*v as f64)));
         }
         let at_end = !self.backed && matches!(font.source, crate::Source::Binary { .. });
         if at_end {
@@ -1922,7 +1922,7 @@ pub fn auto_kern_script(font: &mut Font, selected: &[bool], spacing: i32, thresh
             Some((at, off)) => {
                 if off != diff {
                     match at {
-                        None => font.kerning.set(&ln, &rn, Some(diff as f32)),
+                        None => font.kerning.set(&ln, &rn, Some(diff as f64)),
                         Some((li, si, ri)) => {
                             if let Rule::Pair { first, .. } = &mut font.lookups[li].subtables[si].rules[ri] {
                                 first[2] = diff;
@@ -1951,7 +1951,7 @@ mod tests {
     use super::*;
     use crate::outline::{Contour, Point, PointType};
 
-    fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Contour {
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Contour {
         Contour { points: [(x0, y0), (x0, y1), (x1, y1), (x1, y0)].iter().map(|&(x, y)| Point::new(x, y, PointType::Line)).collect() }
     }
 

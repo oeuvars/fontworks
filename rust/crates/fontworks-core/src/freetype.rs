@@ -394,7 +394,7 @@ fn truetype(font: &Font, keep: &[bool]) -> (Vec<u8>, Vec<Option<u32>>) {
             let comps: Vec<_> = gl.components.iter().filter_map(|c| Some((c, index[font.index_of(&c.base)?]?))).collect();
             max_comps = max_comps.max(gl.components.len() as u16);
             comps.iter().enumerate().for_each(|(k, (c, gid))| {
-                let t = c.transform.map(crate::splinesave::widen);
+                let t = c.transform;
                 let mut flags = 0u16;
                 let rf = ref_flags(gl, k);
                 if rf & 2 != 0 {

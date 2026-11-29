@@ -171,12 +171,12 @@ fn from_macbinary(b: &[u8]) -> Option<&[u8]> {
 /// size 0 for an outline font), with a kerning table when given pairs.
 fn fond(id: i16, font: &Font, entries: &[(u16, u16, i16)], ppem: Option<u16>) -> Vec<u8> {
     let upm = font.metrics.units_per_em;
-    let fixed = |v: f32| ((v / upm * 4096.0).round() as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+    let fixed = |v: f64| ((v / upm * 4096.0).round() as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
     let mut out = Vec::new();
     out.extend(0u16.to_be_bytes());
     out.extend(id.to_be_bytes());
     out.extend([0u16, 255].iter().flat_map(|v| v.to_be_bytes()));
-    let wid_max = font.glyphs.iter().map(|g| g.advance).fold(0.0, f32::max);
+    let wid_max = font.glyphs.iter().map(|g| g.advance).fold(0.0, f64::max);
     [fixed(font.metrics.ascender), fixed(font.metrics.descender), 0, fixed(wid_max)].iter().for_each(|v| out.extend(v.to_be_bytes()));
     out.extend(0u32.to_be_bytes());
     // Kerning: pairs of MacRoman codes, distances in 4.12 em units.
@@ -469,7 +469,7 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
                 if let (Some(&l), Some(&r), Some(d)) = (f.data.get(e), f.data.get(e + 1), u16_at(&f.data, e + 2)) {
                     let name = |c: u8| mac_char(c).and_then(|c| font.index_of_char(c)).map(|i| font.glyphs[i].name.clone());
                     if let (Some(l), Some(r)) = (name(l), name(r)) {
-                        kerning.insert((l, r), (d as i16 as f32 / 4096.0 * upm).round());
+                        kerning.insert((l, r), (d as i16 as f64 / 4096.0 * upm).round());
                     }
                 }
             });

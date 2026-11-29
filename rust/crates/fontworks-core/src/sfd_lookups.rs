@@ -42,7 +42,7 @@ pub(crate) struct KernTable {
     pub subtable: String,
     pub first: Vec<Vec<String>>,
     pub second: Vec<Vec<String>>,
-    pub offsets: Vec<f32>,
+    pub offsets: Vec<f64>,
 }
 
 pub(crate) struct Read {
@@ -988,7 +988,7 @@ pub(crate) fn read(header: &[&str], glyphs: &[GlyphIn], resolve: &dyn Fn(usize, 
                         let name = s.name.clone().unwrap_or_default();
                         let kern_class = s.kc.map(|k| {
                             let kc = &kcs[k];
-                            kern_tables.push(KernTable { vertical: kc.vertical, subtable: name.clone(), first: kc.first.clone(), second: kc.second.clone(), offsets: kc.offsets.iter().map(|v| *v as f32).collect() });
+                            kern_tables.push(KernTable { vertical: kc.vertical, subtable: name.clone(), first: kc.first.clone(), second: kc.second.clone(), offsets: kc.offsets.iter().map(|v| *v as f64).collect() });
                             KernClass { first: kc.first.clone(), second: kc.second.clone(), offsets: kc.offsets.clone() }
                         });
                         let context = s.fpst.map(|f| {
@@ -1392,7 +1392,7 @@ pub(crate) fn write(font: &Font) -> Written {
         let groups = k.groups();
         let is_group = |n: &str| groups.contains_key(n);
         let members = |n: &str| groups.get(n).cloned().unwrap_or_else(|| vec![n.to_string()]);
-        let (mut pairs, mut rest): (std::collections::BTreeMap<(String, String), f32>, Vec<((String, String), f32)>) = (Default::default(), Vec::new());
+        let (mut pairs, mut rest): (std::collections::BTreeMap<(String, String), f64>, Vec<((String, String), f64)>) = (Default::default(), Vec::new());
         k.pairs().iter().for_each(|((l, r), v)| {
             if (!is_group(l) && !is_group(r)) || (owned.contains(l) && owned.contains(r)) {
                 pairs.insert((l.clone(), r.clone()), *v);

@@ -11,13 +11,13 @@ use crate::outline::PathEl;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PsHints {
     /// Pairs of bottom and top: the baseline zone, then top zones.
-    pub blue_values: Vec<f32>,
+    pub blue_values: Vec<f64>,
     /// Pairs below the baseline (descender zones).
-    pub other_blues: Vec<f32>,
+    pub other_blues: Vec<f64>,
     /// Common horizontal stem widths, ascending.
-    pub stem_snap_h: Vec<f32>,
+    pub stem_snap_h: Vec<f64>,
     /// Common vertical stem widths, ascending.
-    pub stem_snap_v: Vec<f32>,
+    pub stem_snap_v: Vec<f64>,
 }
 
 /// The UFO glyph lib key for PostScript hints (as psautohint writes it).
@@ -28,8 +28,8 @@ pub const GLYPH_KEY: &str = "public.postscript.hints";
 /// their negative widths (-20 top, -21 bottom).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stems {
-    pub h: Vec<(f32, f32)>,
-    pub v: Vec<(f32, f32)>,
+    pub h: Vec<(f64, f64)>,
+    pub v: Vec<(f64, f64)>,
 }
 
 impl Stems {
@@ -38,7 +38,7 @@ impl Stems {
     }
 
     /// Adds a stem unless it is there already; keeps each list sorted.
-    pub fn add(&mut self, horizontal: bool, at: f32, width: f32) {
+    pub fn add(&mut self, horizontal: bool, at: f64, width: f64) {
         let list = if horizontal { &mut self.h } else { &mut self.v };
         if !list.iter().any(|&(a, w)| (a - at).abs() < 0.5 && (w - width).abs() < 0.5) {
             list.push((at, width));
@@ -91,7 +91,7 @@ impl Stems {
     }
 }
 
-fn fmt(v: f32) -> String {
+fn fmt(v: f64) -> String {
     if v.fract() == 0.0 { format!("{}", v as i32) } else { format!("{v}") }
 }
 
@@ -99,13 +99,13 @@ fn fmt(v: f32) -> String {
 /// on-curve point where the outline runs flat (a horizontal edge for
 /// `hstem`, a vertical one for `vstem`), the ink run across that edge is a
 /// stem when it starts or ends there and is at most a quarter em thick.
-pub fn autohint(outline: &[PathEl], units_per_em: f32) -> Stems {
+pub fn autohint(outline: &[PathEl], units_per_em: f64) -> Stems {
     let segs = segments(outline);
     let limit = units_per_em * 0.25;
     let mut stems = Stems::default();
     // Flat edges: segments that run (nearly) along one axis, at least 8 units long.
     [true, false].into_iter().for_each(|horizontal| {
-        let edges: Vec<(f32, f32)> = segs
+        let edges: Vec<(f64, f64)> = segs
             .iter()
             .filter_map(|&(a, b)| {
                 let (along, across) = if horizontal { ((a.0, b.0), (a.1, b.1)) } else { ((a.1, b.1), (a.0, b.0)) };
@@ -124,7 +124,7 @@ pub fn autohint(outline: &[PathEl], units_per_em: f32) -> Stems {
     // Overlapping hints of one direction conflict without hint
     // replacement; keep the narrower of any two that overlap.
     [&mut stems.h, &mut stems.v].into_iter().for_each(|list| {
-        let mut kept: Vec<(f32, f32)> = Vec::new();
+        let mut kept: Vec<(f64, f64)> = Vec::new();
         let mut by_width = list.clone();
         by_width.sort_by(|a, b| a.1.total_cmp(&b.1));
         by_width.into_iter().for_each(|(a, w)| {
@@ -139,10 +139,10 @@ pub fn autohint(outline: &[PathEl], units_per_em: f32) -> Stems {
 }
 
 /// Flattened outline segments of one glyph.
-pub(crate) fn segments(els: &[PathEl]) -> Vec<((f32, f32), (f32, f32))> {
+pub(crate) fn segments(els: &[PathEl]) -> Vec<((f64, f64), (f64, f64))> {
     let mut out = Vec::new();
     let (mut start, mut at) = ((0.0, 0.0), (0.0, 0.0));
-    let push = |a: (f32, f32), b: (f32, f32), out: &mut Vec<_>| out.push((a, b));
+    let push = |a: (f64, f64), b: (f64, f64), out: &mut Vec<_>| out.push((a, b));
     els.iter().for_each(|el| match *el {
         PathEl::MoveTo(x, y) => {
             start = (x, y);
@@ -155,7 +155,7 @@ pub(crate) fn segments(els: &[PathEl]) -> Vec<((f32, f32), (f32, f32))> {
         PathEl::QuadTo(x1, y1, x, y) => {
             let p0 = at;
             (1..=12).for_each(|k| {
-                let t = k as f32 / 12.0;
+                let t = k as f64 / 12.0;
                 let u = 1.0 - t;
                 let p = (u * u * p0.0 + 2.0 * u * t * x1 + t * t * x, u * u * p0.1 + 2.0 * u * t * y1 + t * t * y);
                 push(at, p, &mut out);
@@ -165,7 +165,7 @@ pub(crate) fn segments(els: &[PathEl]) -> Vec<((f32, f32), (f32, f32))> {
         PathEl::CubicTo(x1, y1, x2, y2, x, y) => {
             let p0 = at;
             (1..=16).for_each(|k| {
-                let t = k as f32 / 16.0;
+                let t = k as f64 / 16.0;
                 let u = 1.0 - t;
                 let p = (
                     u * u * u * p0.0 + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x,
@@ -185,13 +185,13 @@ pub(crate) fn segments(els: &[PathEl]) -> Vec<((f32, f32), (f32, f32))> {
 
 /// Ink runs along a line through the glyph: horizontal at `y` when
 /// `across` is false, vertical at `x` otherwise. Nonzero winding.
-fn runs(segs: &[((f32, f32), (f32, f32))], at: f32, across: bool) -> Vec<f32> {
+fn runs(segs: &[((f64, f64), (f64, f64))], at: f64, across: bool) -> Vec<f64> {
     spans(segs, at, across).into_iter().map(|(a, b)| b - a).collect()
 }
 
 /// Ink runs as start and end positions; see [`runs`].
-pub(crate) fn spans(segs: &[((f32, f32), (f32, f32))], at: f32, across: bool) -> Vec<(f32, f32)> {
-    let mut hits: Vec<(f32, i32)> = segs
+pub(crate) fn spans(segs: &[((f64, f64), (f64, f64))], at: f64, across: bool) -> Vec<(f64, f64)> {
+    let mut hits: Vec<(f64, i32)> = segs
         .iter()
         .filter_map(|&(a, b)| {
             let (a, b) = if across { ((a.1, a.0), (b.1, b.0)) } else { (a, b) };
@@ -232,7 +232,7 @@ pub fn histogram(font: &Font, horizontal: bool) -> BTreeMap<i32, usize> {
 }
 
 /// The most common widths, pooled within 2 units, up to `n`, ascending.
-fn snaps(h: &BTreeMap<i32, usize>, n: usize) -> Vec<f32> {
+fn snaps(h: &BTreeMap<i32, usize>, n: usize) -> Vec<f64> {
     let pooled = |w: i32| (w - 2..=w + 2).map(|k| h.get(&k).copied().unwrap_or(0)).sum::<usize>();
     let mut ranked: Vec<(i32, usize)> = h.keys().map(|&w| (w, pooled(w))).collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -245,29 +245,29 @@ fn snaps(h: &BTreeMap<i32, usize>, n: usize) -> Vec<f32> {
         }
     });
     picked.sort();
-    picked.into_iter().map(|w| w as f32).collect()
+    picked.into_iter().map(|w| w as f64).collect()
 }
 
 /// Measures blue zones from flat and round letters and the standard stems
 /// from the histograms. Zones a font lacks the letters for are left out.
 pub fn measure(font: &Font) -> PsHints {
-    let edge = |chars: &str, top: bool| -> Option<f32> {
-        let values: Vec<f32> = chars.chars().filter_map(|c| font.index_of_char(c)).filter_map(|i| font.bounds(i)).map(|b| if top { b.3 } else { b.1 }).collect();
+    let edge = |chars: &str, top: bool| -> Option<f64> {
+        let values: Vec<f64> = chars.chars().filter_map(|c| font.index_of_char(c)).filter_map(|i| font.bounds(i)).map(|b| if top { b.3 } else { b.1 }).collect();
         if values.is_empty() {
             None
         } else if top {
-            Some(values.iter().copied().fold(f32::MIN, f32::max))
+            Some(values.iter().copied().fold(f64::MIN, f64::max))
         } else {
-            Some(values.iter().copied().fold(f32::MAX, f32::min))
+            Some(values.iter().copied().fold(f64::MAX, f64::min))
         }
     };
     let i = &font.info;
-    let zone = |flat: Option<f32>, round: Option<f32>| -> Option<(f32, f32)> {
+    let zone = |flat: Option<f64>, round: Option<f64>| -> Option<(f64, f64)> {
         let flat = flat?;
         let round = round.unwrap_or(flat);
         Some((flat.min(round).round(), flat.max(round).round()))
     };
-    let mut blues: Vec<(f32, f32)> = [
+    let mut blues: Vec<(f64, f64)> = [
         zone(Some(0.0), edge("oOceCsS", false)),
         zone(edge("xvwz", true).or(Some(i.x_height)), edge("oces", true)),
         zone(edge("HEFIT", true).or(Some(i.cap_height)), edge("OCGQS", true)),
@@ -278,7 +278,7 @@ pub fn measure(font: &Font) -> PsHints {
     .collect();
     blues.sort_by(|a, b| a.0.total_cmp(&b.0));
     // Zones must not overlap; a later one that does is dropped.
-    let mut kept: Vec<(f32, f32)> = Vec::new();
+    let mut kept: Vec<(f64, f64)> = Vec::new();
     blues.into_iter().for_each(|z| {
         if kept.last().is_none_or(|l| z.0 > l.1) {
             kept.push(z);
@@ -294,12 +294,12 @@ pub fn measure(font: &Font) -> PsHints {
 }
 
 /// A list of numbers as typed on Font info.
-pub fn list_text(v: &[f32]) -> String {
+pub fn list_text(v: &[f64]) -> String {
     v.iter().map(|x| if x.fract() == 0.0 { format!("{}", *x as i64) } else { format!("{x}") }).collect::<Vec<_>>().join(" ")
 }
 
-pub fn parse_list(text: &str) -> Result<Vec<f32>, String> {
-    text.replace('−', "-").split([' ', ',']).filter(|t| !t.is_empty()).map(|t| t.parse::<f32>().map_err(|_| format!("{t} is not a number"))).collect()
+pub fn parse_list(text: &str) -> Result<Vec<f64>, String> {
+    text.replace('−', "-").split([' ', ',']).filter(|t| !t.is_empty()).map(|t| t.parse::<f64>().map_err(|_| format!("{t} is not a number"))).collect()
 }
 
 #[cfg(test)]

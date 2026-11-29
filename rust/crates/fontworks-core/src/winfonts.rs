@@ -41,7 +41,7 @@ pub fn fnt(s: &Strike, copyright: &str, weight: u16, italic: bool, res: Option<u
     });
     let space = (s.ppem as u32 / 4).max(1);
     let widths: Vec<u32> = by_code.iter().map(|g| g.1.advance).collect();
-    let avg = s.glyph('X').map_or_else(|| if widths.is_empty() { 0 } else { (widths.iter().sum::<u32>() as f32 / widths.len() as f32).round() as u32 }, |b| b.advance);
+    let avg = s.glyph('X').map_or_else(|| if widths.is_empty() { 0 } else { (widths.iter().sum::<u32>() as f64 / widths.len() as f64).round() as u32 }, |b| b.advance);
     let max = widths.iter().copied().max().unwrap_or(0);
     let same = widths.windows(2).all(|w| w[0] == w[1]);
     let def = by_code.iter().map(|g| g.0).filter(|c| *c != b' ').next_back().unwrap_or(first);
@@ -53,7 +53,7 @@ pub fn fnt(s: &Strike, copyright: &str, weight: u16, italic: bool, res: Option<u
     let mut c: Vec<u8> = copyright.bytes().take(59).collect();
     c.resize(60, 0);
     h.extend(c);
-    [0, (s.ppem as f32 * 72.0 / res as f32).round() as u16, res, res, (maxy + 1) as u16, 0, 0].iter().for_each(|v| h.extend(v.to_le_bytes()));
+    [0, (s.ppem as f64 * 72.0 / res as f64).round() as u16, res, res, (maxy + 1) as u16, 0, 0].iter().for_each(|v| h.extend(v.to_le_bytes()));
     h.extend([italic as u8, 0, 0]);
     h.extend(weight.to_le_bytes());
     h.push(0);
@@ -121,7 +121,7 @@ pub fn read_fnt(b: &[u8]) -> Option<Strike> {
     let table = if version == 0x200 { 118 } else { 148 };
     let entry = if version == 0x200 { 4 } else { 6 };
     // Pixel size from the point size at the font's resolution.
-    let pixel_size = ((le16(b, 68)? as f32 * le16(b, 70)?.max(1) as f32 / 72.0).round() as u16).max(1);
+    let pixel_size = ((le16(b, 68)? as f64 * le16(b, 70)?.max(1) as f64 / 72.0).round() as u16).max(1);
     let glyphs = (first..=last)
         .filter_map(|code| {
             let e = table + entry * (code - first) as usize;

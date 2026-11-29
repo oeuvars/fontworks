@@ -101,9 +101,9 @@ pub struct Workbench {
     ppem: u16,
     palette: Option<palette::Palette>,
     clipboard: Option<fontworks_core::Glyph>,
-    clipboard_width: Option<f32>,
+    clipboard_width: Option<f64>,
     /// Left and right sidebearings from Copy bearings.
-    clipboard_bearings: Option<(f32, f32)>,
+    clipboard_bearings: Option<(f64, f64)>,
     prefs_open: bool,
     /// Set by the palette; the merge file prompt needs a window.
     /// A palette command waiting for the file it works with.
@@ -518,7 +518,7 @@ impl Workbench {
             .iter()
             .map(|&i| {
                 let on = self.screen == Screen::Drawing && i == current;
-                let w = (font.glyphs[i].advance * 19.0 / font.metrics.units_per_em).max(10.0);
+                let w = (font.glyphs[i].advance * 19.0 / font.metrics.units_per_em).max(10.0) as f32;
                 tab(
                     div().w(px(w)).h(px(24.0)).child(overview::strip(self.doc.clone(), vec![i], 19.0, if on { theme::ink().into() } else { theme::lead().into() })).into_any_element(),
                     on,

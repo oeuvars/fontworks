@@ -44,8 +44,8 @@ impl Workbench {
                 .child(div().px(px(10.0)).py(px(6.0)).text_color(theme::ink()).child(name.to_string()))
                 .on_click(set(|p, v| p.theme = v, i))
         }));
-        let steps = [1.0f32, 2.0, 5.0];
-        let shift_steps = [10.0f32, 20.0, 50.0];
+        let steps = [1.0f64, 2.0, 5.0];
+        let shift_steps = [10.0f64, 20.0, 50.0];
         let panel = div()
             .absolute()
             .top(px(50.0))

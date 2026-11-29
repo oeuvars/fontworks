@@ -50,7 +50,7 @@ pub fn open_documents(path: &Path) -> Result<(Option<fontworks_core::family::Fam
 fn describe(path: &Path) -> Result<Recent, (PathBuf, String)> {
     let (family, docs) = open_documents(path).map_err(|e| (path.to_path_buf(), e))?;
     let font: &Font = &docs[family.as_ref().and_then(|f| f.default_master()).unwrap_or(0)].font;
-    let specimen = "Hamburgefonstiv".chars().filter_map(|c| font.index_of_char(c)).map(|i| (font.outline(i), font.glyphs[i].advance)).collect();
+    let specimen = "Hamburgefonstiv".chars().filter_map(|c| font.index_of_char(c)).map(|i| (font.outline(i), font.glyphs[i].advance as f32)).collect();
     let ext = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
     let format = match ext.as_str() {
         "designspace" => "Designspace",
@@ -72,7 +72,7 @@ fn describe(path: &Path) -> Result<Recent, (PathBuf, String)> {
             s if s < 86_400 => format!("{} h ago", s / 3600),
             s => format!("{} days ago", s / 86_400),
         });
-    Ok(Recent { path: path.to_path_buf(), format, masters: docs.len(), glyphs: font.glyphs.len(), edited, specimen, upm: font.info.units_per_em })
+    Ok(Recent { path: path.to_path_buf(), format, masters: docs.len(), glyphs: font.glyphs.len(), edited, specimen, upm: font.info.units_per_em as f32 })
 }
 
 impl Start {
@@ -215,7 +215,7 @@ impl Render for Start {
                                 let scale = 40.0 / upm;
                                 let base = b.origin.y + px(36.0);
                                 specimen.iter().fold(b.origin.x, |x, (els, adv)| {
-                                    fill(els, |gx, gy| point(x + px(gx * scale), base - px(gy * scale)), theme::ink(), window);
+                                    fill(els, |gx, gy| point(x + px(gx as f32 * scale), base - px(gy as f32 * scale)), theme::ink(), window);
                                     x + px(adv * scale)
                                 });
                             }).size_full()))

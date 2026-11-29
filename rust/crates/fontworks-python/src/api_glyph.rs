@@ -89,7 +89,7 @@ pub fn contours_from_plist(v: &Value) -> Vec<Contour> {
                     ps.iter()
                         .filter_map(|p| {
                             let p = p.as_array()?;
-                            Some(Point { x: crate::convert::real(p.first())? as f32, y: crate::convert::real(p.get(1))? as f32, typ: typ(crate::convert::int(p.get(2))?), smooth: false })
+                            Some(Point { x: crate::convert::real(p.first())? as f64, y: crate::convert::real(p.get(1))? as f64, typ: typ(crate::convert::int(p.get(2))?), smooth: false })
                         })
                         .collect()
                 }),
@@ -106,9 +106,9 @@ pub fn contours_of(o: &Bound<'_, PyAny>) -> PyResult<Vec<Contour>> {
     Ok(o.extract::<PyLayer>()?.to_core())
 }
 
-fn bbox(cs: &[Contour]) -> Option<(f32, f32)> {
+fn bbox(cs: &[Contour]) -> Option<(f64, f64)> {
     let pts = cs.iter().flat_map(|c| c.points.iter());
-    let (mut x, mut y, mut any) = (f32::MAX, f32::MAX, false);
+    let (mut x, mut y, mut any) = (f64::MAX, f64::MAX, false);
     pts.for_each(|p| {
         x = x.min(p.x);
         y = y.min(p.y);
@@ -119,7 +119,7 @@ fn bbox(cs: &[Contour]) -> Option<(f32, f32)> {
 
 /// Where `pattern` occurs among `contours`, moved but not otherwise
 /// changed: the matching contour indices and the offset.
-pub fn find_pattern(contours: &[Contour], pattern: &[Contour], error: f64) -> Option<(Vec<usize>, f32, f32)> {
+pub fn find_pattern(contours: &[Contour], pattern: &[Contour], error: f64) -> Option<(Vec<usize>, f64, f64)> {
     let first = pattern.first()?;
     let (px, py) = bbox(pattern)?;
     contours.iter().enumerate().filter(|(_, c)| c.points.len() == first.points.len()).find_map(|(i, c)| {
@@ -154,13 +154,13 @@ impl PyContour {
     }
 }
 
-pub fn change_weight(g: &mut Glyph, width: f32, q: bool) -> Result<(), String> {
+pub fn change_weight(g: &mut Glyph, width: f64, q: bool) -> Result<(), String> {
     if width >= 0.0 { fontworks_core::ops::embolden(g, width, q) } else { fontworks_core::ops::thin(g, -width, q) }
 }
 
 /// Scales the counters (the glyph's ink width) by `c_factor` plus
 /// `c_add`, and the side bearings by `sb_factor` plus `sb_add`.
-pub fn condense_extend(font: &Font, g: &mut Glyph, c_factor: f32, c_add: f32, sb_factor: f32, sb_add: f32) {
+pub fn condense_extend(font: &Font, g: &mut Glyph, c_factor: f64, c_add: f64, sb_factor: f64, sb_add: f64) {
     let Some(i) = font.index_of(&g.name) else { return };
     let Some(b) = font.bounds(i) else { return };
     let width = (b.2 - b.0).max(1.0);
@@ -174,18 +174,18 @@ pub fn condense_extend(font: &Font, g: &mut Glyph, c_factor: f32, c_add: f32, sb
 
 /// `genericGlyphChange`'s keyword arguments.
 pub struct GenericChange {
-    stem_add: f32,
-    stem_scale: f32,
-    h_scale: f32,
-    h_add: f32,
-    lsb: (f32, f32),
-    rsb: (f32, f32),
-    v_scale: f32,
+    stem_add: f64,
+    stem_scale: f64,
+    h_scale: f64,
+    h_add: f64,
+    lsb: (f64, f64),
+    rsb: (f64, f64),
+    v_scale: f64,
 }
 
 impl GenericChange {
     pub fn from_kw(kw: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-        let get = |k: &str, d: f32| -> PyResult<f32> { kw.and_then(|kw| kw.get_item(k).ok().flatten()).map_or(Ok(d), |v| v.extract()) };
+        let get = |k: &str, d: f64| -> PyResult<f64> { kw.and_then(|kw| kw.get_item(k).ok().flatten()).map_or(Ok(d), |v| v.extract()) };
         let stem_scale = get("stemScale", get("stemWidthScale", 1.0)?)?;
         Ok(GenericChange {
             stem_add: get("stemAdd", get("stemWidthAdd", 0.0)?)?,
@@ -353,7 +353,7 @@ impl PyGlyph {
                     .filter(|(a, _)| !a.name.starts_with("caret_"))
                     .map(|(a, (k, idx))| {
                         let n = a.name.trim_start_matches('_').to_string();
-                        if k == "ligature" { (n, k, dec(a.x), dec(a.y), false, idx).into_pyobject(py).map(|t| t.into_any()) } else { (n, k, dec(a.x), dec(a.y), false).into_pyobject(py).map(|t| t.into_any()) }
+                        if k == "ligature" { (n, k, a.x, a.y, false, idx).into_pyobject(py).map(|t| t.into_any()) } else { (n, k, a.x, a.y, false).into_pyobject(py).map(|t| t.into_any()) }
                     })
                     .collect::<PyResult<_>>()?;
                 PyTuple::new(py, t)?.into_any().unbind()
@@ -554,7 +554,7 @@ impl PyGlyph {
             "unlinkRmOvrlpSave" | "manualHints" => set_lib(name, Some(Value::Boolean(v.is_truthy()?)))?,
             "dhints" => set_lib(name, from_py(v))?,
             "lcarets" => {
-                let xs: Vec<f32> = if v.is_none() { Vec::new() } else { v.extract()? };
+                let xs: Vec<f64> = if v.is_none() { Vec::new() } else { v.extract()? };
                 self.with(|f, i| {
                     let g = &mut f.glyphs[i];
                     g.anchors.retain(|a| !a.name.starts_with("caret_"));
@@ -609,13 +609,13 @@ impl PyGlyph {
     fn changeWeight(&self, stroke_width: f64, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let _ = args;
         let mut out = Ok(());
-        self.edit(|_, g, q| out = change_weight(g, stroke_width as f32, q))?;
+        self.edit(|_, g, q| out = change_weight(g, stroke_width as f64, q))?;
         out.map_err(err)
     }
     #[pyo3(signature = (c_factor, c_add = 0.0, sb_factor = None, sb_add = None, correct = true))]
     fn condenseExtend(&self, c_factor: f64, c_add: f64, sb_factor: Option<f64>, sb_add: Option<f64>, correct: bool) -> PyResult<()> {
         let _ = correct;
-        self.edit(|f, g, _| condense_extend(f, g, c_factor as f32, c_add as f32, sb_factor.unwrap_or(c_factor) as f32, sb_add.unwrap_or(c_add) as f32))
+        self.edit(|f, g, _| condense_extend(f, g, c_factor as f64, c_add as f64, sb_factor.unwrap_or(c_factor) as f64, sb_add.unwrap_or(c_add) as f64))
     }
     #[pyo3(signature = (**kw))]
     fn genericGlyphChange(&self, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
@@ -631,8 +631,8 @@ impl PyGlyph {
         slf.borrow().edit(|_, g, _| {
             out = geometry::nonlinear(&mut g.contours, &xexpr, &yexpr).and_then(|_| {
                 g.anchors.iter_mut().try_for_each(|a| {
-                    let (x, y) = (dec(a.x), dec(a.y));
-                    let clamp = |v: f64| v.clamp(-32768.0, 32767.0) as f32;
+                    let (x, y) = (a.x, a.y);
+                    let clamp = |v: f64| v.clamp(-32768.0, 32767.0) as f64;
                     a.x = clamp(geometry::eval(&xexpr, x, y)?);
                     a.y = clamp(geometry::eval(&yexpr, x, y)?);
                     Ok::<_, String>(())
@@ -678,7 +678,7 @@ impl PyGlyph {
         })
     }
     fn addHint(&self, is_vertical: bool, start: f64, width: f64) -> PyResult<()> {
-        self.edit(|_, g, _| g.stems.add(!is_vertical, start as f32, width as f32))
+        self.edit(|_, g, _| g.stems.add(!is_vertical, start as f64, width as f64))
     }
     /// Sets a layer's outlines: `setLayer(layer, name)`.
     #[pyo3(signature = (layer, name, flags = None))]
@@ -868,7 +868,7 @@ impl PyGlyph {
                 let (v, rest) = if vertical { (first[3], [first[0], first[1], first[2]]) } else { (first[2], [first[0], first[1], first[3]]) };
                 if rest == [0; 3] && second == [0; 4] {
                     let k = if vertical { &mut s.font.vkerning } else { &mut s.font.kerning };
-                    k.set(&glyph, &other, Some(v as f32));
+                    k.set(&glyph, &other, Some(v as f64));
                 }
             }
         })
@@ -976,7 +976,7 @@ impl PyLayer {
         self.with(|g, q| splineutil::cluster(g, false, within, max, q));
     }
     fn interpolateNewLayer(&self, other: &Bound<'_, PyAny>, amount: f64) -> PyResult<PyLayer> {
-        let c = geometry::interpolate(&self.to_core(), &contours_of(other)?, amount as f32).map_err(err)?;
+        let c = geometry::interpolate(&self.to_core(), &contours_of(other)?, amount as f64).map_err(err)?;
         Ok(PyLayer::from_core(&c, self.is_quadratic))
     }
     #[pyo3(signature = (y1, y2 = None))]
@@ -1002,7 +1002,7 @@ impl PyLayer {
         let outline: Vec<fontworks_core::PathEl> = core.iter().flat_map(|c| c.path()).collect();
         let stems = fontworks_core::pshints::autohint(&outline, 1000.0);
         let stem = stems.v.first().map_or(80.0, |s| s.1.abs()) as f64;
-        change_weight(&mut g, (stem * (stem_width_scale - 1.0) + stem_width_add) as f32, self.is_quadratic).map_err(err)?;
+        change_weight(&mut g, (stem * (stem_width_scale - 1.0) + stem_width_add) as f64, self.is_quadratic).map_err(err)?;
         *self = PyLayer::from_core(&g.contours, self.is_quadratic);
         Ok(())
     }
@@ -1233,7 +1233,7 @@ impl PyRefArray {
             return Err(PyValueError::new_err("only the foreground layer holds references"));
         }
         let i = s.font.index_of(&self.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
-        s.font.glyphs[i].components = refs.into_iter().map(|(b, m)| fontworks_core::Component { base: b, transform: [m.0, m.1, m.2, m.3, m.4, m.5].map(|v| v as f32) }).collect();
+        s.font.glyphs[i].components = refs.into_iter().map(|(b, m)| fontworks_core::Component { base: b, transform: [m.0, m.1, m.2, m.3, m.4, m.5].map(|v| v as f64) }).collect();
         s.font.glyphs[i].edited = true;
         Ok(())
     }
@@ -1619,7 +1619,7 @@ impl PyPrivate {
     fn guess(&self, k: &str) -> PyResult<()> {
         let mut s = self.f.lock().unwrap();
         let measured = fontworks_core::pshints::measure(&s.font);
-        let list = |v: &[f32]| format!("[{}]", v.iter().map(|x| fontworks_core::ffscript::format_g(*x as f64)).collect::<Vec<_>>().join(" "));
+        let list = |v: &[f64]| format!("[{}]", v.iter().map(|x| fontworks_core::ffscript::format_g(*x as f64)).collect::<Vec<_>>().join(" "));
         let value = match k {
             "BlueValues" => list(&measured.blue_values),
             "OtherBlues" => list(&measured.other_blues),

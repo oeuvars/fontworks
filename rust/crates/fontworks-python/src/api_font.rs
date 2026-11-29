@@ -938,12 +938,12 @@ impl PyFont {
             (s.font.glyph(&glyphname).cloned(), other.glyph(&glyphname).cloned())
         };
         let (Some(a), Some(b)) = (a, b) else { return Err(PyKeyError::new_err(format!("{glyphname} is not in both fonts"))) };
-        let contours = fontworks_core::geometry::interpolate(&a.contours, &b.contours, amount as f32).map_err(err)?;
+        let contours = fontworks_core::geometry::interpolate(&a.contours, &b.contours, amount as f64).map_err(err)?;
         let mut s = self.f.lock().unwrap();
         let i = s.font.index_of(&glyphname).unwrap();
         let g = &mut s.font.glyphs[i];
         g.contours = contours;
-        g.advance = a.advance + (b.advance - a.advance) * amount as f32;
+        g.advance = a.advance + (b.advance - a.advance) * amount as f64;
         g.edited = true;
         Ok(PyGlyph { f: self.f.clone(), name: glyphname })
     }
@@ -974,7 +974,7 @@ impl PyFont {
     }
     #[pyo3(signature = (sheet, pointsize, sample = None, output = None))]
     fn printSample(&self, sheet: String, pointsize: &Bound<'_, PyAny>, sample: Option<String>, output: Option<PathBuf>) -> PyResult<()> {
-        let sizes: Vec<f32> = match pointsize.extract::<f32>() {
+        let sizes: Vec<f64> = match pointsize.extract::<f64>() {
             Ok(p) => vec![p],
             Err(_) => pointsize.extract()?,
         };
@@ -1547,12 +1547,12 @@ impl PyFont {
     #[pyo3(signature = (stroke_width, *args))]
     fn changeWeight(&self, stroke_width: f64, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let _ = args;
-        self.each_try(|_, g, q| crate::api_glyph::change_weight(g, stroke_width as f32, q))
+        self.each_try(|_, g, q| crate::api_glyph::change_weight(g, stroke_width as f64, q))
     }
     #[pyo3(signature = (c_factor, c_add = 0.0, sb_factor = None, sb_add = None, correct = true))]
     fn condenseExtend(&self, c_factor: f64, c_add: f64, sb_factor: Option<f64>, sb_add: Option<f64>, correct: bool) {
         let _ = correct;
-        self.each_selected(|f, g, _| crate::api_glyph::condense_extend(f, g, c_factor as f32, c_add as f32, sb_factor.unwrap_or(c_factor) as f32, sb_add.unwrap_or(c_add) as f32));
+        self.each_selected(|f, g, _| crate::api_glyph::condense_extend(f, g, c_factor as f64, c_add as f64, sb_factor.unwrap_or(c_factor) as f64, sb_add.unwrap_or(c_add) as f64));
     }
     #[pyo3(signature = (**kw))]
     fn genericGlyphChange(&self, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {

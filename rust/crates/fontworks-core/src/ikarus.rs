@@ -106,10 +106,10 @@ fn read_char(b: &[u8], at: usize) -> Option<Glyph> {
                 let (nc, pc) = (hs[i].1, hs[j].0);
                 let line = nc == pts[i] && pc == pts[j];
                 if !line {
-                    points.push(Point { x: nc.0 as f32, y: nc.1 as f32, typ: PointType::OffCurve, smooth: false });
-                    points.push(Point { x: pc.0 as f32, y: pc.1 as f32, typ: PointType::OffCurve, smooth: false });
+                    points.push(Point { x: nc.0 as f64, y: nc.1 as f64, typ: PointType::OffCurve, smooth: false });
+                    points.push(Point { x: pc.0 as f64, y: pc.1 as f64, typ: PointType::OffCurve, smooth: false });
                 }
-                points.push(Point { x: pts[j].0 as f32, y: pts[j].1 as f32, typ: if line { PointType::Line } else { PointType::Curve }, smooth: kinds[j] != Kind::Corner });
+                points.push(Point { x: pts[j].0 as f64, y: pts[j].1 as f64, typ: if line { PointType::Line } else { PointType::Curve }, smooth: kinds[j] != Kind::Corner });
             });
             let mut contour = Contour { points };
             // Outer contours (even nesting) run clockwise, as PostScript wants.
@@ -121,7 +121,7 @@ fn read_char(b: &[u8], at: usize) -> Option<Glyph> {
         })
         .collect();
     let (name, unicode) = name_of(number);
-    Some(Glyph { name, unicodes: unicode.into_iter().collect(), advance: (width * units) as f32, contours, ..Default::default() })
+    Some(Glyph { name, unicodes: unicode.into_iter().collect(), advance: (width * units) as f64, contours, ..Default::default() })
 }
 
 fn name_of(number: u16) -> (String, Option<char>) {
@@ -159,7 +159,7 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
         return Err(err("not an Ikarus typeface"));
     }
     let numchars = w(ilen + 3).unwrap_or(0) as usize;
-    let italic = w(ilen + 10).unwrap_or(0) as f32 / 10.0;
+    let italic = w(ilen + 10).unwrap_or(0) as f64 / 10.0;
     let mlen_at = ilen + 1 + jlen + 1;
     let first = mlen_at + 3;
     let glyphs: Vec<Glyph> = (0..numchars)

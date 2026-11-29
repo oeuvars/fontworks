@@ -83,7 +83,7 @@ impl Workbench {
 
     /// Bars of how often each stem width occurs, with the stem values the
     /// font keeps drawn in ink.
-    fn histogram_row(title: &str, counts: &[(i32, usize)], kept: &[f32]) -> impl IntoElement {
+    fn histogram_row(title: &str, counts: &[(i32, usize)], kept: &[f64]) -> impl IntoElement {
         let peak = counts.iter().map(|c| c.1).max().unwrap_or(1).max(1);
         // Widths that occur at least a fiftieth as often as the commonest.
         let shown: Vec<(i32, usize)> = counts.iter().copied().filter(|c| c.1 * 50 >= peak).collect();
@@ -153,7 +153,7 @@ fn elevation(doc: Entity<Document>) -> impl IntoElement {
             let i = &font.info;
             let clipped = i.problems();
             let red = |f: Field| clipped.iter().any(|(p, _)| *p == f);
-            let lines: Vec<(f32, &'static str, bool)> = vec![
+            let lines: Vec<(f64, &'static str, bool)> = vec![
                 (i.win_ascent, "win ascent", red(Field::WinAscent)),
                 (i.typo_ascender, "typo ascender", false),
                 (i.cap_height, "cap height", false),
@@ -165,9 +165,9 @@ fn elevation(doc: Entity<Document>) -> impl IntoElement {
             let runs: Vec<(Vec<PathEl>, f32)> = "ÁHxg"
                 .chars()
                 .filter_map(|c| font.index_of_char(c))
-                .map(|g| (font.outline(g), font.glyphs[g].advance))
+                .map(|g| (font.outline(g), font.glyphs[g].advance as f32))
                 .collect();
-            (lines, runs, i.units_per_em)
+            (lines.into_iter().map(|(v, n, r)| (v as f32, n, r)).collect::<Vec<_>>(), runs, i.units_per_em as f32)
         };
         let top = lines.iter().map(|l| l.0).fold(upm * 0.8, f32::max) + upm * 0.1;
         let bottom = lines.iter().map(|l| l.0).fold(-upm * 0.2, f32::min) - upm * 0.1;
@@ -187,7 +187,7 @@ fn elevation(doc: Entity<Document>) -> impl IntoElement {
         let mut x = chain + px(30.0);
         runs.iter().for_each(|(els, adv)| {
             let left = x;
-            fill(els, |gx, gy| point(left + px(gx * run_scale), base - px(gy * run_scale)), theme::ink(), window);
+            fill(els, |gx, gy| point(left + px(gx as f32 * run_scale), base - px(gy as f32 * run_scale)), theme::ink(), window);
             x += px(adv * run_scale);
         });
         // Lines closer than a label's height push the next label down.

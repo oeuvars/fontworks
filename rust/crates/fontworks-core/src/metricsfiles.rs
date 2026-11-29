@@ -308,7 +308,7 @@ fn underline(font: &Font) -> (f64, f64) {
 
 fn kurbo_path(els: &[PathEl]) -> kurbo::BezPath {
     let mut p = kurbo::BezPath::new();
-    let f = |v: f32| v as f64;
+    let f = |v: f64| v as f64;
     els.iter().for_each(|e| match *e {
         PathEl::MoveTo(x, y) => p.move_to((f(x), f(y))),
         PathEl::LineTo(x, y) => p.line_to((f(x), f(y))),
@@ -427,7 +427,7 @@ struct Seg {
 fn segments(els: &[PathEl]) -> Vec<Seg> {
     let mut out = Vec::new();
     let mut cur = (0.0, 0.0);
-    let f = |x: f32, y: f32| (x as f64, y as f64);
+    let f = |x: f64, y: f64| (x as f64, y as f64);
     els.iter().for_each(|e| match *e {
         PathEl::MoveTo(x, y) => cur = f(x, y),
         PathEl::LineTo(x, y) => {
@@ -524,8 +524,10 @@ fn sc_height(font: &Font, gid: usize, do_max: bool) -> (f64, Flat) {
     let own: Vec<PathEl> = g.contours.iter().flat_map(|c| c.path()).collect();
     let (mut max, mut f) = spl_max_height(&segments(&own), sign);
     g.components.iter().for_each(|c| {
-        let Some(base) = font.index_of(&c.base) else { return };
-        let els: Vec<PathEl> = font.outline(base).into_iter().map(|e| e.transform(&c.transform)).collect();
+        if font.index_of(&c.base).is_none() {
+            return;
+        }
+        let els = font.ref_splines(c);
         let (test, cf) = spl_max_height(&segments(&els), sign);
         if test > max || (test == max && cf == Flat::Flat) {
             max = test;
@@ -2047,7 +2049,7 @@ fn kp_insert(font: &mut Font, a: usize, b: usize, off: i32, vertical: bool) {
     let (l, r) = (font.glyphs[a].name.clone(), font.glyphs[b].name.clone());
     let k = if vertical { &mut font.vkerning } else { &mut font.kerning };
     if k.get(&l, &r).is_some() || off != 0 {
-        k.set(&l, &r, Some(off as f32));
+        k.set(&l, &r, Some(off as f64));
     }
 }
 
@@ -2438,7 +2440,7 @@ pub fn load_pfm(font: &mut Font, path: &Path) -> bool {
 /// matched to this font's glyphs by character.
 pub fn load_mac_fond(font: &mut Font, path: &Path) -> bool {
     let Ok(other) = crate::mac::load(path) else { return false };
-    let pairs: Vec<(char, char, f32)> = other.kerning.pairs().iter().filter_map(|((l, r), v)| Some((other.glyph(l)?.unicode()?, other.glyph(r)?.unicode()?, *v))).collect();
+    let pairs: Vec<(char, char, f64)> = other.kerning.pairs().iter().filter_map(|((l, r), v)| Some((other.glyph(l)?.unicode()?, other.glyph(r)?.unicode()?, *v))).collect();
     let scale = font.info.units_per_em / other.info.units_per_em.max(1.0);
     pairs.into_iter().for_each(|(l, r, v)| {
         if let (Some(a), Some(b)) = (font.index_of_char(l), font.index_of_char(r)) {

@@ -36,8 +36,8 @@ impl Bitmap {
 pub type Strikes = BTreeMap<u16, BTreeMap<String, Bitmap>>;
 
 /// Flattens an outline into closed polygons in font units.
-fn polygons(els: &[PathEl]) -> Vec<Vec<(f32, f32)>> {
-    let mut out: Vec<Vec<(f32, f32)>> = Vec::new();
+fn polygons(els: &[PathEl]) -> Vec<Vec<(f64, f64)>> {
+    let mut out: Vec<Vec<(f64, f64)>> = Vec::new();
     let mut cur = (0.0, 0.0);
     const STEPS: usize = 8;
     els.iter().for_each(|el| match *el {
@@ -54,7 +54,7 @@ fn polygons(els: &[PathEl]) -> Vec<Vec<(f32, f32)>> {
         PathEl::QuadTo(a, b, x, y) => {
             if let Some(p) = out.last_mut() {
                 (1..=STEPS).for_each(|k| {
-                    let t = k as f32 / STEPS as f32;
+                    let t = k as f64 / STEPS as f64;
                     let u = 1.0 - t;
                     p.push((u * u * cur.0 + 2.0 * u * t * a + t * t * x, u * u * cur.1 + 2.0 * u * t * b + t * t * y));
                 });
@@ -64,9 +64,9 @@ fn polygons(els: &[PathEl]) -> Vec<Vec<(f32, f32)>> {
         PathEl::CubicTo(a, b, c, d, x, y) => {
             if let Some(p) = out.last_mut() {
                 (1..=STEPS).for_each(|k| {
-                    let t = k as f32 / STEPS as f32;
+                    let t = k as f64 / STEPS as f64;
                     let u = 1.0 - t;
-                    let f = |p0: f32, p1: f32, p2: f32, p3: f32| u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3;
+                    let f = |p0: f64, p1: f64, p2: f64, p3: f64| u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3;
                     p.push((f(cur.0, a, c, x), f(cur.1, b, d, y)));
                 });
             }
@@ -78,7 +78,7 @@ fn polygons(els: &[PathEl]) -> Vec<Vec<(f32, f32)>> {
 }
 
 /// Nonzero winding number of a point against closed polygons.
-fn winding(polys: &[Vec<(f32, f32)>], x: f32, y: f32) -> i32 {
+fn winding(polys: &[Vec<(f64, f64)>], x: f64, y: f64) -> i32 {
     polys
         .iter()
         .map(|p| {
@@ -100,7 +100,7 @@ fn winding(polys: &[Vec<(f32, f32)>], x: f32, y: f32) -> i32 {
 
 /// Renders a glyph at `ppem` pixels per em by sampling pixel centres.
 pub fn rasterize(font: &Font, index: usize, ppem: u16) -> Bitmap {
-    let scale = ppem as f32 / font.metrics.units_per_em;
+    let scale = ppem as f64 / font.metrics.units_per_em;
     let advance = (font.glyphs[index].advance * scale).round().max(0.0) as u32;
     let Some((x0, y0, x1, y1)) = font.bounds(index) else {
         return Bitmap { left: 0, top: 0, advance, rows: Vec::new() };
@@ -112,7 +112,7 @@ pub fn rasterize(font: &Font, index: usize, ppem: u16) -> Bitmap {
         .rev()
         .map(|row| {
             (left..right)
-                .map(|col| winding(&polys, (col as f32 + 0.5) / scale, (row as f32 + 0.5) / scale) != 0)
+                .map(|col| winding(&polys, (col as f64 + 0.5) / scale, (row as f64 + 0.5) / scale) != 0)
                 .collect()
         })
         .collect();
@@ -186,7 +186,7 @@ pub fn from_plist(v: &plist::Value) -> Strikes {
 /// A BDF font of every encoded glyph at `ppem`, edited bitmaps included.
 pub fn bdf(font: &Font, ppem: u16) -> String {
     let encoded: Vec<usize> = (0..font.glyphs.len()).filter(|&i| font.glyphs[i].unicode().is_some()).collect();
-    let scale = ppem as f32 / font.metrics.units_per_em;
+    let scale = ppem as f64 / font.metrics.units_per_em;
     let ascent = (font.metrics.ascender * scale).round() as i32;
     let descent = (-font.metrics.descender * scale).round() as i32;
     let mut out = format!(

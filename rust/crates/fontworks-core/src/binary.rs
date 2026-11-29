@@ -52,8 +52,8 @@ fn load_with(path: &Path, data: Vec<u8>, subset: bool) -> Result<Font, LoadError
             .find_map(|r| r.string(table.string_data()).ok())
             .map(|s| s.chars().collect::<String>())
     };
-    let o = |f: &dyn Fn(&read_fonts::tables::os2::Os2) -> f32, fallback: f32| os2.as_ref().map_or(fallback, f);
-    let (asc, desc) = (hhea.ascender().to_i16() as f32, hhea.descender().to_i16() as f32);
+    let o = |f: &dyn Fn(&read_fonts::tables::os2::Os2) -> f64, fallback: f64| os2.as_ref().map_or(fallback, f);
+    let (asc, desc) = (hhea.ascender().to_i16() as f64, hhea.descender().to_i16() as f64);
     let version = name(5).map_or("1.000".to_string(), |v| {
         // "Version 2.104; build 3" → "2.104"
         v.trim_start_matches("Version ").split([';', ' ']).next().unwrap_or("1.000").to_string()
@@ -66,22 +66,22 @@ fn load_with(path: &Path, data: Vec<u8>, subset: bool) -> Result<Font, LoadError
         designer: name(9).unwrap_or_default(),
         copyright: name(0).unwrap_or_default(),
         license: name(13).unwrap_or_default(),
-        weight_class: o(&|o| o.us_weight_class() as f32, 400.0),
-        units_per_em: font.head()?.units_per_em() as f32,
-        typo_ascender: o(&|o| o.s_typo_ascender() as f32, asc),
-        typo_descender: o(&|o| o.s_typo_descender() as f32, desc),
-        typo_line_gap: o(&|o| o.s_typo_line_gap() as f32, 0.0),
+        weight_class: o(&|o| o.us_weight_class() as f64, 400.0),
+        units_per_em: font.head()?.units_per_em() as f64,
+        typo_ascender: o(&|o| o.s_typo_ascender() as f64, asc),
+        typo_descender: o(&|o| o.s_typo_descender() as f64, desc),
+        typo_line_gap: o(&|o| o.s_typo_line_gap() as f64, 0.0),
         hhea_ascender: asc,
         hhea_descender: desc,
-        hhea_line_gap: hhea.line_gap().to_i16() as f32,
-        win_ascent: o(&|o| o.us_win_ascent() as f32, asc),
-        win_descent: o(&|o| o.us_win_descent() as f32, -desc),
-        cap_height: o(&|o| o.s_cap_height().unwrap_or(0) as f32, 0.0),
-        x_height: o(&|o| o.sx_height().unwrap_or(0) as f32, 0.0),
-        italic_angle: font.post().map_or(0.0, |p| p.italic_angle().to_f64() as f32),
-        use_typo_metrics: o(&|o| f32::from(u8::from(o.fs_selection().bits() & (1 << 7) != 0)), 0.0) > 0.0,
+        hhea_line_gap: hhea.line_gap().to_i16() as f64,
+        win_ascent: o(&|o| o.us_win_ascent() as f64, asc),
+        win_descent: o(&|o| o.us_win_descent() as f64, -desc),
+        cap_height: o(&|o| o.s_cap_height().unwrap_or(0) as f64, 0.0),
+        x_height: o(&|o| o.sx_height().unwrap_or(0) as f64, 0.0),
+        italic_angle: font.post().map_or(0.0, |p| p.italic_angle().to_f64() as f64),
+        use_typo_metrics: o(&|o| f64::from(u8::from(o.fs_selection().bits() & (1 << 7) != 0)), 0.0) > 0.0,
         ps: cff_private(&font).unwrap_or_default(),
-        vhea: font.vhea().ok().map(|v| [v.ascender().to_i16() as f32, v.descender().to_i16() as f32, v.line_gap().to_i16() as f32]),
+        vhea: font.vhea().ok().map(|v| [v.ascender().to_i16() as f64, v.descender().to_i16() as f64, v.line_gap().to_i16() as f64]),
     };
     let count = font.maxp()?.num_glyphs() as u32;
     // skrifa reads names from `post` or, for CFF fonts, the CFF charset,
@@ -155,13 +155,13 @@ fn load_with(path: &Path, data: Vec<u8>, subset: bool) -> Result<Font, LoadError
                             .map(|c| {
                                 let t = c.transform;
                                 let (dx, dy) = match c.anchor {
-                                    Anchor::Offset { x, y } => (x as f32, y as f32),
+                                    Anchor::Offset { x, y } => (x as f64, y as f64),
                                     // Point-matched anchors are rare; untouched glyphs keep them on save.
                                     Anchor::Point { .. } => (0.0, 0.0),
                                 };
                                 Component {
                                     base: names.get(c.glyph.to_u32() as usize).cloned().unwrap_or_default(),
-                                    transform: [t.xx.to_f32(), t.yx.to_f32(), t.xy.to_f32(), t.yy.to_f32(), dx, dy],
+                                    transform: [t.xx.to_f64(), t.yx.to_f64(), t.xy.to_f64(), t.yy.to_f64(), dx, dy],
                                 }
                             })
                             .collect(),
@@ -172,15 +172,15 @@ fn load_with(path: &Path, data: Vec<u8>, subset: bool) -> Result<Font, LoadError
             Ok(Glyph {
                 name: names[gid as usize].clone(),
                 unicodes: std::mem::take(&mut unicodes[gid as usize]),
-                advance: hmtx.advance(id).unwrap_or(0) as f32,
-                height: vmtx.as_ref().and_then(|v| v.advance(id)).map(f32::from),
+                advance: hmtx.advance(id).unwrap_or(0) as f64,
+                height: vmtx.as_ref().and_then(|v| v.advance(id)).map(f64::from),
                 // VORG names the origin outright; otherwise the top bearing
                 // sits above the glyph's yMax.
                 vertical_origin: match (&vorg, &vmtx, &glyf) {
-                    (Some(vorg), _, _) => Some(vorg.vertical_origin_y(id) as f32),
+                    (Some(vorg), _, _) => Some(vorg.vertical_origin_y(id) as f64),
                     (None, Some(vmtx), Some((glyf, loca))) => {
                         let y_max = loca.get_glyf(id, glyf).ok().flatten().map_or(0, |g| g.y_max());
-                        vmtx.side_bearing(id).map(|tsb| (tsb + y_max) as f32)
+                        vmtx.side_bearing(id).map(|tsb| (tsb + y_max) as f64)
                     }
                     _ => None,
                 },
@@ -235,7 +235,7 @@ fn load_with(path: &Path, data: Vec<u8>, subset: bool) -> Result<Font, LoadError
         aat.kern_pairs.as_ref().map(|pairs| {
             let mut map = std::collections::BTreeMap::new();
             pairs.iter().filter(|p| p.3 == vertical).for_each(|(l, r, v, _)| {
-                map.entry((l.clone(), r.clone())).or_insert(*v as f32);
+                map.entry((l.clone(), r.clone())).or_insert(*v as f64);
             });
             Kerning::new(map, Default::default())
         })
@@ -351,7 +351,7 @@ fn load_with(path: &Path, data: Vec<u8>, subset: bool) -> Result<Font, LoadError
     aat.carets.iter().for_each(|(g, carets)| {
         if let Some(g) = font.glyphs.get_mut(*g) {
             g.anchors.retain(|a| !a.name.starts_with("caret_"));
-            carets.iter().enumerate().for_each(|(k, x)| g.anchors.push(crate::font::Anchor { name: format!("caret_{}", k + 1), x: *x as f32, y: 0.0 }));
+            carets.iter().enumerate().for_each(|(k, x)| g.anchors.push(crate::font::Anchor { name: format!("caret_{}", k + 1), x: *x as f64, y: 0.0 }));
         }
     });
     if !aat.orphans.is_empty() {
@@ -445,8 +445,8 @@ fn gpos_anchors(font: &FontRef, count: usize) -> (GlyphAnchors, std::collections
     let Ok(gpos) = font.gpos() else { return (out, classes_of) };
     let Ok(lookups) = gpos.lookup_list() else { return (out, classes_of) };
     let mut counter = 0usize;
-    let xy = |a: &read_fonts::tables::gpos::AnchorTable| (a.x_coordinate() as f32, a.y_coordinate() as f32);
-    let put = |out: &mut GlyphAnchors, g: u32, name: &str, kind: &str, lig: i64, p: (f32, f32)| {
+    let xy = |a: &read_fonts::tables::gpos::AnchorTable| (a.x_coordinate() as f64, a.y_coordinate() as f64);
+    let put = |out: &mut GlyphAnchors, g: u32, name: &str, kind: &str, lig: i64, p: (f64, f64)| {
         if let Some(slot) = out.get_mut(g as usize) {
             let n = if kind == "mark" { format!("_{name}") } else { name.to_string() };
             slot.insert(0, (crate::font::Anchor { name: n, x: p.0, y: p.1 }, (kind.to_string(), lig)));
@@ -569,14 +569,14 @@ fn cff_private(font: &FontRef) -> Option<crate::pshints::PsHints> {
     })?;
     let mut ps = crate::pshints::PsHints::default();
     let (mut std_h, mut std_v) = (None, None);
-    let pairs = |b: &read_fonts::ps::Blues| b.values().iter().flat_map(|(lo, hi)| [lo.to_f32(), hi.to_f32()]).collect::<Vec<_>>();
+    let pairs = |b: &read_fonts::ps::Blues| b.values().iter().flat_map(|(lo, hi)| [lo.to_f64(), hi.to_f64()]).collect::<Vec<_>>();
     entries(bytes.get(range)?, None).flatten().for_each(|e| match e {
         Entry::BlueValues(b) => ps.blue_values = pairs(&b),
         Entry::OtherBlues(b) => ps.other_blues = pairs(&b),
-        Entry::StemSnapH(s) => ps.stem_snap_h = s.values().iter().map(|v| v.to_f32()).collect(),
-        Entry::StemSnapV(s) => ps.stem_snap_v = s.values().iter().map(|v| v.to_f32()).collect(),
-        Entry::StdHw(v) => std_h = Some(v.to_f32()),
-        Entry::StdVw(v) => std_v = Some(v.to_f32()),
+        Entry::StemSnapH(s) => ps.stem_snap_h = s.values().iter().map(|v| v.to_f64()).collect(),
+        Entry::StemSnapV(s) => ps.stem_snap_v = s.values().iter().map(|v| v.to_f64()).collect(),
+        Entry::StdHw(v) => std_h = Some(v.to_f64()),
+        Entry::StdVw(v) => std_v = Some(v.to_f64()),
         _ => {}
     });
     if ps.stem_snap_h.is_empty() {
@@ -623,7 +623,7 @@ fn cid_keyed(font: &FontRef, count: u32) -> Option<(crate::font::Cid, Vec<u16>, 
                 .collect()
         });
     let fd_of = (0..count).map(|g| fref.subfont_index(GlyphId::new(g)).map(|i| i as u16)).collect();
-    Some((crate::font::Cid { registry: text(registry), ordering: text(ordering), supplement: supplement.to_f32() as i32, fds }, cids, fd_of))
+    Some((crate::font::Cid { registry: text(registry), ordering: text(ordering), supplement: supplement.to_f64() as i32, fds }, cids, fd_of))
 }
 
 /// Glyph pairs from format 0 subtables of the old `kern` table.
@@ -638,7 +638,7 @@ fn legacy_kerning(font: &FontRef, names: &[String]) -> Kerning {
                 if let (Some(l), Some(r)) = (l, r)
                     && p.value() != 0
                 {
-                    pairs.entry((l.clone(), r.clone())).or_insert(p.value() as f32);
+                    pairs.entry((l.clone(), r.clone())).or_insert(p.value() as f64);
                 }
             });
         }
@@ -664,13 +664,13 @@ fn gpos_kerning(font: &FontRef, names: &[String], vertical: bool) -> Kerning {
         .flat_map(|f| f.lookup_list_indices().iter().map(|i| i.get()).collect::<Vec<_>>())
         .collect();
     let name = |g: u32| names.get(g as usize).cloned();
-    let mut pairs: BTreeMap<(String, String), f32> = BTreeMap::new();
+    let mut pairs: BTreeMap<(String, String), f64> = BTreeMap::new();
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // glyph -> group, per side
     let mut owner: [HashMap<String, String>; 2] = [HashMap::new(), HashMap::new()];
-    let put = |pairs: &mut BTreeMap<(String, String), f32>, l: String, r: String, v: i16| {
+    let put = |pairs: &mut BTreeMap<(String, String), f64>, l: String, r: String, v: i16| {
         if v != 0 {
-            pairs.entry((l, r)).or_insert(v as f32);
+            pairs.entry((l, r)).or_insert(v as f64);
         }
     };
     // Turns a class into a group key, or `None` when its glyphs are split
@@ -754,7 +754,7 @@ fn simple_contours(simple: &read_fonts::tables::glyf::SimpleGlyph) -> Vec<Contou
                             (true, true) => PointType::Line,
                             (true, false) => PointType::QCurve,
                         };
-                        Point::new(p.x as f32, p.y as f32, typ)
+                        Point::new(p.x as f64, p.y as f64, typ)
                     })
                     .collect(),
             };
@@ -771,7 +771,7 @@ struct ContourPen {
 }
 
 impl ContourPen {
-    fn push(&mut self, x: f32, y: f32, typ: PointType) {
+    fn push(&mut self, x: f64, y: f64, typ: PointType) {
         if let Some(c) = self.contours.last_mut() {
             c.points.push(Point::new(x, y, typ));
         }
@@ -780,16 +780,20 @@ impl ContourPen {
 
 impl OutlinePen for ContourPen {
     fn move_to(&mut self, x: f32, y: f32) {
+        let (x, y) = (x as f64, y as f64);
         self.contours.push(Contour { points: vec![Point::new(x, y, PointType::Line)] });
     }
     fn line_to(&mut self, x: f32, y: f32) {
+        let (x, y) = (x as f64, y as f64);
         self.push(x, y, PointType::Line);
     }
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        let (cx0, cy0, x, y) = (cx0 as f64, cy0 as f64, x as f64, y as f64);
         self.push(cx0, cy0, PointType::OffCurve);
         self.push(x, y, PointType::QCurve);
     }
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let (cx0, cy0, cx1, cy1, x, y) = (cx0 as f64, cy0 as f64, cx1 as f64, cy1 as f64, x as f64, y as f64);
         self.push(cx0, cy0, PointType::OffCurve);
         self.push(cx1, cy1, PointType::OffCurve);
         self.push(x, y, PointType::Curve);
@@ -824,12 +828,12 @@ fn cff_stems(font: &FontRef, count: u32) -> Option<Vec<crate::pshints::Stems>> {
         // A negative width (a ghost such as 21 -21) is kept with its start at
         // the far edge, so it reads back as FontForge reports it.
         fn hstem(&mut self, lo: Fixed, hi: Fixed) {
-            let w = hi.to_f32() - lo.to_f32();
-            self.0.add(true, if w < 0.0 { hi.to_f32() } else { lo.to_f32() }, w);
+            let w = hi.to_f64() - lo.to_f64();
+            self.0.add(true, if w < 0.0 { hi.to_f64() } else { lo.to_f64() }, w);
         }
         fn vstem(&mut self, lo: Fixed, hi: Fixed) {
-            let w = hi.to_f32() - lo.to_f32();
-            self.0.add(false, if w < 0.0 { hi.to_f32() } else { lo.to_f32() }, w);
+            let w = hi.to_f64() - lo.to_f64();
+            self.0.add(false, if w < 0.0 { hi.to_f64() } else { lo.to_f64() }, w);
         }
     }
     let data = font.table_data(read_fonts::types::Tag::new(b"CFF "))?;
@@ -1049,10 +1053,10 @@ fn composite(font: &Font, g: &Glyph) -> Result<WGlyph, SaveError> {
         let gid = font.index_of(&c.base).ok_or_else(|| SaveError::MissingBase(c.base.clone()))?;
         let [xx, xy, yx, yy, dx, dy] = c.transform;
         let transform = read_fonts::tables::glyf::Transform {
-            xx: F2Dot14::from_f32(xx),
-            yx: F2Dot14::from_f32(xy),
-            xy: F2Dot14::from_f32(yx),
-            yy: F2Dot14::from_f32(yy),
+            xx: F2Dot14::from_f32(xx as f32),
+            yx: F2Dot14::from_f32(xy as f32),
+            xy: F2Dot14::from_f32(yx as f32),
+            yy: F2Dot14::from_f32(yy as f32),
         };
         let anchor = Anchor::Offset { x: dx.round() as i16, y: dy.round() as i16 };
         // Base bounds moved by the offset; scaled components are rare enough

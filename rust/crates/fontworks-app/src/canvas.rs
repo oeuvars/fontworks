@@ -50,11 +50,11 @@ impl Tool {
 enum Gesture {
     Idle,
     /// Dragging the selection: `applied` is the whole-unit offset already moved.
-    Move { origin: (f32, f32), applied: (f32, f32) },
+    Move { origin: (f64, f64), applied: (f64, f64) },
     Marquee { from: Point<Pixels>, to: Point<Pixels>, additive: bool },
-    Shape { from: (f32, f32), to: (f32, f32) },
-    Measure { from: (f32, f32), to: (f32, f32) },
-    Pen { at: (f32, f32), handle: Option<(f32, f32)> },
+    Shape { from: (f64, f64), to: (f64, f64) },
+    Measure { from: (f64, f64), to: (f64, f64) },
+    Pen { at: (f64, f64), handle: Option<(f64, f64)> },
 }
 
 pub struct GlyphEditor {
@@ -79,29 +79,29 @@ pub struct GlyphEditor {
 /// Maps font units to window pixels for the current canvas bounds.
 #[derive(Clone, Copy)]
 struct View {
-    scale: f32,
+    scale: f64,
     origin: Point<Pixels>,
 }
 
 impl View {
-    fn fit(bounds: Bounds<Pixels>, m: &Metrics, advance: f32) -> Self {
+    fn fit(bounds: Bounds<Pixels>, m: &Metrics, advance: f64) -> Self {
         let top = m.ascender + 40.0;
         let bottom = m.descender - 330.0;
         let pad = 22.0;
         let advance = advance.max(m.units_per_em * 0.3);
-        let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let (w, h) = (f64::from(f32::from(bounds.size.width)), f64::from(f32::from(bounds.size.height)));
         let scale = ((h - pad * 2.0) / (top - bottom)).min((w - pad * 2.0) / (advance * 1.35));
-        let left = f32::from(bounds.origin.x) + (w - advance * scale) / 2.0 - 60.0;
-        let baseline = f32::from(bounds.origin.y) + (h - (top - bottom) * scale) / 2.0 + top * scale;
-        View { scale, origin: point(px(left), px(baseline)) }
+        let left = f64::from(f32::from(bounds.origin.x)) + (w - advance * scale) / 2.0 - 60.0;
+        let baseline = f64::from(f32::from(bounds.origin.y)) + (h - (top - bottom) * scale) / 2.0 + top * scale;
+        View { scale, origin: point(px(left as f32), px(baseline as f32)) }
     }
 
-    fn to_screen(&self, x: f32, y: f32) -> Point<Pixels> {
-        point(self.origin.x + px(x * self.scale), self.origin.y - px(y * self.scale))
+    fn to_screen(&self, x: f64, y: f64) -> Point<Pixels> {
+        point(self.origin.x + px((x * self.scale) as f32), self.origin.y - px((y * self.scale) as f32))
     }
 
-    fn to_font(&self, p: Point<Pixels>) -> (f32, f32) {
-        (f32::from(p.x - self.origin.x) / self.scale, f32::from(self.origin.y - p.y) / self.scale)
+    fn to_font(&self, p: Point<Pixels>) -> (f64, f64) {
+        (f64::from(f32::from(p.x - self.origin.x)) / self.scale, f64::from(f32::from(self.origin.y - p.y)) / self.scale)
     }
 }
 
@@ -110,10 +110,10 @@ impl View {
 enum Overlay {
     None,
     Marquee(Point<Pixels>, Point<Pixels>),
-    Rectangle((f32, f32), (f32, f32)),
-    Ellipse((f32, f32), (f32, f32)),
-    Measure((f32, f32), (f32, f32)),
-    Pen((f32, f32), Option<(f32, f32)>),
+    Rectangle((f64, f64), (f64, f64)),
+    Ellipse((f64, f64), (f64, f64)),
+    Measure((f64, f64), (f64, f64)),
+    Pen((f64, f64), Option<(f64, f64)>),
 }
 
 impl GlyphEditor {
@@ -256,7 +256,7 @@ impl GlyphEditor {
                 }
             }
             Tool::AddPoint => {
-                let tolerance = HIT_RADIUS / view.scale;
+                let tolerance = f64::from(HIT_RADIUS) / view.scale;
                 let g = &self.shown(cx);
                 if let Some((ci, seg, t)) = edit::nearest_segment(g, at.0, at.1, tolerance) {
                     let added = self.edit(cx, |g| edit::insert_point(g, ci, seg, t));
@@ -293,7 +293,7 @@ impl GlyphEditor {
             Gesture::Measure { from, .. } => Gesture::Measure { from, to: at },
             Gesture::Pen { at: p, .. } => {
                 let (hx, hy) = (at.0 - p.0, at.1 - p.1);
-                let far = hx.hypot(hy) * view.scale > HANDLE_THRESHOLD;
+                let far = hx.hypot(hy) * view.scale > f64::from(HANDLE_THRESHOLD);
                 Gesture::Pen { at: p, handle: far.then_some((hx, hy)) }
             }
             Gesture::Idle => Gesture::Idle,
@@ -525,7 +525,7 @@ pub fn stroke(points: &[(Point<Pixels>, Point<Pixels>)], width: f32, color: impl
 }
 
 /// Adds font-unit path elements to a builder through `map`.
-pub fn trace(b: &mut PathBuilder, els: &[PathEl], map: impl Fn(f32, f32) -> Point<Pixels>) {
+pub fn trace(b: &mut PathBuilder, els: &[PathEl], map: impl Fn(f64, f64) -> Point<Pixels>) {
     els.iter().for_each(|el| match *el {
         PathEl::MoveTo(x, y) => b.move_to(map(x, y)),
         PathEl::LineTo(x, y) => b.line_to(map(x, y)),
@@ -537,7 +537,7 @@ pub fn trace(b: &mut PathBuilder, els: &[PathEl], map: impl Fn(f32, f32) -> Poin
 
 /// Fills an outline with non-zero winding, so counters stay open the way
 /// the rasterizer will draw them.
-pub fn fill(els: &[PathEl], map: impl Fn(f32, f32) -> Point<Pixels>, color: impl Into<Hsla>, window: &mut Window) {
+pub fn fill(els: &[PathEl], map: impl Fn(f64, f64) -> Point<Pixels>, color: impl Into<Hsla>, window: &mut Window) {
     if els.is_empty() {
         return;
     }
@@ -592,7 +592,7 @@ struct SheetGlyph {
     metrics: Metrics,
     glyph: Glyph,
     components: Vec<PathEl>,
-    bounds: Option<(f32, f32, f32, f32)>,
+    bounds: Option<(f64, f64, f64, f64)>,
 }
 
 /// The glyph with `layer` as its outlines and the foreground as the grey
@@ -655,7 +655,7 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay
         theme::blue(),
         window,
     );
-    let fmt = |v: f32| format!("{}", v.round() as i32).replace('-', "−");
+    let fmt = |v: f64| format!("{}", v.round() as i32).replace('-', "−");
     lines.iter().for_each(|(v, name)| {
         let y = view.to_screen(0.0, *v).y;
         stroke(&[(point(chain_x - px(5.0), y), point(chain_x + px(5.0), y))], 1.0, theme::blue(), window);
@@ -675,7 +675,7 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay
         })
         .collect();
     stroke(&ext, 1.0, theme::faded(theme::blue(), 0.7), window);
-    let sx = |x: f32| view.to_screen(x, 0.0).x;
+    let sx = |x: f64| view.to_screen(x, 0.0).x;
     let adv = glyph.advance;
     let dims = crate::prefs::get().dimensions;
     if dims && sg.bounds.is_some() {
@@ -705,7 +705,7 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay
         }
         if let Some((_, render)) = cache.as_ref() {
             let size = render.size(0);
-            let (w, h) = (size.width.0 as f32, size.height.0 as f32);
+            let (w, h) = (size.width.0 as f64, size.height.0 as f64);
             let t = im.transform;
             let (a, b) = (view.to_screen(t[4], t[5] + t[3] * h), view.to_screen(t[4] + t[0] * w, t[5]));
             let _ = window.paint_image(Bounds::from_corners(point(a.x.min(b.x), a.y.min(b.y)), point(a.x.max(b.x), a.y.max(b.y))), gpui::Corners::default(), render.clone(), 0, false);
@@ -819,7 +819,7 @@ fn paint(bounds: Bounds<Pixels>, sg: &SheetGlyph, selection: &Selection, overlay
         if n < 2 || len == 0.0 {
             return;
         }
-        let (ux, uy) = (dx / len, dy / len);
+        let (ux, uy) = ((dx / len) as f32, (dy / len) as f32);
         let s = view.to_screen(p.x, p.y);
         let base = s + point(px(ux * 9.0), px(uy * 9.0));
         let tip = base + point(px(ux * 7.0), px(uy * 7.0));

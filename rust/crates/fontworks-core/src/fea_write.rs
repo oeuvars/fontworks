@@ -32,8 +32,8 @@ struct Ap {
     class: String,
     sub: Option<(usize, usize)>,
     ty: ApType,
-    x: f32,
-    y: f32,
+    x: f64,
+    y: f64,
     lig: usize,
 }
 

@@ -187,16 +187,16 @@ impl Workbench {
         let current = list.get(sel).cloned();
         let font = &self.doc.read(cx).font;
         let hero_glyph = current.as_ref().and_then(|p| p.glyph.as_ref()).and_then(|n| font.index_of(n));
-        let outline = hero_glyph.map(|i| (font.outline(i), font.glyphs[i].advance, font.metrics));
+        let outline = hero_glyph.map(|i| (font.outline(i), font.glyphs[i].advance as f32, font.metrics));
         let ring = current.as_ref().and_then(|p| p.at);
         let hero = canvas(|_, _, _| {}, move |b, _, window, _| {
             let Some((els, adv, m)) = &outline else { return };
             let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-            let (top, bottom) = (m.ascender + 80.0, m.descender - 80.0);
-            let scale = ((h - 40.0) / (top - bottom)).min((w - 40.0) / adv.max(m.units_per_em * 0.3));
+            let (top, bottom) = ((m.ascender + 80.0) as f32, (m.descender - 80.0) as f32);
+            let scale = ((h - 40.0) / (top - bottom)).min((w - 40.0) / adv.max(m.units_per_em as f32 * 0.3));
             let left = b.origin.x + px((w - adv * scale) / 2.0);
             let base = b.origin.y + px(20.0 + top * scale);
-            let map = |x: f32, y: f32| point(left + px(x * scale), base - px(y * scale));
+            let map = |x: f64, y: f64| point(left + px(x as f32 * scale), base - px(y as f32 * scale));
             stroke(&[(point(b.origin.x, base), point(b.origin.x + b.size.width, base))], 1.0, theme::faded(theme::blue(), 0.9), window);
             fill(els, map, theme::ink(), window);
             if let Some((x, y)) = ring {

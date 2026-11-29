@@ -52,7 +52,7 @@ impl Workbench {
         let fresh = rasterize(font, index, ppem);
         let edits = edited_pixels(font, index, ppem);
         let name = font.glyphs[index].name.clone();
-        let scale = ppem as f32 / font.metrics.units_per_em;
+        let scale = ppem as f64 / font.metrics.units_per_em;
         let (asc, desc, xh) = ((font.metrics.ascender * scale).round() as i32, (font.metrics.descender * scale).round() as i32, (font.metrics.x_height * scale).round() as i32);
 
         let geo: Geometry = Rc::new(Cell::new((point(px(0.0), px(0.0)), 1.0, 0, 0)));

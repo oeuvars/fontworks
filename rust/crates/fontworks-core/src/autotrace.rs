@@ -16,7 +16,7 @@ pub fn import(font: &Font, path: &Path) -> Result<GlyphImage, String> {
     let img = image::open(path).map_err(|e| e.to_string())?;
     let mut png = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| e.to_string())?;
-    let scale = (font.metrics.ascender - font.metrics.descender) / img.height().max(1) as f32;
+    let scale = (font.metrics.ascender - font.metrics.descender) / img.height().max(1) as f64;
     Ok(GlyphImage { png, transform: [scale, 0.0, 0.0, scale, 0.0, font.metrics.descender] })
 }
 
@@ -53,7 +53,7 @@ pub fn trace(img: &GlyphImage, quadratic: bool) -> Result<Vec<Contour>, String> 
 
 /// Traces rows of ink (top row first); `transform` maps pixels (bottom
 /// left origin, y up) to font units.
-pub fn trace_rows(rows: &[Vec<bool>], transform: [f32; 6], quadratic: bool) -> Result<Vec<Contour>, String> {
+pub fn trace_rows(rows: &[Vec<bool>], transform: [f64; 6], quadratic: bool) -> Result<Vec<Contour>, String> {
     let img = GlyphImage { png: Vec::new(), transform };
     let (w, h) = (rows.first().map_or(0, Vec::len), rows.len());
     if w == 0 || h == 0 || rows.iter().all(|r| r.iter().all(|p| !p)) {
@@ -194,7 +194,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fontworks-test-{}-trace", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let ring = image::GrayImage::from_fn(100, 100, |x, y| {
-            let d = ((x as f32 - 50.0).powi(2) + (y as f32 - 50.0).powi(2)).sqrt();
+            let d = ((x as f64 - 50.0).powi(2) + (y as f64 - 50.0).powi(2)).sqrt();
             image::Luma([if (25.0..45.0).contains(&d) { 0 } else { 255 }])
         });
         ring.save(dir.join("ring.png")).unwrap();
@@ -206,8 +206,8 @@ mod tests {
         assert_eq!(contours.len(), 2, "{} contours ({} tracer)", contours.len(), tracer());
         let mut g = crate::Glyph { contours, ..Default::default() };
         g.image = Some(img.clone());
-        let bounds = |c: &Contour| c.points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
-        let outer = g.contours.iter().map(|c| bounds(c).1 - bounds(c).0).fold(0.0, f32::max);
+        let bounds = |c: &Contour| c.points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
+        let outer = g.contours.iter().map(|c| bounds(c).1 - bounds(c).0).fold(0.0, f64::max);
         assert!((outer - 90.0 * img.transform[0]).abs() < 4.0 * img.transform[0], "outer width {outer}");
         // The built-in tracer gives the same two contours.
         let rows = ink(&img).unwrap();

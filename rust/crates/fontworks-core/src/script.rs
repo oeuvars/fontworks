@@ -49,7 +49,7 @@ struct GlyphRef {
 }
 
 impl GlyphRef {
-    fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
+    fn bounds(&self) -> Option<(f64, f64, f64, f64)> {
         self.font.borrow().bounds(self.index)
     }
 
@@ -60,7 +60,7 @@ impl GlyphRef {
     fn set_width(&mut self, v: f64) {
         let mut f = self.font.borrow_mut();
         let g = &mut f.glyphs[self.index];
-        g.advance = v.max(0.0) as f32;
+        g.advance = v.max(0.0) as f64;
         g.edited = true;
     }
 
@@ -73,7 +73,7 @@ impl GlyphRef {
         self.bounds().map_or(adv, |b| adv - b.2 as f64)
     }
 
-    fn shift(&mut self, dx: f32) {
+    fn shift(&mut self, dx: f64) {
         let mut f = self.font.borrow_mut();
         let g = &mut f.glyphs[self.index];
         g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| p.x += dx);
@@ -85,7 +85,7 @@ impl GlyphRef {
     fn set_left_bearing(&mut self, v: f64) {
         let current = self.left_bearing();
         if self.bounds().is_some() {
-            self.shift((v - current) as f32);
+            self.shift((v - current) as f64);
         }
     }
 
@@ -133,12 +133,12 @@ fn engine(output: Rc<RefCell<Vec<String>>>) -> Engine {
         .register_fn("set_kern", |f: &mut FontRef, l: &str, r: &str, v: f64| {
             let mut font = f.0.borrow_mut();
             let (kl, kr) = font.kerning.edit_keys(l, r);
-            font.kerning.set(&kl, &kr, (v != 0.0).then_some(v as f32));
+            font.kerning.set(&kl, &kr, (v != 0.0).then_some(v as f64));
         })
         .register_fn("set_kern", |f: &mut FontRef, l: &str, r: &str, v: i64| {
             let mut font = f.0.borrow_mut();
             let (kl, kr) = font.kerning.edit_keys(l, r);
-            font.kerning.set(&kl, &kr, (v != 0).then_some(v as f32));
+            font.kerning.set(&kl, &kr, (v != 0).then_some(v as f64));
         })
         .register_get("edited_count", |f: &mut FontRef| f.0.borrow().edited_count() as i64);
 
@@ -157,16 +157,16 @@ fn engine(output: Rc<RefCell<Vec<String>>>) -> Engine {
             let mut f = g.font.borrow_mut();
             f.glyphs[g.index].edited = true;
             f.glyphs[g.index].contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| {
-                p.x += dx as f32;
-                p.y += dy as f32;
+                p.x += dx as f64;
+                p.y += dy as f64;
             });
         })
         .register_fn("move", |g: &mut GlyphRef, dx: i64, dy: i64| {
             let mut f = g.font.borrow_mut();
             f.glyphs[g.index].edited = true;
             f.glyphs[g.index].contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| {
-                p.x += dx as f32;
-                p.y += dy as f32;
+                p.x += dx as f64;
+                p.y += dy as f64;
             });
         })
         .register_fn("to_string", |g: &mut GlyphRef| g.font.borrow().glyphs[g.index].name.clone());

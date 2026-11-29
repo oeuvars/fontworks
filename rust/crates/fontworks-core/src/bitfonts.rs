@@ -25,7 +25,7 @@ pub struct Strike {
 impl Strike {
     /// The font's encoded glyphs at `ppem`.
     pub fn from_font(font: &Font, ppem: u16) -> Strike {
-        let scale = ppem as f32 / font.metrics.units_per_em;
+        let scale = ppem as f64 / font.metrics.units_per_em;
         Strike {
             ppem,
             ascent: (font.metrics.ascender * scale).round() as i32,
@@ -80,7 +80,7 @@ pub fn to_bdf(s: &Strike) -> String {
         out += &format!(
             "STARTCHAR {name}\nENCODING {}\nSWIDTH {} 0\nDWIDTH {} 0\nBBX {w} {h} {} {}\nBITMAP\n",
             c.map_or(-1, |c| c as i64),
-            (b.advance as f32 * 1000.0 / s.ppem.max(1) as f32).round() as i32,
+            (b.advance as f64 * 1000.0 / s.ppem.max(1) as f64).round() as i32,
             b.advance,
             b.left,
             b.top - h as i32

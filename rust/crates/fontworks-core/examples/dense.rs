@@ -10,7 +10,7 @@ fn main() {
     let a = doc.font.index_of("a").expect("font has an a");
     doc.edit(a, |g| {
         (0..170).for_each(|i| {
-            let (x, y) = ((i % 17) as f32 * 60.0, (i / 17) as f32 * 120.0);
+            let (x, y) = ((i % 17) as f64 * 60.0, (i / 17) as f64 * 120.0);
             edit::add_ellipse(g, (x, y), (x + 50.0, y + 100.0), false);
         });
     });

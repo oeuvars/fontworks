@@ -36,9 +36,9 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
         .map(|g| Glyph {
             name: g.name().to_string(),
             unicodes: g.codepoints.iter().collect(),
-            advance: g.width as f32,
-            height: (g.height != 0.0).then_some(g.height as f32),
-            vertical_origin: g.lib.get("public.verticalOrigin").and_then(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64))).map(|v| v as f32),
+            advance: g.width as f64,
+            height: (g.height != 0.0).then_some(g.height as f64),
+            vertical_origin: g.lib.get("public.verticalOrigin").and_then(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64))).map(|v| v as f64),
             contours: contours_in(&g.contours),
             background: background.and_then(|l| l.get_glyph(g.name())).map_or_else(Vec::new, |b| contours_in(&b.contours)),
             layers: named.iter().filter_map(|l| l.get_glyph(g.name()).map(|b| (l.name().to_string(), contours_in(&b.contours)))).collect(),
@@ -52,15 +52,15 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
                     let t = c.transform;
                     Component {
                         base: c.base.to_string(),
-                        transform: [t.x_scale, t.xy_scale, t.yx_scale, t.y_scale, t.x_offset, t.y_offset].map(|v| v as f32),
+                        transform: [t.x_scale, t.xy_scale, t.yx_scale, t.y_scale, t.x_offset, t.y_offset].map(|v| v as f64),
                     }
                 })
                 .collect(),
-            anchors: g.anchors.iter().map(|a| Anchor { name: a.name.as_ref().map_or(String::new(), |n| n.to_string()), x: a.x as f32, y: a.y as f32 }).collect(),
+            anchors: g.anchors.iter().map(|a| Anchor { name: a.name.as_ref().map_or(String::new(), |n| n.to_string()), x: a.x as f64, y: a.y as f64 }).collect(),
             image: g.image.as_ref().and_then(|im| {
                 let data = ufo.images.get(im.file_name())?.ok()?;
                 let t = im.transform;
-                Some(crate::font::GlyphImage { png: data.to_vec(), transform: [t.x_scale, t.xy_scale, t.yx_scale, t.y_scale, t.x_offset, t.y_offset].map(|v| v as f32) })
+                Some(crate::font::GlyphImage { png: data.to_vec(), transform: [t.x_scale, t.xy_scale, t.yx_scale, t.y_scale, t.x_offset, t.y_offset].map(|v| v as f64) })
             }),
             instructions: g.lib.get(crate::hinting::GLYPH_KEY).and_then(|v| crate::hinting::from_glyph_lib(v, g.contours.iter().map(|c| c.points.len()).sum())),
             lib: g.lib.iter().filter(|(k, _)| k.starts_with(ATTR_PREFIX)).map(|(k, v)| (k.clone(), v.clone())).collect(),
@@ -87,7 +87,7 @@ pub(crate) fn load(path: &Path) -> Result<Font, LoadError> {
     let kerning = Kerning::new(
         ufo.kerning
             .iter()
-            .flat_map(|(l, rs)| rs.iter().map(move |(r, v)| ((l.to_string(), r.to_string()), *v as f32)))
+            .flat_map(|(l, rs)| rs.iter().map(move |(r, v)| ((l.to_string(), r.to_string()), *v as f64)))
             .collect(),
         ufo.groups.iter().map(|(g, m)| (g.to_string(), m.iter().map(|n| n.to_string()).collect())).collect(),
     );
@@ -142,7 +142,7 @@ fn glyph_order(ufo: &norad::Font) -> Vec<String> {
 
 fn contours_in(cs: &[norad::Contour]) -> Vec<Contour> {
     cs.iter()
-        .map(|c| Contour { points: c.points.iter().map(|p| Point { x: p.x as f32, y: p.y as f32, typ: from_norad(p.typ), smooth: p.smooth }).collect() })
+        .map(|c| Contour { points: c.points.iter().map(|p| Point { x: p.x as f64, y: p.y as f64, typ: from_norad(p.typ), smooth: p.smooth }).collect() })
         .collect()
 }
 
@@ -413,14 +413,14 @@ pub fn from_glif(text: &str) -> Option<Glyph> {
     Some(Glyph {
         name: g.name().to_string(),
         unicodes: g.codepoints.iter().collect(),
-        advance: g.width as f32,
+        advance: g.width as f64,
         contours: contours_in(&g.contours),
         components: g
             .components
             .iter()
             .map(|c| {
                 let t = c.transform;
-                Component { base: c.base.to_string(), transform: [t.x_scale, t.xy_scale, t.yx_scale, t.y_scale, t.x_offset, t.y_offset].map(|v| v as f32) }
+                Component { base: c.base.to_string(), transform: [t.x_scale, t.xy_scale, t.yx_scale, t.y_scale, t.x_offset, t.y_offset].map(|v| v as f64) }
             })
             .collect(),
         ..Default::default()

@@ -870,7 +870,7 @@ pub fn set_kerning_class(font: &mut Font, lookup: usize, sub: usize, kc: KernCla
     kc.offsets.iter().enumerate().filter(|(_, v)| **v != 0).for_each(|(at, v)| {
         let (g1, g2) = (kern_group(1, &name, at / cols), kern_group(2, &name, at % cols));
         if k.groups().contains_key(&g1) && k.groups().contains_key(&g2) {
-            k.set(&g1, &g2, Some(*v as f32));
+            k.set(&g1, &g2, Some(*v as f64));
         }
     });
     font.lookups[lookup].subtables[sub].kern_class = Some(kc);

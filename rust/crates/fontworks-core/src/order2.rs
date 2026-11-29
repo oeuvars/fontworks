@@ -863,11 +863,6 @@ fn sfd_numbers(cs: &[Contour], flat: &[Vec<usize>]) -> Vec<Numbers> {
         .collect()
 }
 
-/// Outline coordinates as the decimals FontForge read, not their f32 value.
-fn dec(v: f32) -> f64 {
-    v.to_string().parse().unwrap_or(v as f64)
-}
-
 impl Source {
     /// `numbers`: the cubic points' numbers as SFD loading gives them,
     /// none for outlines built in Python or renumbered. Points before a
@@ -881,7 +876,7 @@ impl Source {
         }
         let raw = &c.points;
         let cp_first = closed && raw.len() > 1 && !raw[0].on_curve() && raw[1].on_curve();
-        let at = |p: &Point| [dec(p.x), dec(p.y)];
+        let at = |p: &Point| [p.x, p.y];
         let kind = |i: usize| {
             let p = pts[i];
             if !p.smooth {
@@ -996,7 +991,7 @@ impl Source {
 /// control point when it has one; cubic splines list both controls.
 fn contour_of(o: &Set, order: &[usize], closed: bool, quadratic: bool) -> Contour {
     let mut points = Vec::new();
-    let pt = |p: P, typ: PointType| Point::new(p[0] as f32, p[1] as f32, typ);
+    let pt = |p: P, typ: PointType| Point::new(p[0] as f64, p[1] as f64, typ);
     let curve = if quadratic { PointType::QCurve } else { PointType::Curve };
     let mut prev_off = false;
     for (k, &i) in order.iter().enumerate() {
@@ -1409,7 +1404,7 @@ pub fn convert_font(font: &mut Font, quadratic: bool) {
 mod tests {
     use super::*;
 
-    fn pts(c: &Contour) -> Vec<(f32, f32, bool)> {
+    fn pts(c: &Contour) -> Vec<(f64, f64, bool)> {
         c.points.iter().map(|p| (p.x, p.y, p.on_curve())).collect()
     }
 

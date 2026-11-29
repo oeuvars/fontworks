@@ -366,10 +366,10 @@ pub fn load_mf(path: &Path) -> Result<crate::Font, LoadError> {
 /// A font whose outlines are traced from a strike's pixels.
 fn traced(strike: Strike, path: &Path) -> Result<crate::Font, LoadError> {
     let mut font = crate::bitfonts::to_font(vec![strike.clone()], path)?;
-    let unit = font.metrics.units_per_em / strike.ppem.max(1) as f32;
+    let unit = font.metrics.units_per_em / strike.ppem.max(1) as f64;
     strike.glyphs.iter().for_each(|(name, _, b)| {
         if let Some(i) = font.index_of(name) {
-            let t = [unit, 0.0, 0.0, unit, b.left as f32 * unit, (b.top - b.height() as i32) as f32 * unit];
+            let t = [unit, 0.0, 0.0, unit, b.left as f64 * unit, (b.top - b.height() as i32) as f64 * unit];
             if let Ok(c) = crate::autotrace::trace_rows(&b.rows, t, false) {
                 font.glyphs[i].contours = c;
             }

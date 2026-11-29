@@ -113,7 +113,7 @@ impl Default for PfmInfo {
 /// writes them: typo ascent, descent and line gap, win ascent and descent,
 /// hhea ascent, descent and line gap, the weight class and the vhea line
 /// gap.
-pub type Resolved = [f32; 10];
+pub type Resolved = [f64; 10];
 
 // ------------------------------------------------------------ the font's own values
 
@@ -400,18 +400,18 @@ fn y_bounds(font: &Font) -> (f64, f64) {
 
 /// What tottf.c writes for `p` (already [`effective`]).
 fn resolve(font: &Font, p: &PfmInfo) -> Resolved {
-    let (asc, desc) = (ascent(font) as f32, descent(font) as f32);
+    let (asc, desc) = (ascent(font) as f64, descent(font) as f64);
     let needs_bounds = p.winascent_add || p.windescent_add || p.hheadascent_add || p.hheaddescent_add;
     let (ymin, ymax) = if needs_bounds { y_bounds(font) } else { (0.0, 0.0) };
-    let (ymin, ymax) = (ymin as f32, ymax as f32);
-    let v = |x: i16| x as f32;
+    let (ymin, ymax) = (ymin as f64, ymax as f64);
+    let v = |x: i16| x as f64;
     [
         if p.typoascent_add { asc + v(p.os2_typoascent) } else { v(p.os2_typoascent) },
         if p.typodescent_add { -desc + v(p.os2_typodescent) } else { v(p.os2_typodescent) },
         v(p.os2_typolinegap),
         // usWinAscent and usWinDescent are unsigned 16-bit.
-        (if p.winascent_add { ymax + v(p.os2_winascent) } else { v(p.os2_winascent) }) as i32 as u16 as f32,
-        (if p.windescent_add { -ymin + v(p.os2_windescent) } else { v(p.os2_windescent) }) as i32 as u16 as f32,
+        (if p.winascent_add { ymax + v(p.os2_winascent) } else { v(p.os2_winascent) }) as i32 as u16 as f64,
+        (if p.windescent_add { -ymin + v(p.os2_windescent) } else { v(p.os2_windescent) }) as i32 as u16 as f64,
         if p.hheadascent_add { ymax + v(p.hhead_ascent) } else { v(p.hhead_ascent) },
         if p.hheaddescent_add { ymin + v(p.hhead_descent) } else { v(p.hhead_descent) },
         v(p.linegap),
@@ -439,7 +439,7 @@ pub fn stored(font: &Font) -> bool {
 pub fn state(font: &Font) -> PfmInfo {
     let Some(d) = font.extra.lib.get(LIB_KEY).and_then(Value::as_dictionary) else { return derived(font) };
     let p = PfmInfo::from_dict(d);
-    let snapshot: Option<Vec<f32>> = d.get("resolved").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)).unwrap_or(0.0) as f32).collect());
+    let snapshot: Option<Vec<f64>> = d.get("resolved").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)).unwrap_or(0.0) as f64).collect());
     let snapshot = snapshot.filter(|s| s.len() == 10).unwrap_or_else(|| resolve(font, &effective(font, &p)).to_vec());
     reconcile(font, p, &snapshot)
 }
@@ -455,7 +455,7 @@ pub fn output_state(font: &Font) -> PfmInfo {
     reconcile(font, p, &r)
 }
 
-fn reconcile(font: &Font, mut p: PfmInfo, snapshot: &[f32]) -> PfmInfo {
+fn reconcile(font: &Font, mut p: PfmInfo, snapshot: &[f64]) -> PfmInfo {
     let now = info_values(font);
     let changed: Vec<usize> = (0..10).filter(|&k| now[k].round() != snapshot[k].round() && !(k == 9 && font.info.vhea.is_none())).collect();
     if changed.is_empty() {

@@ -52,7 +52,7 @@ pub(super) enum FileAction {
     Merge,
     Compare,
     /// Toward the other font by this fraction.
-    Interpolate(f32),
+    Interpolate(f64),
 }
 
 /// Commands that take a value typed after their keyword: `scale 120`,
@@ -248,8 +248,8 @@ const COMMANDS: [Command; 58] = [
 
 /// Moves the outline so both sidebearings are equal.
 fn center(_: &Font, g: &mut Glyph) {
-    let xs: Vec<f32> = g.contours.iter().flat_map(|c| c.points.iter().map(|p| p.x)).collect();
-    let (Some(lo), Some(hi)) = (xs.iter().copied().reduce(f32::min), xs.iter().copied().reduce(f32::max)) else { return };
+    let xs: Vec<f64> = g.contours.iter().flat_map(|c| c.points.iter().map(|p| p.x)).collect();
+    let (Some(lo), Some(hi)) = (xs.iter().copied().reduce(f64::min), xs.iter().copied().reduce(f64::max)) else { return };
     let dx = ((g.advance - (hi - lo)) / 2.0 - lo).round();
     ops::transform(g, [1.0, 0.0, 0.0, 1.0, dx, 0.0]);
 }
@@ -440,7 +440,7 @@ impl Workbench {
                     let (r, top) = if caps { ('H', f.info.cap_height) } else { ('n', f.info.x_height) };
                     let Some(reference) = f.index_of_char(r) else { return 0 };
                     let widths = fontworks_core::kerning::auto::width(f, &letters, reference, top);
-                    let bounds: Vec<Option<(f32, f32, f32, f32)>> = widths.iter().map(|(i, _, _)| f.bounds(*i)).collect();
+                    let bounds: Vec<Option<(f64, f64, f64, f64)>> = widths.iter().map(|(i, _, _)| f.bounds(*i)).collect();
                     let n = widths.len();
                     doc.edit_many(|font| {
                         widths.iter().zip(&bounds).for_each(|((i, l, r), b)| {
@@ -528,7 +528,7 @@ impl Workbench {
     }
 
     fn run_arg(&mut self, kind: ArgKind, arg: &str, all: bool, cx: &mut Context<Self>) {
-        let number = arg.replace('−', "-").parse::<f32>();
+        let number = arg.replace('−', "-").parse::<f64>();
         let current = self.current_glyph(cx);
         let glyph_op = |this: &mut Self, cx: &mut Context<Self>, f: &dyn Fn(&mut Glyph, bool) -> Result<(), String>| {
             let result = this.doc.update(cx, |doc, cx| {
@@ -683,7 +683,7 @@ impl Workbench {
                 });
             }
             ArgKind::HStem | ArgKind::VStem => {
-                let v: Vec<f32> = arg.replace('−', "-").split_whitespace().filter_map(|t| t.parse().ok()).collect();
+                let v: Vec<f64> = arg.replace('−', "-").split_whitespace().filter_map(|t| t.parse().ok()).collect();
                 let [at, width] = v[..] else {
                     self.message = Some(("Type a position and a width, as in hstem 0 20".into(), true));
                     return;
@@ -695,7 +695,7 @@ impl Workbench {
                 });
             }
             ArgKind::Italic => {
-                let Ok(angle) = arg.trim().parse::<f32>() else {
+                let Ok(angle) = arg.trim().parse::<f64>() else {
                     self.message = Some(("Type an angle, as in italic 12".into(), true));
                     return;
                 };

@@ -243,7 +243,7 @@ impl Machine<'_> {
     fn line(&mut self, dx: f64, dy: f64) {
         self.mark_point();
         (self.x, self.y) = (trim(self.x + dx), trim(self.y + dy));
-        self.current.push(Point::new(self.x as f32, self.y as f32, PointType::Line));
+        self.current.push(Point::new(self.x as f64, self.y as f64, PointType::Line));
     }
 
     fn curve(&mut self, d: [f64; 6]) {
@@ -254,10 +254,10 @@ impl Machine<'_> {
         (self.x, self.y) = (trim(x2 + d[4]), trim(y2 + d[5]));
         // Controls on their own points make a line (nonextcp, noprevcp).
         if (x1, y1) == (x0, y0) && (x2, y2) == (self.x, self.y) {
-            self.current.push(Point::new(self.x as f32, self.y as f32, PointType::Line));
+            self.current.push(Point::new(self.x as f64, self.y as f64, PointType::Line));
             return;
         }
-        self.current.extend([Point::new(x1 as f32, y1 as f32, PointType::OffCurve), Point::new(x2 as f32, y2 as f32, PointType::OffCurve), Point::new(self.x as f32, self.y as f32, PointType::Curve)]);
+        self.current.extend([Point::new(x1 as f64, y1 as f64, PointType::OffCurve), Point::new(x2 as f64, y2 as f64, PointType::OffCurve), Point::new(self.x as f64, self.y as f64, PointType::Curve)]);
     }
 
     /// A curve to `to` from `from`; controls on their own points make a
@@ -265,13 +265,13 @@ impl Machine<'_> {
     fn curve_to(&mut self, from: Option<(f64, f64)>, c1: (f64, f64), c2: (f64, f64), to: (f64, f64)) {
         self.mark_point();
         if from == Some(c1) && c2 == to {
-            self.current.push(Point::new(to.0 as f32, to.1 as f32, PointType::Line));
+            self.current.push(Point::new(to.0 as f64, to.1 as f64, PointType::Line));
             return;
         }
         self.current.extend([
-            Point::new(c1.0 as f32, c1.1 as f32, PointType::OffCurve),
-            Point::new(c2.0 as f32, c2.1 as f32, PointType::OffCurve),
-            Point::new(to.0 as f32, to.1 as f32, PointType::Curve),
+            Point::new(c1.0 as f64, c1.1 as f64, PointType::OffCurve),
+            Point::new(c2.0 as f64, c2.1 as f64, PointType::OffCurve),
+            Point::new(to.0 as f64, to.1 as f64, PointType::Curve),
         ]);
     }
 
@@ -285,7 +285,7 @@ impl Machine<'_> {
         }
         self.finish(false);
         self.mark_point();
-        self.current.push(Point::new(self.x as f32, self.y as f32, PointType::Move));
+        self.current.push(Point::new(self.x as f64, self.y as f64, PointType::Move));
     }
 
     /// Returns true at `endchar` or `seac`.
@@ -389,7 +389,7 @@ impl Machine<'_> {
                                 self.curve_to(start, p[0], p[1], p[2]);
                                 self.curve_to(Some(p[2]), p[3], p[4], p[5]);
                             } else {
-                                points.iter().skip(1).for_each(|&(x, y)| self.current.push(Point::new(x as f32, y as f32, PointType::Line)));
+                                points.iter().skip(1).for_each(|&(x, y)| self.current.push(Point::new(x as f64, y as f64, PointType::Line)));
                             }
                             self.ps = vec![self.y, self.x];
                         }
@@ -433,7 +433,7 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
             None => rest.trim_start_matches('/').split_whitespace().next()?.to_string(),
         })
     };
-    let numbers = |key: &str| -> Vec<f32> {
+    let numbers = |key: &str| -> Vec<f64> {
         text.find(key).map_or(Vec::new(), |at| {
             let rest = &text[at + key.len()..];
             let open = rest.find(['[', '{']).unwrap_or(0);
@@ -495,7 +495,7 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
             let components = m.seac.map_or(Vec::new(), |(asb, adx, ady, base, accent)| {
                 [(base, 0.0, 0.0), (accent, adx - (asb - lsb), ady)]
                     .into_iter()
-                    .filter_map(|(code, dx, dy)| Some(Component { base: crate::agl::standard_encoding(code)?.to_string(), transform: [1.0, 0.0, 0.0, 1.0, dx as f32, dy as f32] }))
+                    .filter_map(|(code, dx, dy)| Some(Component { base: crate::agl::standard_encoding(code)?.to_string(), transform: [1.0, 0.0, 0.0, 1.0, dx as f64, dy as f64] }))
                     .collect()
             });
             // The width is an int16 in FontForge: C truncates it.
@@ -513,8 +513,8 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
             if let Some(stash) = hint_stash(&h, &v, &masks, &mapping, &on_counts) {
                 lib.insert(format!("{}ffhints", crate::ufo::ATTR_PREFIX), stash);
             }
-            let stems = crate::pshints::Stems { h: h.iter().map(|s| (s.0 as f32, if s.2 { -s.1 as f32 } else { s.1 as f32 })).collect(), v: v.iter().map(|s| (s.0 as f32, if s.2 { -s.1 as f32 } else { s.1 as f32 })).collect() };
-            Glyph { name: name.clone(), unicodes: crate::agl::unicode(name).into_iter().collect(), advance: m.advance.trunc() as f32, contours: cs, components, stems, lib, ..Default::default() }
+            let stems = crate::pshints::Stems { h: h.iter().map(|s| (s.0 as f64, if s.2 { -s.1 as f64 } else { s.1 as f64 })).collect(), v: v.iter().map(|s| (s.0 as f64, if s.2 { -s.1 as f64 } else { s.1 as f64 })).collect() };
+            Glyph { name: name.clone(), unicodes: crate::agl::unicode(name).into_iter().collect(), advance: m.advance.trunc() as f64, contours: cs, components, stems, lib, ..Default::default() }
         })
         .collect();
 

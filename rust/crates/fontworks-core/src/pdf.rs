@@ -401,7 +401,7 @@ fn type3(path: &Path, font: &Obj, resolve: &dyn Fn(&Obj) -> Obj, stream: &dyn Fn
         .map(|n| {
             let (width, path) = stream(&procs[*n]).map_or((0.0, kurbo::BezPath::new()), |(_, content)| run_content(&content));
             let unicode = crate::agl::unicode(n).or_else(|| code_of.get(*n).and_then(|c| char::from_u32(*c)));
-            Glyph { name: n.to_string(), unicodes: unicode.into_iter().collect(), advance: (to_units * kurbo::Point::new(width, 0.0)).x as f32, contours: crate::ops::from_kurbo(&(to_units * path), false), ..Default::default() }
+            Glyph { name: n.to_string(), unicodes: unicode.into_iter().collect(), advance: (to_units * kurbo::Point::new(width, 0.0)).x as f64, contours: crate::ops::from_kurbo(&(to_units * path), false), ..Default::default() }
         })
         .collect();
     let info = Info { family: name.to_string(), postscript_name: name.to_string(), style: "Regular".into(), version: "1.000".into(), units_per_em: 1000.0, typo_ascender: 800.0, typo_descender: -200.0, hhea_ascender: 800.0, hhea_descender: -200.0, win_ascent: 800.0, win_descent: 200.0, x_height: 500.0, cap_height: 700.0, weight_class: 400.0, ..Default::default() };

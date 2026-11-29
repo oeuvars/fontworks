@@ -8,10 +8,10 @@ use crate::font::{Font, Format, Glyph, Source};
 use crate::kerning::Kerning;
 use crate::problems::{Check, Problem, Severity};
 
-fn scaled(other: &Font, upm: f32) -> Font {
+fn scaled(other: &Font, upm: f64) -> Font {
     let k = upm / other.info.units_per_em.max(1.0);
     let mut f = other.clone();
-    if (k - 1.0).abs() > f32::EPSILON {
+    if (k - 1.0).abs() > f64::EPSILON {
         f.glyphs.iter_mut().for_each(|g| {
             crate::ops::transform(g, [k, 0.0, 0.0, k, 0.0, 0.0]);
             g.components.iter_mut().for_each(|c| (c.transform[4], c.transform[5]) = (c.transform[4] * k, c.transform[5] * k));
@@ -42,7 +42,7 @@ pub fn compare(font: &Font, other: &Font) -> Vec<Problem> {
         if !same_shape || a.components.iter().map(|c| &c.base).ne(b.components.iter().map(|c| &c.base)) {
             out.push(problem(Some(&a.name), format!("outline differs: {} points against {}", a.point_count(), b.point_count()), "Contours, point counts or references differ."));
         } else {
-            let moved = a.contours.iter().zip(&b.contours).flat_map(|(c, d)| c.points.iter().zip(&d.points)).map(|(p, q)| (p.x - q.x).hypot(p.y - q.y)).fold(0.0f32, f32::max);
+            let moved = a.contours.iter().zip(&b.contours).flat_map(|(c, d)| c.points.iter().zip(&d.points)).map(|(p, q)| (p.x - q.x).hypot(p.y - q.y)).fold(0.0f64, f64::max);
             if moved > 1.0 {
                 out.push(problem(Some(&a.name), format!("points differ by up to {} units", moved.round()), "Same structure, different positions."));
             }
@@ -65,9 +65,9 @@ pub fn compare(font: &Font, other: &Font) -> Vec<Problem> {
 /// A new font `t` of the way from `font` (0) to `other` (1). Glyphs whose
 /// structure differs, or that only one font has, keep this font's design and
 /// are listed. Kerning pairs missing from one side count as zero.
-pub fn interpolate(font: &Font, other: &Font, t: f32) -> (Font, Vec<String>) {
+pub fn interpolate(font: &Font, other: &Font, t: f64) -> (Font, Vec<String>) {
     let other = scaled(other, font.info.units_per_em);
-    let lerp = |a: f32, b: f32| a + (b - a) * t;
+    let lerp = |a: f64, b: f64| a + (b - a) * t;
     let mut skipped = Vec::new();
     let glyphs: Vec<Glyph> = font
         .glyphs
@@ -90,7 +90,7 @@ pub fn interpolate(font: &Font, other: &Font, t: f32) -> (Font, Vec<String>) {
             g
         })
         .collect();
-    let mut pairs: BTreeMap<(String, String), f32> = BTreeMap::new();
+    let mut pairs: BTreeMap<(String, String), f64> = BTreeMap::new();
     font.kerning.pairs().keys().chain(other.kerning.pairs().keys()).for_each(|k| {
         let (a, b) = (font.kerning.pairs().get(k).copied().unwrap_or(0.0), other.kerning.pairs().get(k).copied().unwrap_or(0.0));
         let v = lerp(a, b).round();

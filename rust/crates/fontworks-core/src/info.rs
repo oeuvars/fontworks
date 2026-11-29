@@ -12,23 +12,23 @@ pub struct Info {
     pub designer: String,
     pub copyright: String,
     pub license: String,
-    pub weight_class: f32,
-    pub units_per_em: f32,
-    pub typo_ascender: f32,
-    pub typo_descender: f32,
-    pub typo_line_gap: f32,
-    pub hhea_ascender: f32,
-    pub hhea_descender: f32,
-    pub hhea_line_gap: f32,
-    pub win_ascent: f32,
-    pub win_descent: f32,
-    pub cap_height: f32,
-    pub x_height: f32,
-    pub italic_angle: f32,
+    pub weight_class: f64,
+    pub units_per_em: f64,
+    pub typo_ascender: f64,
+    pub typo_descender: f64,
+    pub typo_line_gap: f64,
+    pub hhea_ascender: f64,
+    pub hhea_descender: f64,
+    pub hhea_line_gap: f64,
+    pub win_ascent: f64,
+    pub win_descent: f64,
+    pub cap_height: f64,
+    pub x_height: f64,
+    pub italic_angle: f64,
     pub use_typo_metrics: bool,
     /// vhea ascender, descender and line gap; all three set means the font
     /// has vertical metrics, and export writes vhea and vmtx.
-    pub vhea: Option<[f32; 3]>,
+    pub vhea: Option<[f64; 3]>,
     pub ps: crate::pshints::PsHints,
 }
 
@@ -119,7 +119,7 @@ impl Field {
     }
 }
 
-fn num(v: f32) -> String {
+fn num(v: f64) -> String {
     if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
 }
 
@@ -140,7 +140,7 @@ impl Info {
         }
     }
 
-    fn number(&self, f: Field) -> Option<&f32> {
+    fn number(&self, f: Field) -> Option<&f64> {
         Some(match f {
             Field::WeightClass => &self.weight_class,
             Field::UnitsPerEm => &self.units_per_em,
@@ -158,7 +158,7 @@ impl Info {
         })
     }
 
-    fn ps_list(&self, f: Field) -> &Vec<f32> {
+    fn ps_list(&self, f: Field) -> &Vec<f64> {
         match f {
             Field::BlueValues => &self.ps.blue_values,
             Field::OtherBlues => &self.ps.other_blues,
@@ -179,7 +179,7 @@ impl Info {
     /// `−` as well as `-`; the switch accepts on/off, yes/no, true/false.
     pub fn set(&mut self, f: Field, text: &str) -> Result<(), String> {
         let text = text.trim();
-        let parse = || text.replace('−', "-").parse::<f32>().map_err(|_| format!("{} needs a number", f.label()));
+        let parse = || text.replace('−', "-").parse::<f64>().map_err(|_| format!("{} needs a number", f.label()));
         match f {
             Field::Family => self.family = text.to_string(),
             Field::Style => self.style = text.to_string(),
@@ -298,12 +298,12 @@ impl Info {
     }
 
     pub(crate) fn from_ufo(i: &norad::FontInfo) -> Info {
-        let list = |v: &Option<Vec<f64>>| v.as_ref().map_or(Vec::new(), |v| v.iter().map(|x| *x as f32).collect());
-        let upm = i.units_per_em.map_or(1000.0, |u| u.as_f64() as f32);
-        let asc = i.ascender.unwrap_or(upm as f64 * 0.75) as f32;
-        let desc = i.descender.unwrap_or(-(upm as f64) * 0.25) as f32;
-        let typo_asc = i.open_type_os2_typo_ascender.map_or(asc, |v| v as f32);
-        let typo_desc = i.open_type_os2_typo_descender.map_or(desc, |v| v as f32);
+        let list = |v: &Option<Vec<f64>>| v.as_ref().map_or(Vec::new(), |v| v.iter().map(|x| *x as f64).collect());
+        let upm = i.units_per_em.map_or(1000.0, |u| u.as_f64() as f64);
+        let asc = i.ascender.unwrap_or(upm as f64 * 0.75) as f64;
+        let desc = i.descender.unwrap_or(-(upm as f64) * 0.25) as f64;
+        let typo_asc = i.open_type_os2_typo_ascender.map_or(asc, |v| v as f64);
+        let typo_desc = i.open_type_os2_typo_descender.map_or(desc, |v| v as f64);
         Info {
             family: i.family_name.clone().unwrap_or_default(),
             style: i.style_name.clone().unwrap_or_else(|| "Regular".into()),
@@ -312,22 +312,22 @@ impl Info {
             designer: i.open_type_name_designer.clone().unwrap_or_default(),
             copyright: i.copyright.clone().unwrap_or_default(),
             license: i.open_type_name_license.clone().unwrap_or_default(),
-            weight_class: i.open_type_os2_weight_class.unwrap_or(400) as f32,
+            weight_class: i.open_type_os2_weight_class.unwrap_or(400) as f64,
             units_per_em: upm,
             typo_ascender: typo_asc,
             typo_descender: typo_desc,
-            typo_line_gap: i.open_type_os2_typo_line_gap.map_or(upm * 0.2, |v| v as f32),
-            hhea_ascender: i.open_type_hhea_ascender.map_or(typo_asc, |v| v as f32),
-            hhea_descender: i.open_type_hhea_descender.map_or(typo_desc, |v| v as f32),
-            hhea_line_gap: i.open_type_hhea_line_gap.map_or(0.0, |v| v as f32),
-            win_ascent: i.open_type_os2_win_ascent.map_or(typo_asc, |v| v as f32),
-            win_descent: i.open_type_os2_win_descent.map_or(-typo_desc, |v| v as f32),
-            cap_height: i.cap_height.unwrap_or(upm as f64 * 0.7) as f32,
-            x_height: i.x_height.unwrap_or(upm as f64 * 0.5) as f32,
-            italic_angle: i.italic_angle.unwrap_or(0.0) as f32,
+            typo_line_gap: i.open_type_os2_typo_line_gap.map_or(upm * 0.2, |v| v as f64),
+            hhea_ascender: i.open_type_hhea_ascender.map_or(typo_asc, |v| v as f64),
+            hhea_descender: i.open_type_hhea_descender.map_or(typo_desc, |v| v as f64),
+            hhea_line_gap: i.open_type_hhea_line_gap.map_or(0.0, |v| v as f64),
+            win_ascent: i.open_type_os2_win_ascent.map_or(typo_asc, |v| v as f64),
+            win_descent: i.open_type_os2_win_descent.map_or(-typo_desc, |v| v as f64),
+            cap_height: i.cap_height.unwrap_or(upm as f64 * 0.7) as f64,
+            x_height: i.x_height.unwrap_or(upm as f64 * 0.5) as f64,
+            italic_angle: i.italic_angle.unwrap_or(0.0) as f64,
             use_typo_metrics: i.open_type_os2_selection.as_ref().is_some_and(|s| s.contains(&7)),
             vhea: match (i.open_type_vhea_vert_typo_ascender, i.open_type_vhea_vert_typo_descender, i.open_type_vhea_vert_typo_line_gap) {
-                (Some(a), Some(d), Some(g)) => Some([a as f32, d as f32, g as f32]),
+                (Some(a), Some(d), Some(g)) => Some([a as f64, d as f64, g as f64]),
                 _ => None,
             },
             ps: crate::pshints::PsHints {
@@ -373,7 +373,7 @@ impl Info {
         i.open_type_os2_selection = Some(sel);
         let [a, d, g] = self.vhea.map_or([None; 3], |v| v.map(|x| Some(x.round() as i32)));
         (i.open_type_vhea_vert_typo_ascender, i.open_type_vhea_vert_typo_descender, i.open_type_vhea_vert_typo_line_gap) = (a, d, g);
-        let list = |v: &[f32]| (!v.is_empty()).then(|| v.iter().map(|x| *x as f64).collect());
+        let list = |v: &[f64]| (!v.is_empty()).then(|| v.iter().map(|x| *x as f64).collect());
         i.postscript_blue_values = list(&self.ps.blue_values);
         i.postscript_other_blues = list(&self.ps.other_blues);
         i.postscript_stem_snap_h = list(&self.ps.stem_snap_h);

@@ -13,7 +13,7 @@ enum Change {
     Glyph { index: usize, before: Glyph, after: Glyph },
     /// A kerning pair under its stored keys; `None` means no pair.
     /// `vertical` picks the vertical kerning.
-    Kern { vertical: bool, left: String, right: String, before: Option<f32>, after: Option<f32> },
+    Kern { vertical: bool, left: String, right: String, before: Option<f64>, after: Option<f64> },
     Info { before: Box<Info>, after: Box<Info> },
     Features { before: String, after: String },
     /// MATH constants and BASE baselines.
@@ -106,12 +106,12 @@ impl Document {
 
     /// Sets the pair stored under `left`/`right` (glyph or group names) as
     /// one undo step; `None` removes it.
-    pub fn set_kerning(&mut self, left: &str, right: &str, value: Option<f32>) {
+    pub fn set_kerning(&mut self, left: &str, right: &str, value: Option<f64>) {
         self.set_kerning_on(false, left, right, value);
     }
 
     /// `set_kerning` for the horizontal (`false`) or vertical kerning.
-    pub fn set_kerning_on(&mut self, vertical: bool, left: &str, right: &str, value: Option<f32>) {
+    pub fn set_kerning_on(&mut self, vertical: bool, left: &str, right: &str, value: Option<f64>) {
         self.end();
         let kerning = if vertical { &mut self.font.vkerning } else { &mut self.font.kerning };
         let before = kerning.get(left, right);
@@ -125,7 +125,7 @@ impl Document {
     /// Moves a glyph's outline and components sideways and changes its
     /// advance, so the left sidebearing grows by `left` units and the right
     /// one by `right`.
-    pub fn adjust_sidebearings(&mut self, index: usize, left: f32, right: f32) {
+    pub fn adjust_sidebearings(&mut self, index: usize, left: f64, right: f64) {
         self.edit(index, |g| {
             g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| p.x += left);
             g.components.iter_mut().for_each(|c| c.transform[4] += left);
@@ -422,7 +422,7 @@ mod tests {
         dir
     }
 
-    fn move_point(doc: &mut Document, name: &str, dx: f32) -> (f32, f32) {
+    fn move_point(doc: &mut Document, name: &str, dx: f64) -> (f64, f64) {
         let i = doc.font.index_of(name).unwrap();
         doc.begin(i);
         let p = &mut doc.glyph_mut(i).contours[0].points[0];

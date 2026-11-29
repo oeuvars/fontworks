@@ -39,12 +39,12 @@ pub(super) fn paint_rows(doc: Entity<Document>, rows: Vec<Row>, labels: Vec<(Str
         {
             let font = &doc.read(cx).font;
             rows.iter().for_each(|row| {
-                let scale = row.em / font.metrics.units_per_em;
+                let scale = row.em / font.metrics.units_per_em as f32;
                 let base = bounds.origin.y + px(row.baseline);
                 row.glyphs.iter().filter(|p| p.glyph < font.glyphs.len()).for_each(|p| {
-                    let left = bounds.origin.x + px(row.x + p.x * scale);
-                    let y = base - px(p.y * scale);
-                    fill(&font.outline(p.glyph), |gx, gy| point(left + px(gx * scale), y - px(gy * scale)), theme::ink(), window);
+                    let left = bounds.origin.x + px(row.x + p.x as f32 * scale);
+                    let y = base - px(p.y as f32 * scale);
+                    fill(&font.outline(p.glyph), |gx, gy| point(left + px(gx as f32 * scale), y - px(gy as f32 * scale)), theme::ink(), window);
                 });
             });
         }
@@ -58,11 +58,11 @@ pub(super) fn paint_rows(doc: Entity<Document>, rows: Vec<Row>, labels: Vec<(Str
 /// Breaks text into shaped lines no wider than `width` pixels.
 pub(super) fn wrap(shaper: &Shaper, text: &str, em: f32, upm: f32, width: f32, feats: &[(&str, bool)]) -> Vec<Vec<Placed>> {
     let scale = em / upm;
-    let space = shaper.shape(" ", feats).1 * scale;
+    let space = shaper.shape(" ", feats).1 as f32 * scale;
     let mut lines: Vec<String> = Vec::new();
     let mut used = 0.0;
     text.split(' ').for_each(|word| {
-        let w = shaper.shape(word, feats).1 * scale;
+        let w = shaper.shape(word, feats).1 as f32 * scale;
         match lines.last_mut() {
             Some(line) if used + space + w <= width => {
                 line.push(' ');
@@ -121,7 +121,7 @@ impl Workbench {
 
     pub(super) fn preview_screen(&mut self, window: &gpui::Window, cx: &Context<Self>) -> AnyElement {
         let shaper = self.shaper(cx);
-        let upm = self.doc.read(cx).font.info.units_per_em;
+        let upm = self.doc.read(cx).font.info.units_per_em as f32;
         let (name, texts) = PROOFS[self.proof];
         let width = f32::from(window.viewport_size().width) - 200.0 - 24.0 - 330.0 - 80.0 - 44.0;
         let ot = self.ot.clone();

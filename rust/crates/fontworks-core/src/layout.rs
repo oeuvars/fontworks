@@ -191,7 +191,7 @@ pub fn summarize(font: &FontRef) -> Vec<FeatureSummary> {
 fn quadratic_path(els: &[PathEl]) -> kurbo::BezPath {
     let mut path = kurbo::BezPath::new();
     let mut last = kurbo::Point::ZERO;
-    let p = |x: f32, y: f32| kurbo::Point::new(x as f64, y as f64);
+    let p = |x: f64, y: f64| kurbo::Point::new(x as f64, y as f64);
     els.iter().for_each(|el| match *el {
         PathEl::MoveTo(x, y) => {
             last = p(x, y);
@@ -285,8 +285,8 @@ pub fn preview_font(font: &Font) -> Result<Vec<u8>, String> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placed {
     pub glyph: usize,
-    pub x: f32,
-    pub y: f32,
+    pub x: f64,
+    pub y: f64,
 }
 
 /// A built preview font ready to shape text.
@@ -301,7 +301,7 @@ impl Shaper {
 
     /// Shapes `text` with features given as `("liga", false)` switches.
     /// Returns the placed glyphs and the run's advance.
-    pub fn shape(&self, text: &str, features: &[(&str, bool)]) -> (Vec<Placed>, f32) {
+    pub fn shape(&self, text: &str, features: &[(&str, bool)]) -> (Vec<Placed>, f64) {
         let shaper = harfrust::ShaperFont::new(&self.font);
         let mut buffer = harfrust::Buffer::new();
         buffer.push_str(text);
@@ -317,8 +317,8 @@ impl Shaper {
             .iter()
             .zip(buffer.glyph_positions())
             .map(|(info, pos)| {
-                let p = Placed { glyph: info.glyph_id as usize, x: x + pos.x_offset as f32, y: pos.y_offset as f32 };
-                x += pos.x_advance as f32;
+                let p = Placed { glyph: info.glyph_id as usize, x: x + pos.x_offset as f64, y: pos.y_offset as f64 };
+                x += pos.x_advance as f64;
                 p
             })
             .collect();

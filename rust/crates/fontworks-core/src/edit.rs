@@ -20,7 +20,7 @@ fn next(n: usize, i: usize) -> usize {
 /// Moves the selected points. Handles of a moved on-curve point travel with
 /// it; moving one handle of a smooth point turns the opposite handle to stay
 /// collinear, keeping its length.
-pub fn move_points(glyph: &mut Glyph, sel: &Selection, dx: f32, dy: f32) {
+pub fn move_points(glyph: &mut Glyph, sel: &Selection, dx: f64, dy: f64) {
     let mut moved: BTreeSet<(usize, usize)> = BTreeSet::new();
     sel.iter().filter(|(c, p)| glyph.contours.get(*c).is_some_and(|k| *p < k.points.len())).for_each(|&(ci, pi)| {
         let c = &glyph.contours[ci];
@@ -215,12 +215,12 @@ fn segments(c: &Contour) -> Vec<Segment> {
         .collect()
 }
 
-fn lerp(a: (f32, f32), b: (f32, f32), t: f32) -> (f32, f32) {
+fn lerp(a: (f64, f64), b: (f64, f64), t: f64) -> (f64, f64) {
     (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
 }
 
 /// Point on a segment at `t`, for nearest-point search.
-fn eval(pts: &[(f32, f32)], t: f32) -> (f32, f32) {
+fn eval(pts: &[(f64, f64)], t: f64) -> (f64, f64) {
     match pts.len() {
         2 => lerp(pts[0], pts[1], t),
         3 => lerp(lerp(pts[0], pts[1], t), lerp(pts[1], pts[2], t), t),
@@ -269,15 +269,15 @@ fn explicit_quads(c: &mut Contour) {
 
 /// The nearest outline position to `(x, y)` within `tolerance` font units:
 /// `(contour, segment, t)`.
-pub fn nearest_segment(glyph: &Glyph, x: f32, y: f32, tolerance: f32) -> Option<(usize, usize, f32)> {
-    let mut best: Option<(usize, usize, f32, f32)> = None;
+pub fn nearest_segment(glyph: &Glyph, x: f64, y: f64, tolerance: f64) -> Option<(usize, usize, f64)> {
+    let mut best: Option<(usize, usize, f64, f64)> = None;
     glyph.contours.iter().enumerate().for_each(|(ci, c)| {
         let mut c = c.clone();
         explicit_quads(&mut c);
         segments(&c).iter().enumerate().for_each(|(si, s)| {
-            let pts: Vec<(f32, f32)> = s.idx.iter().map(|&i| (c.points[i].x, c.points[i].y)).collect();
+            let pts: Vec<(f64, f64)> = s.idx.iter().map(|&i| (c.points[i].x, c.points[i].y)).collect();
             (0..=64).for_each(|k| {
-                let t = k as f32 / 64.0;
+                let t = k as f64 / 64.0;
                 let (px, py) = eval(&pts, t);
                 let d = (px - x).hypot(py - y);
                 if best.is_none_or(|b| d < b.3) {
@@ -292,12 +292,12 @@ pub fn nearest_segment(glyph: &Glyph, x: f32, y: f32, tolerance: f32) -> Option<
 /// Inserts an on-curve point on segment `seg` of contour `ci` at `t`,
 /// splitting the curve so the outline keeps its shape. Returns the new
 /// point's index.
-pub fn insert_point(glyph: &mut Glyph, ci: usize, seg: usize, t: f32) -> Option<usize> {
+pub fn insert_point(glyph: &mut Glyph, ci: usize, seg: usize, t: f64) -> Option<usize> {
     let c = glyph.contours.get_mut(ci)?;
     explicit_quads(c);
     let s = segments(c).into_iter().nth(seg)?;
-    let pts: Vec<(f32, f32)> = s.idx.iter().map(|&i| (c.points[i].x, c.points[i].y)).collect();
-    let mk = |(x, y): (f32, f32), typ| Point { x: x.round(), y: y.round(), typ, smooth: false };
+    let pts: Vec<(f64, f64)> = s.idx.iter().map(|&i| (c.points[i].x, c.points[i].y)).collect();
+    let mk = |(x, y): (f64, f64), typ| Point { x: x.round(), y: y.round(), typ, smooth: false };
     let end = *s.idx.last().unwrap();
     let new_points: Vec<Point> = match pts.len() {
         2 => vec![mk(lerp(pts[0], pts[1], t), PointType::Line)],
@@ -347,10 +347,10 @@ pub fn insert_point(glyph: &mut Glyph, ci: usize, seg: usize, t: f32) -> Option<
 }
 
 /// The first crossing found, as `(contour, segment, t)` on one side.
-fn first_crossing(glyph: &Glyph) -> Option<(usize, usize, f32)> {
+fn first_crossing(glyph: &Glyph) -> Option<(usize, usize, f64)> {
     const STEPS: usize = 24;
     // Each segment as a polyline with its parameter at every vertex.
-    let polys: Vec<(usize, usize, usize, Vec<(f32, f32)>)> = glyph
+    let polys: Vec<(usize, usize, usize, Vec<(f64, f64)>)> = glyph
         .contours
         .iter()
         .enumerate()
@@ -362,13 +362,13 @@ fn first_crossing(glyph: &Glyph) -> Option<(usize, usize, f32)> {
             segs.into_iter()
                 .enumerate()
                 .map(|(si, s)| {
-                    let pts: Vec<(f32, f32)> = s.idx.iter().map(|&i| (c.points[i].x, c.points[i].y)).collect();
-                    (ci, si, count, (0..=STEPS).map(|k| eval(&pts, k as f32 / STEPS as f32)).collect())
+                    let pts: Vec<(f64, f64)> = s.idx.iter().map(|&i| (c.points[i].x, c.points[i].y)).collect();
+                    (ci, si, count, (0..=STEPS).map(|k| eval(&pts, k as f64 / STEPS as f64)).collect())
                 })
                 .collect::<Vec<_>>()
         })
         .collect();
-    let cross = |a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)| -> Option<(f32, f32)> {
+    let cross = |a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)| -> Option<(f64, f64)> {
         let den = (b.0 - a.0) * (d.1 - c.1) - (b.1 - a.1) * (d.0 - c.0);
         if den.abs() < 1e-9 {
             return None;
@@ -387,7 +387,7 @@ fn first_crossing(glyph: &Glyph) -> Option<(usize, usize, f32)> {
             (0..STEPS).for_each(|a| {
                 (0..STEPS).for_each(|b| {
                     if let Some((u, v)) = cross(p[a], p[a + 1], q[b], q[b + 1]) {
-                        let (t1, t2) = ((a as f32 + u) / STEPS as f32, (b as f32 + v) / STEPS as f32);
+                        let (t1, t2) = ((a as f64 + u) / STEPS as f64, (b as f64 + v) / STEPS as f64);
                         if hit.is_none() {
                             hit = [(*ci, *si, t1), (*cj, *sj, t2)].into_iter().find(|h| h.2 > 0.01 && h.2 < 0.99);
                         }
@@ -408,7 +408,7 @@ pub fn find_intersections(glyph: &mut Glyph) -> usize {
 }
 
 /// Adds a closed rectangle from two corners.
-pub fn add_rectangle(glyph: &mut Glyph, (x0, y0): (f32, f32), (x1, y1): (f32, f32), quadratic: bool) {
+pub fn add_rectangle(glyph: &mut Glyph, (x0, y0): (f64, f64), (x1, y1): (f64, f64), quadratic: bool) {
     let (l, r, b, t) = (x0.min(x1).round(), x0.max(x1).round(), y0.min(y1).round(), y0.max(y1).round());
     // PostScript outer contours run counter-clockwise, TrueType clockwise.
     let corners = if quadratic { [(l, b), (l, t), (r, t), (r, b)] } else { [(l, b), (r, b), (r, t), (l, t)] };
@@ -416,17 +416,17 @@ pub fn add_rectangle(glyph: &mut Glyph, (x0, y0): (f32, f32), (x1, y1): (f32, f3
 }
 
 /// Adds a closed ellipse inscribed in the box between two corners.
-pub fn add_ellipse(glyph: &mut Glyph, (x0, y0): (f32, f32), (x1, y1): (f32, f32), quadratic: bool) {
+pub fn add_ellipse(glyph: &mut Glyph, (x0, y0): (f64, f64), (x1, y1): (f64, f64), quadratic: bool) {
     let (cx, cy, rx, ry) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0).abs() / 2.0, (y1 - y0).abs() / 2.0);
-    let pt = |x: f32, y: f32, typ| Point { x: x.round(), y: y.round(), typ, smooth: typ != PointType::OffCurve };
+    let pt = |x: f64, y: f64, typ| Point { x: x.round(), y: y.round(), typ, smooth: typ != PointType::OffCurve };
     let points = if quadratic {
         // Eight control points at 22.5° steps around a slightly larger
         // octagon; their implied midpoints sit on the ellipse.
-        let k = 1.0 / (std::f32::consts::PI / 8.0).cos();
+        let k = 1.0 / (std::f64::consts::PI / 8.0).cos();
         (0..8)
             .rev()
             .map(|i| {
-                let a = std::f32::consts::PI / 8.0 + i as f32 * std::f32::consts::PI / 4.0;
+                let a = std::f64::consts::PI / 8.0 + i as f64 * std::f64::consts::PI / 4.0;
                 pt(cx + rx * k * a.cos(), cy + ry * k * a.sin(), PointType::OffCurve)
             })
             .collect()
@@ -454,7 +454,7 @@ pub fn add_ellipse(glyph: &mut Glyph, (x0, y0): (f32, f32), (x1, y1): (f32, f32)
 /// Pen tool: adds an on-curve point at `at` to the open contour being drawn,
 /// or starts one. `handle` is the drag vector for a curve point; the incoming
 /// curve gets a mirrored control. Returns `(contour, point)` of the new point.
-pub fn pen_add(glyph: &mut Glyph, drawing: Option<usize>, at: (f32, f32), handle: Option<(f32, f32)>, quadratic: bool) -> (usize, usize) {
+pub fn pen_add(glyph: &mut Glyph, drawing: Option<usize>, at: (f64, f64), handle: Option<(f64, f64)>, quadratic: bool) -> (usize, usize) {
     let (x, y) = (at.0.round(), at.1.round());
     let Some(ci) = drawing.filter(|&c| c < glyph.contours.len()) else {
         glyph.contours.push(Contour { points: vec![Point::new(x, y, PointType::Move)] });

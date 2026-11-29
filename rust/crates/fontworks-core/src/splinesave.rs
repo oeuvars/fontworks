@@ -22,11 +22,6 @@ pub(crate) type HintMask = [u8; 12];
 const HNT_MAX: usize = 96;
 const NO_SUBR: i32 = 0x7fff;
 
-/// An f32 coordinate as the double FontForge parsed from the same text.
-pub(crate) fn widen(v: f32) -> f64 {
-    if v.fract() == 0.0 { v as f64 } else { v.to_string().parse().unwrap_or(v as f64) }
-}
-
 // ------------------------------------------------------------ the model
 
 /// A SplinePoint: its control points, hint mask and flex marks.
@@ -406,7 +401,7 @@ pub fn stash_sfd(glyph: &mut Glyph, block: &[&str], fore: &[&str]) {
 /// when they still describe its stems and contours, else its stems sorted,
 /// negative widths standing for ghosts.
 fn glyph_hints(g: &Glyph) -> (Vec<Stem>, Vec<Stem>, Vec<HintMask>, Vec<(usize, usize, HintMask)>) {
-    let from_stems = |l: &[(f32, f32)]| -> Vec<Stem> { l.iter().map(|&(a, w)| Stem { start: widen(a), width: widen(w.abs()), ghost: w < 0.0, r#where: Vec::new(), hasconflicts: false }).collect() };
+    let from_stems = |l: &[(f64, f64)]| -> Vec<Stem> { l.iter().map(|&(a, w)| Stem { start: a, width: (w.abs()), ghost: w < 0.0, r#where: Vec::new(), hasconflicts: false }).collect() };
     let fallback = (from_stems(&g.stems.h), from_stems(&g.stems.v), Vec::new(), Vec::new());
     let Some(d) = g.lib.get(&format!("{}{STASH}", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_dictionary) else { return fallback };
     let num = |v: &plist::Value| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)).unwrap_or(0.0);
@@ -425,7 +420,7 @@ fn glyph_hints(g: &Glyph) -> (Vec<Stem>, Vec<Stem>, Vec<HintMask>, Vec<(usize, u
     // The model's form of the stored lists: ghosts negative, sorted, deduped.
     let modelled = |l: &[Stem]| {
         let mut s = crate::pshints::Stems::default();
-        l.iter().for_each(|x| s.add(true, x.start as f32, if x.ghost { -(x.width as f32) } else { x.width as f32 }));
+        l.iter().for_each(|x| s.add(true, x.start as f64, if x.ghost { -(x.width as f64) } else { x.width as f64 }));
         s.h
     };
     if modelled(&h) != g.stems.h || modelled(&v) != g.stems.v {
@@ -457,7 +452,7 @@ fn splineset(c: &Contour, order2: bool) -> Option<Ss> {
     let closed = c.is_closed();
     let n = pts.len();
     let order: Vec<usize> = if closed { (0..n).map(|k| (start + k) % n).collect() } else { (start..n).collect() };
-    let w = |p: &crate::outline::Point| [widen(p.x), widen(p.y)];
+    let w = |p: &crate::outline::Point| [p.x, p.y];
     let mut out: Vec<Sp> = Vec::new();
     let mut offs: Vec<P> = Vec::new();
     // One quadratic piece: kept as order 2 in a quadratic font, raised to
@@ -533,7 +528,7 @@ pub(crate) fn build(font: &Font) -> Vec<Sc> {
                     pt.hintmask = Some(m);
                 }
             });
-            let refs = g.components.iter().filter_map(|c| Some(Ref { sc: font.index_of(&c.base)?, transform: c.transform.map(widen), splines: Vec::new() })).collect();
+            let refs = g.components.iter().filter_map(|c| Some(Ref { sc: font.index_of(&c.base)?, transform: c.transform, splines: Vec::new() })).collect();
             Sc {
                 name: g.name.clone(),
                 unicode: g.unicode().map_or(-1, |c| c as i32),

@@ -7,8 +7,8 @@ use std::sync::{Mutex, OnceLock};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
     pub theme: usize,
-    pub step: f32,
-    pub shift_step: f32,
+    pub step: f64,
+    pub shift_step: f64,
     pub dimensions: bool,
     pub recent: Vec<PathBuf>,
 }

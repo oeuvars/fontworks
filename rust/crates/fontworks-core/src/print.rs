@@ -15,26 +15,26 @@
 use crate::font::Font;
 use crate::outline::PathEl;
 
-const PAGE: (f32, f32) = (612.0, 792.0);
+const PAGE: (f64, f64) = (612.0, 792.0);
 /// FontForge's multi-size point sizes.
-pub const POINT_SIZES: [f32; 24] = [72.0, 48.0, 36.0, 24.0, 20.0, 18.0, 16.0, 15.0, 14.0, 13.0, 12.0, 11.0, 10.0, 9.0, 8.0, 7.5, 7.0, 6.5, 6.0, 5.5, 5.0, 4.5, 4.2, 4.0];
+pub const POINT_SIZES: [f64; 24] = [72.0, 48.0, 36.0, 24.0, 20.0, 18.0, 16.0, 15.0, 14.0, 13.0, 12.0, 11.0, 10.0, 9.0, 8.0, 7.5, 7.0, 6.5, 6.0, 5.5, 5.0, 4.5, 4.2, 4.0];
 
 /// What to print.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sheet {
-    FontDisplay { size: f32 },
+    FontDisplay { size: f64 },
     Glyphs(Vec<String>),
     MultiSize(Vec<String>),
-    Sample { text: String, sizes: Vec<f32> },
+    Sample { text: String, sizes: Vec<f64> },
 }
 
 /// One drawing operation on a page, in points from the bottom left.
 #[derive(Clone, Debug, PartialEq)]
 enum Op {
     /// A glyph outline at (x, y) scaled by `scale` points per unit.
-    Glyph { index: usize, x: f32, y: f32, scale: f32 },
-    Text { text: String, x: f32, y: f32, size: f32 },
-    Line { from: (f32, f32), to: (f32, f32) },
+    Glyph { index: usize, x: f64, y: f64, scale: f64 },
+    Text { text: String, x: f64, y: f64, size: f64 },
+    Line { from: (f64, f64), to: (f64, f64) },
 }
 
 /// Lays a sheet out into pages of operations.
@@ -54,12 +54,12 @@ fn pages(font: &Font, sheet: &Sheet) -> Vec<Vec<Op>> {
             (0..lines).collect::<Vec<_>>().chunks(per_page).for_each(|chunk| {
                 let mut ops = vec![title(format!("Font Display for {full}"))];
                 chunk.iter().enumerate().for_each(|(row, &line)| {
-                    let y = PAGE.1 - 120.0 - (row as f32 + 1.0) * line_h;
+                    let y = PAGE.1 - 120.0 - (row as f64 + 1.0) * line_h;
                     let start = line * per_line;
                     let code = font.glyphs[start].unicode().map_or(format!("{start}"), |c| format!("{:04X}", c as u32));
                     ops.push(Op::Text { text: code, x: 40.0, y, size: 8.0 });
                     (start..(start + per_line).min(font.glyphs.len())).enumerate().for_each(|(k, i)| {
-                        ops.push(Op::Glyph { index: i, x: 80.0 + k as f32 * (size + hspace), y, scale: size / upm });
+                        ops.push(Op::Glyph { index: i, x: 80.0 + k as f64 * (size + hspace), y, scale: size / upm });
                     });
                 });
                 pages.push(ops);
@@ -138,15 +138,15 @@ fn pages(font: &Font, sheet: &Sheet) -> Vec<Vec<Op>> {
     pages
 }
 
-fn n(v: f32) -> String {
+fn n(v: f64) -> String {
     let r = (v * 100.0).round() / 100.0;
     if r.fract() == 0.0 { format!("{}", r as i64) } else { format!("{r}") }
 }
 
 /// Path operators for a glyph in PDF (`m l c h`) or PostScript
 /// (`moveto lineto curveto closepath`) form.
-fn glyph_path(font: &Font, index: usize, x: f32, y: f32, s: f32, pdf: bool) -> String {
-    let p = |a: f32, b: f32| format!("{} {}", n(x + a * s), n(y + b * s));
+fn glyph_path(font: &Font, index: usize, x: f64, y: f64, s: f64, pdf: bool) -> String {
+    let p = |a: f64, b: f64| format!("{} {}", n(x + a * s), n(y + b * s));
     let (m, l, c, h) = if pdf { ("m", "l", "c", "h") } else { ("moveto", "lineto", "curveto", "closepath") };
     let mut cur = (0.0, 0.0);
     let mut out = String::new();
@@ -263,7 +263,7 @@ mod tests {
         // Kerning moves the V of "AV" left (Times New Roman kerns it).
         let times = crate::open("/System/Library/Fonts/Supplemental/Times New Roman.ttf").unwrap();
         let sample = pages(&times, &Sheet::Sample { text: "AV".into(), sizes: vec![72.0] });
-        let xs: Vec<f32> = sample[0].iter().filter_map(|o| if let Op::Glyph { x, .. } = o { Some(*x) } else { None }).collect();
+        let xs: Vec<f64> = sample[0].iter().filter_map(|o| if let Op::Glyph { x, .. } = o { Some(*x) } else { None }).collect();
         let a = times.glyph("A").unwrap();
         assert!(xs[1] - xs[0] < a.advance * 72.0 / times.metrics.units_per_em, "kerned");
         let p = pdf(&georgia, &Sheet::FontDisplay { size: 18.0 });

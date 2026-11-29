@@ -554,7 +554,7 @@ fn name_keyed(font: &Font, mut scs: Vec<Sc>, order: Vec<Option<usize>>, round: b
         dict_int(&mut top, 1);
         op(&mut top, ESC | 1);
     }
-    let italic = ss::widen(info.italic_angle);
+    let italic = info.italic_angle;
     if italic != 0.0 {
         dict_real(&mut top, italic);
         op(&mut top, ESC | 2);
@@ -970,7 +970,7 @@ fn otf_with(font: &Font, keep_all: bool, prune: bool) -> Result<Vec<u8>, String>
         .iter()
         .map(|g| match g {
             Some(g) => font.glyphs[*g].clone(),
-            None => crate::font::Glyph { name: ".notdef".into(), advance: notdef_width as f32, ..Default::default() },
+            None => crate::font::Glyph { name: ".notdef".into(), advance: notdef_width as f64, ..Default::default() },
         })
         .collect();
     // fontc keeps one glyph per name; a repeated name gets a suffix there.

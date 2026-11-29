@@ -30,7 +30,7 @@ fn encrypt(plain: &[u8], key: u16) -> Vec<u8> {
 }
 
 /// A Type 1 charstring number; fractions as `a b div`.
-fn num(out: &mut Vec<u8>, v: f32) {
+fn num(out: &mut Vec<u8>, v: f64) {
     let r = v.round();
     if (v - r).abs() > 0.004 {
         int(out, (v * 100.0).round() as i32);
@@ -60,12 +60,12 @@ fn int(out: &mut Vec<u8>, i: i32) {
 }
 
 /// One glyph's Type 1 charstring (unencrypted).
-fn charstring(outline: &[PathEl], advance: f32, stems: &crate::pshints::Stems) -> Vec<u8> {
+fn charstring(outline: &[PathEl], advance: f64, stems: &crate::pshints::Stems) -> Vec<u8> {
     let mut out = Vec::new();
     num(&mut out, 0.0);
     num(&mut out, advance);
     out.push(13);
-    let fits = |l: &[(f32, f32)]| l.windows(2).all(|w| w[0].0 + w[0].1.max(0.0) <= w[1].0);
+    let fits = |l: &[(f64, f64)]| l.windows(2).all(|w| w[0].0 + w[0].1.max(0.0) <= w[1].0);
     if fits(&stems.h) && fits(&stems.v) {
         stems.h.iter().for_each(|&(a, w)| {
             num(&mut out, a);
@@ -78,9 +78,9 @@ fn charstring(outline: &[PathEl], advance: f32, stems: &crate::pshints::Stems) -
             out.push(3);
         });
     }
-    let mut pen = (0.0f32, 0.0f32);
+    let mut pen = (0.0f64, 0.0f64);
     let mut open = false;
-    let rel = |pen: &mut (f32, f32), out: &mut Vec<u8>, pts: &[(f32, f32)], op: u8| {
+    let rel = |pen: &mut (f64, f64), out: &mut Vec<u8>, pts: &[(f64, f64)], op: u8| {
         pts.iter().for_each(|&(px, py)| {
             num(out, px - pen.0);
             num(out, py - pen.1);
@@ -122,7 +122,7 @@ fn ps_str(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii() && !c.is_ascii_control()).map(|c| if matches!(c, '(' | ')' | '\\') { format!("\\{:03o}", c as u32) } else { c.to_string() }).collect()
 }
 
-fn fmt(v: f32) -> String {
+fn fmt(v: f64) -> String {
     let r = (v * 100000.0).round() / 100000.0;
     if r.fract() == 0.0 { format!("{}", r as i64) } else { format!("{r}") }
 }
@@ -133,7 +133,7 @@ fn ps_name(font: &Font) -> String {
 }
 
 fn bbox(font: &Font) -> [i32; 4] {
-    let b = (0..font.glyphs.len()).filter_map(|i| font.bounds(i)).fold(None::<(f32, f32, f32, f32)>, |a, b| Some(a.map_or(b, |a| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))))).unwrap_or_default();
+    let b = (0..font.glyphs.len()).filter_map(|i| font.bounds(i)).fold(None::<(f64, f64, f64, f64)>, |a, b| Some(a.map_or(b, |a| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))))).unwrap_or_default();
     [b.0.floor() as i32, b.1.floor() as i32, b.2.ceil() as i32, b.3.ceil() as i32]
 }
 
@@ -184,7 +184,7 @@ fn font_info(font: &Font) -> String {
 /// The Private dict entries: blues and stems.
 fn private_values(font: &Font) -> String {
     let ps = &font.info.ps;
-    let arr = |v: &[f32]| format!("[{}]", v.iter().map(|x| fmt(*x)).collect::<Vec<_>>().join(" "));
+    let arr = |v: &[f64]| format!("[{}]", v.iter().map(|x| fmt(*x)).collect::<Vec<_>>().join(" "));
     let mut out = String::new();
     out += &format!("/BlueValues {} def\n", arr(&ps.blue_values));
     if !ps.other_blues.is_empty() {
@@ -432,7 +432,7 @@ pub fn type42(font: &Font, ttf: &[u8], cid: bool) -> Result<Vec<u8>, String> {
     } else {
         format!("%!PS-TrueTypeFont\n{}12 dict begin\n  /FontName /{name} def\n  /FontType 42 def\n", comments(font, "%"))
     };
-    out += &format!("  /FontMatrix [1 0 0 1 0 0] def\n  /PaintType 0 def\n  /FontBBox [{} {} {} {}] def\n", fmt(a as f32 / upm), fmt(b as f32 / upm), fmt(c as f32 / upm), fmt(d as f32 / upm));
+    out += &format!("  /FontMatrix [1 0 0 1 0 0] def\n  /PaintType 0 def\n  /FontBBox [{} {} {} {}] def\n", fmt(a as f64 / upm), fmt(b as f64 / upm), fmt(c as f64 / upm), fmt(d as f64 / upm));
     out += &font_info(font);
     if !cid {
         out += &encoding_text(&encoding(font));
@@ -501,9 +501,9 @@ pub fn type42(font: &Font, ttf: &[u8], cid: bool) -> Result<Vec<u8>, String> {
 pub struct MultipleMaster<'a> {
     pub masters: Vec<&'a Font>,
     pub axes: Vec<String>,
-    pub positions: Vec<Vec<f32>>,
-    pub maps: Vec<Vec<(f32, f32)>>,
-    pub weights: Vec<f32>,
+    pub positions: Vec<Vec<f64>>,
+    pub maps: Vec<Vec<(f64, f64)>>,
+    pub weights: Vec<f64>,
 }
 
 impl<'a> MultipleMaster<'a> {
@@ -512,8 +512,8 @@ impl<'a> MultipleMaster<'a> {
     /// location gives the weight vector.
     pub fn from_family(family: &crate::family::Family, fonts: &'a [Font]) -> Result<Self, String> {
         let axes = &family.axes;
-        let blend = |a: &crate::family::Axis, design: f32| if a.maximum == a.minimum { 0.0 } else { (design - a.minimum) / (a.maximum - a.minimum) };
-        let positions: Vec<Vec<f32>> = family.masters.iter().map(|m| axes.iter().map(|a| blend(a, m.location.get(&a.name).copied().unwrap_or(a.default))).collect()).collect();
+        let blend = |a: &crate::family::Axis, design: f64| if a.maximum == a.minimum { 0.0 } else { (design - a.minimum) / (a.maximum - a.minimum) };
+        let positions: Vec<Vec<f64>> = family.masters.iter().map(|m| axes.iter().map(|a| blend(a, m.location.get(&a.name).copied().unwrap_or(a.default))).collect()).collect();
         if positions.iter().flatten().any(|p| *p != 0.0 && *p != 1.0) || family.masters.len() != 1 << axes.len() || axes.len() > 4 {
             return Err("Multiple Master needs one master at each corner of the design space (2, 4, 8 or 16 masters)".into());
         }
@@ -521,7 +521,7 @@ impl<'a> MultipleMaster<'a> {
             .iter()
             .map(|a| if a.map.is_empty() { vec![(a.minimum, 0.0), (a.maximum, 1.0)] } else { a.map.iter().map(|&(user, design)| (user, blend(a, design))).collect() })
             .collect();
-        let default: Vec<f32> = axes.iter().map(|a| blend(a, a.default)).collect();
+        let default: Vec<f64> = axes.iter().map(|a| blend(a, a.default)).collect();
         let weights = positions.iter().map(|p| p.iter().zip(&default).map(|(c, d)| if *c == 1.0 { *d } else { 1.0 - d }).product()).collect();
         Ok(MultipleMaster { masters: fonts.iter().collect(), axes: axes.iter().map(|a| a.name.replace(' ', "")).collect(), positions, maps, weights })
     }
@@ -534,10 +534,10 @@ pub fn multiple_master(mm: &MultipleMaster, binary: bool) -> Result<Vec<u8>, Str
     let first = mm.masters[0];
     let n = mm.masters.len();
     // Per glyph, every master's path numbers in the same order.
-    let numbers = |font: &Font, i: usize| -> Vec<(u8, Vec<f32>)> {
+    let numbers = |font: &Font, i: usize| -> Vec<(u8, Vec<f64>)> {
         let mut ops = Vec::new();
-        let mut pen = (0.0f32, 0.0f32);
-        let rel = |pen: &mut (f32, f32), pts: &[(f32, f32)], op: u8, ops: &mut Vec<(u8, Vec<f32>)>| {
+        let mut pen = (0.0f64, 0.0f64);
+        let rel = |pen: &mut (f64, f64), pts: &[(f64, f64)], op: u8, ops: &mut Vec<(u8, Vec<f64>)>| {
             let mut v = Vec::new();
             pts.iter().for_each(|&(px, py)| {
                 v.extend([px - pen.0, py - pen.1]);
@@ -562,7 +562,7 @@ pub fn multiple_master(mm: &MultipleMaster, binary: bool) -> Result<Vec<u8>, Str
         .glyphs
         .iter()
         .map(|g| {
-            let all: Vec<Vec<(u8, Vec<f32>)>> = mm.masters.iter().map(|m| m.index_of(&g.name).map_or_else(Vec::new, |j| numbers(m, j))).collect();
+            let all: Vec<Vec<(u8, Vec<f64>)>> = mm.masters.iter().map(|m| m.index_of(&g.name).map_or_else(Vec::new, |j| numbers(m, j))).collect();
             if all.iter().any(|a| a.len() != all[0].len() || a.iter().zip(&all[0]).any(|(x, y)| x.0 != y.0 || x.1.len() != y.1.len())) {
                 return Err(format!("{} does not match across the masters", g.name));
             }
@@ -656,8 +656,8 @@ pub fn multiple_master(mm: &MultipleMaster, binary: bool) -> Result<Vec<u8>, Str
 
 /// FontForge's default NormalizeDesignVector: per axis, design values
 /// mapped to blend values piecewise through the axis map.
-fn normalize_design_vector(maps: &[Vec<(f32, f32)>]) -> String {
-    fn piece(m: &[(f32, f32)], i: usize) -> String {
+fn normalize_design_vector(maps: &[Vec<(f64, f64)>]) -> String {
+    fn piece(m: &[(f64, f64)], i: usize) -> String {
         let (d0, b0) = m[i];
         let (d1, b1) = m[i + 1];
         let here = if b1 == b0 {
@@ -709,19 +709,19 @@ mod tests {
     use super::*;
 
     /// Glyph outlines through read-fonts' own Type 1 interpreter.
-    fn outline_via_read_fonts(data: &[u8], name: &str) -> Vec<(f32, f32)> {
+    fn outline_via_read_fonts(data: &[u8], name: &str) -> Vec<(f64, f64)> {
         use read_fonts::ps::charstring::CommandSink;
         use read_fonts::types::Fixed;
-        struct Pts(Vec<(f32, f32)>);
+        struct Pts(Vec<(f64, f64)>);
         impl CommandSink for Pts {
             fn move_to(&mut self, x: Fixed, y: Fixed) {
-                self.0.push((x.to_f32(), y.to_f32()));
+                self.0.push((x.to_f64(), y.to_f64()));
             }
             fn line_to(&mut self, x: Fixed, y: Fixed) {
-                self.0.push((x.to_f32(), y.to_f32()));
+                self.0.push((x.to_f64(), y.to_f64()));
             }
             fn curve_to(&mut self, _: Fixed, _: Fixed, _: Fixed, _: Fixed, x: Fixed, y: Fixed) {
-                self.0.push((x.to_f32(), y.to_f32()));
+                self.0.push((x.to_f64(), y.to_f64()));
             }
             fn close(&mut self) {}
         }
@@ -732,7 +732,7 @@ mod tests {
         p.0
     }
 
-    fn ends(font: &Font, name: &str) -> Vec<(f32, f32)> {
+    fn ends(font: &Font, name: &str) -> Vec<(f64, f64)> {
         font.outline(font.index_of(name).unwrap())
             .iter()
             .filter_map(|e| match *e {
@@ -786,7 +786,7 @@ mod tests {
         let (family, masters) = crate::sfd::load_mm(std::path::Path::new(path)).unwrap().unwrap();
         // The family's own masters and axis map build it too.
         let from_family = MultipleMaster::from_family(&family, &masters).unwrap();
-        assert_eq!((from_family.positions.len(), from_family.weights.iter().sum::<f32>().round()), (masters.len(), 1.0));
+        assert_eq!((from_family.positions.len(), from_family.weights.iter().sum::<f64>().round()), (masters.len(), 1.0));
         assert!(multiple_master(&from_family, false).unwrap().starts_with(b"%!PS-AdobeFont-1.0"));
         let ms: Vec<&Font> = masters.iter().take(2).collect();
         let mm = MultipleMaster { masters: ms.clone(), axes: vec!["Weight".into()], positions: vec![vec![0.0], vec![1.0]], maps: vec![vec![(0.0, 0.0), (1.0, 1.0)]], weights: vec![0.5, 0.5] };
@@ -798,16 +798,16 @@ mod tests {
         let inst = f.instance(&[Fixed::ONE, Fixed::ZERO]);
         let name = "a";
         let gid = f.glyph_names().find(|(_, n)| *n == name).unwrap().0;
-        struct Pts(Vec<(f32, f32)>);
+        struct Pts(Vec<(f64, f64)>);
         impl read_fonts::ps::charstring::CommandSink for Pts {
             fn move_to(&mut self, x: Fixed, y: Fixed) {
-                self.0.push((x.to_f32(), y.to_f32()));
+                self.0.push((x.to_f64(), y.to_f64()));
             }
             fn line_to(&mut self, x: Fixed, y: Fixed) {
-                self.0.push((x.to_f32(), y.to_f32()));
+                self.0.push((x.to_f64(), y.to_f64()));
             }
             fn curve_to(&mut self, _: Fixed, _: Fixed, _: Fixed, _: Fixed, x: Fixed, y: Fixed) {
-                self.0.push((x.to_f32(), y.to_f32()));
+                self.0.push((x.to_f64(), y.to_f64()));
             }
             fn close(&mut self) {}
         }

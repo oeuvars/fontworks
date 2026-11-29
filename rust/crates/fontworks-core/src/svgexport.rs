@@ -13,11 +13,6 @@ fn g(v: f64) -> String {
     crate::ffscript::format_g(v)
 }
 
-/// FontForge's widening of a stored coordinate.
-fn w(v: f32) -> f64 {
-    if v.fract() == 0.0 { v as f64 } else { v.to_string().parse().unwrap_or(v as f64) }
-}
-
 /// svg_pathdump for one glyph's contours, starting at column `lineout`.
 fn path_dump(contours: &[crate::outline::Contour], mut lineout: usize, out: &mut String) -> usize {
     let mut put = |out: &mut String, lineout: &mut usize, s: &str| {
@@ -42,7 +37,6 @@ fn path_dump(contours: &[crate::outline::Contour], mut lineout: usize, out: &mut
         let els = c.path();
         let segs: Vec<PathEl> = els.iter().copied().filter(|e| !matches!(e, PathEl::MoveTo(..) | PathEl::Close)).collect();
         let Some(PathEl::MoveTo(sx, sy)) = els.first().copied() else { continue };
-        let (sx, sy) = (w(sx), w(sy));
         put(out, &mut lineout, &format!("M{} {}", g(sx), g(sy)));
         let mut last = (sx, sy);
         let mut prev_cp: Option<(f64, f64)> = None;
@@ -54,10 +48,10 @@ fn path_dump(contours: &[crate::outline::Contour], mut lineout: usize, out: &mut
             // A segment is linear when it is a line or its controls sit on
             // its ends (SplineRefigure's islinear).
             let (kind, c1, c2, to) = match *s {
-                PathEl::LineTo(x, y) => ('l', None, None, (w(x), w(y))),
-                PathEl::QuadTo(a, b, x, y) => ('q', Some((w(a), w(b))), None, (w(x), w(y))),
+                PathEl::LineTo(x, y) => ('l', None, None, (x, y)),
+                PathEl::QuadTo(a, b, x, y) => ('q', Some((a, b)), None, (x, y)),
                 PathEl::CubicTo(a, b, cx, cy, x, y) => {
-                    let (p1, p2, t) = ((w(a), w(b)), (w(cx), w(cy)), (w(x), w(y)));
+                    let (p1, p2, t) = ((a, b), (cx, cy), (x, y));
                     // SplineRefigure marks straight curves (SplineIsLinear).
                     let linear = crate::autowidth::Spline::cubic([from.0, from.1], [p1.0, p1.1], [p2.0, p2.1], [t.0, t.1]).known_linear;
                     if linear { ('l', None, None, t) } else { ('c', Some(p1), Some(p2), t) }

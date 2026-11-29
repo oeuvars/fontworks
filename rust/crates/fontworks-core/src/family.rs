@@ -18,25 +18,25 @@ pub struct Axis {
     pub name: String,
     pub tag: String,
     /// Design-space bounds (user values mapped through the axis map).
-    pub minimum: f32,
-    pub default: f32,
-    pub maximum: f32,
+    pub minimum: f64,
+    pub default: f64,
+    pub maximum: f64,
     /// User value to design value, sorted by input.
-    pub map: Vec<(f32, f32)>,
+    pub map: Vec<(f64, f64)>,
 }
 
 impl Axis {
-    fn user_to_design(&self, v: f32) -> f32 {
+    fn user_to_design(&self, v: f64) -> f64 {
         piecewise(&self.map, v)
     }
 
-    pub fn design_to_user(&self, v: f32) -> f32 {
-        let inverse: Vec<(f32, f32)> = self.map.iter().map(|&(a, b)| (b, a)).collect();
+    pub fn design_to_user(&self, v: f64) -> f64 {
+        let inverse: Vec<(f64, f64)> = self.map.iter().map(|&(a, b)| (b, a)).collect();
         piecewise(&inverse, v)
     }
 
     /// Design value to -1..1, with 0 at the default.
-    fn normalize(&self, v: f32) -> f32 {
+    fn normalize(&self, v: f64) -> f64 {
         let v = v.clamp(self.minimum, self.maximum);
         if v < self.default {
             if self.default == self.minimum { 0.0 } else { (v - self.default) / (self.default - self.minimum) }
@@ -48,7 +48,7 @@ impl Axis {
     }
 }
 
-fn piecewise(map: &[(f32, f32)], v: f32) -> f32 {
+fn piecewise(map: &[(f64, f64)], v: f64) -> f64 {
     if map.is_empty() {
         return v;
     }
@@ -66,7 +66,7 @@ fn piecewise(map: &[(f32, f32)], v: f32) -> f32 {
 }
 
 /// A location in design coordinates, by axis name.
-pub type Location = BTreeMap<String, f32>;
+pub type Location = BTreeMap<String, f64>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Master {
@@ -93,7 +93,7 @@ fn location(axes: &[Axis], dims: &[Dimension]) -> Location {
     axes.iter()
         .map(|a| {
             let d = dims.iter().find(|d| d.name == a.name);
-            let v = d.and_then(|d| d.xvalue.map(|x| x as f32)).or_else(|| d.and_then(|d| d.uservalue).map(|u| a.user_to_design(u as f32)));
+            let v = d.and_then(|d| d.xvalue.map(|x| x as f64)).or_else(|| d.and_then(|d| d.uservalue).map(|u| a.user_to_design(u as f64)));
             (a.name.clone(), v.unwrap_or(a.default))
         })
         .collect()
@@ -145,10 +145,10 @@ pub fn open_family(path: impl AsRef<Path>) -> Result<(Family, Vec<Font>), LoadEr
         .axes
         .iter()
         .map(|a| {
-            let mut map: Vec<(f32, f32)> = a.map.iter().flatten().map(|m| (m.input as f32, m.output as f32)).collect();
+            let mut map: Vec<(f64, f64)> = a.map.iter().flatten().map(|m| (m.input as f64, m.output as f64)).collect();
             map.sort_by(|x, y| x.0.total_cmp(&y.0));
             let axis = Axis { name: a.name.clone(), tag: a.tag.clone(), minimum: 0.0, default: 0.0, maximum: 0.0, map };
-            let d = |v: f64| axis.user_to_design(v as f32);
+            let d = |v: f64| axis.user_to_design(v as f64);
             Axis { minimum: d(a.minimum.unwrap_or(a.default)), default: d(a.default), maximum: d(a.maximum.unwrap_or(a.default)), ..axis.clone() }
         })
         .collect();
@@ -218,12 +218,12 @@ fn glyph_difference(a: &Glyph, b: &Glyph) -> Option<String> {
 pub struct Model {
     /// Index into the masters, in model order (default first).
     order: Vec<usize>,
-    supports: Vec<BTreeMap<String, (f32, f32, f32)>>,
+    supports: Vec<BTreeMap<String, (f64, f64, f64)>>,
     /// For each model position, the earlier positions' weights.
-    delta_weights: Vec<Vec<(usize, f32)>>,
+    delta_weights: Vec<Vec<(usize, f64)>>,
 }
 
-fn support_scalar(loc: &BTreeMap<String, f32>, support: &BTreeMap<String, (f32, f32, f32)>) -> f32 {
+fn support_scalar(loc: &BTreeMap<String, f64>, support: &BTreeMap<String, (f64, f64, f64)>) -> f64 {
     support.iter().fold(1.0, |s, (axis, &(lower, peak, upper))| {
         if s == 0.0 || peak == 0.0 {
             return s;
@@ -242,7 +242,7 @@ fn support_scalar(loc: &BTreeMap<String, f32>, support: &BTreeMap<String, (f32, 
 }
 
 impl Family {
-    pub fn normalize(&self, loc: &Location) -> BTreeMap<String, f32> {
+    pub fn normalize(&self, loc: &Location) -> BTreeMap<String, f64> {
         self.axes
             .iter()
             .map(|a| (a.name.clone(), a.normalize(loc.get(&a.name).copied().unwrap_or(a.default))))
@@ -256,7 +256,7 @@ impl Family {
     }
 
     pub fn model(&self) -> Model {
-        let locs: Vec<BTreeMap<String, f32>> = self.masters.iter().map(|m| self.normalize(&m.location)).collect();
+        let locs: Vec<BTreeMap<String, f64>> = self.masters.iter().map(|m| self.normalize(&m.location)).collect();
         let mut order: Vec<usize> = (0..locs.len()).collect();
         // Default first, then by how many axes a master moves on, then by
         // distance; fontTools sorts the same way in spirit.
@@ -264,11 +264,11 @@ impl Family {
             let key = |i: usize| (locs[i].len(), locs[i].values().map(|v| (v.abs() * 1000.0) as i64).sum::<i64>());
             key(a).cmp(&key(b))
         });
-        let sorted: Vec<&BTreeMap<String, f32>> = order.iter().map(|&i| &locs[i]).collect();
-        let supports: Vec<BTreeMap<String, (f32, f32, f32)>> = (0..sorted.len())
+        let sorted: Vec<&BTreeMap<String, f64>> = order.iter().map(|&i| &locs[i]).collect();
+        let supports: Vec<BTreeMap<String, (f64, f64, f64)>> = (0..sorted.len())
             .map(|i| {
                 let loc = sorted[i];
-                let mut bx: BTreeMap<String, (f32, f32, f32)> = loc.iter().map(|(a, &v)| (a.clone(), (v.min(0.0), v, v.max(0.0)))).collect();
+                let mut bx: BTreeMap<String, (f64, f64, f64)> = loc.iter().map(|(a, &v)| (a.clone(), (v.min(0.0), v, v.max(0.0)))).collect();
                 sorted[..i].iter().for_each(|m| {
                     if !m.keys().all(|a| loc.contains_key(a)) {
                         return;
@@ -277,7 +277,7 @@ impl Family {
                     if !relevant {
                         return;
                     }
-                    let mut best: BTreeMap<String, (f32, f32, f32)> = BTreeMap::new();
+                    let mut best: BTreeMap<String, (f64, f64, f64)> = BTreeMap::new();
                     let mut best_ratio = -1.0;
                     m.iter().for_each(|(a, &val)| {
                         let (lower, loc_v, upper) = bx[a];
@@ -315,15 +315,15 @@ impl Family {
             return None;
         }
         // Every number that varies, flattened: advance, points, component offsets.
-        let values = |g: &Glyph| -> Vec<f32> {
+        let values = |g: &Glyph| -> Vec<f64> {
             std::iter::once(g.advance)
                 .chain(g.contours.iter().flat_map(|c| c.points.iter().flat_map(|p| [p.x, p.y])))
                 .chain(g.components.iter().flat_map(|c| [c.transform[4], c.transform[5]]))
                 .collect()
         };
-        let per_master: Vec<Vec<f32>> = glyphs.iter().map(|g| values(g)).collect();
+        let per_master: Vec<Vec<f64>> = glyphs.iter().map(|g| values(g)).collect();
         let n = per_master[0].len();
-        let mut deltas: Vec<Vec<f32>> = Vec::with_capacity(model.order.len());
+        let mut deltas: Vec<Vec<f64>> = Vec::with_capacity(model.order.len());
         model.order.iter().enumerate().for_each(|(pos, &m)| {
             let mut d = per_master[m].clone();
             model.delta_weights[pos].iter().for_each(|&(j, w)| (0..n).for_each(|k| d[k] -= w * deltas[j][k]));
@@ -353,7 +353,7 @@ impl Family {
 
     /// The full outline of a glyph at `loc`, components interpolated and
     /// resolved, with its advance.
-    pub fn interpolate_outline(&self, model: &Model, fonts: &[&Font], name: &str, loc: &Location) -> Option<(Vec<crate::PathEl>, f32)> {
+    pub fn interpolate_outline(&self, model: &Model, fonts: &[&Font], name: &str, loc: &Location) -> Option<(Vec<crate::PathEl>, f64)> {
         let g = self.interpolate_glyph(model, fonts, name, loc)?;
         let mut els: Vec<crate::PathEl> = g.contours.iter().flat_map(|c| c.path()).collect();
         g.components.iter().try_for_each(|c| {
@@ -378,7 +378,7 @@ impl Family {
 mod tests {
     use super::*;
 
-    fn family(masters: &[(f32, f32)]) -> Family {
+    fn family(masters: &[(f64, f64)]) -> Family {
         let axes = vec![
             Axis { name: "Weight".into(), tag: "wght".into(), minimum: 400.0, default: 400.0, maximum: 700.0, map: vec![] },
             Axis { name: "Italic".into(), tag: "ital".into(), minimum: 0.0, default: 0.0, maximum: 1.0, map: vec![] },
@@ -391,7 +391,7 @@ mod tests {
         Family { path: PathBuf::new(), axes, masters, instances: vec![] }
     }
 
-    fn glyph(x: f32) -> Glyph {
+    fn glyph(x: f64) -> Glyph {
         let mut g = Glyph { name: "a".into(), advance: 500.0 + x, ..Default::default() };
         crate::edit::add_rectangle(&mut g, (0.0, 0.0), (100.0 + x, 100.0), false);
         g
@@ -408,7 +408,7 @@ mod tests {
         let owned: Vec<Font> = [0.0, 100.0, 20.0, 140.0].iter().map(|&x| font_with(glyph(x))).collect();
         let fonts: Vec<&Font> = owned.iter().collect();
         let model = fam.model();
-        let at = |w: f32, i: f32| fam.interpolate_glyph(&model, &fonts, "a", &Location::from([("Weight".into(), w), ("Italic".into(), i)])).unwrap().advance;
+        let at = |w: f64, i: f64| fam.interpolate_glyph(&model, &fonts, "a", &Location::from([("Weight".into(), w), ("Italic".into(), i)])).unwrap().advance;
         assert_eq!(at(400.0, 0.0), 500.0);
         assert_eq!(at(700.0, 1.0), 640.0);
         assert!((at(550.0, 0.0) - 550.0).abs() < 0.01);

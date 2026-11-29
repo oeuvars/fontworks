@@ -436,10 +436,10 @@ fn type3(path: &Path, text: &[u8]) -> Result<Font, LoadError> {
             m.filled.extend(rest.elements().iter().copied());
             let contours: Vec<Contour> = crate::ops::from_kurbo(&m.filled, false);
             let unicode = crate::agl::unicode(n).or_else(|| encoding.get(n).and_then(|c| char::from_u32(*c)));
-            Glyph { name: n.clone(), unicodes: unicode.into_iter().collect(), advance: m.width as f32, contours, ..Default::default() }
+            Glyph { name: n.clone(), unicodes: unicode.into_iter().collect(), advance: m.width as f64, contours, ..Default::default() }
         })
         .collect();
-    let info = Info { family: name.clone(), postscript_name: name, style: "Regular".into(), version: "1.000".into(), units_per_em: upm as f32, typo_ascender: upm as f32 * 0.8, typo_descender: -upm as f32 * 0.2, hhea_ascender: upm as f32 * 0.8, hhea_descender: -upm as f32 * 0.2, win_ascent: upm as f32 * 0.8, win_descent: upm as f32 * 0.2, x_height: upm as f32 * 0.5, cap_height: upm as f32 * 0.7, weight_class: 400.0, ..Default::default() };
+    let info = Info { family: name.clone(), postscript_name: name, style: "Regular".into(), version: "1.000".into(), units_per_em: upm as f64, typo_ascender: upm as f64 * 0.8, typo_descender: -upm as f64 * 0.2, hhea_ascender: upm as f64 * 0.8, hhea_descender: -upm as f64 * 0.2, win_ascent: upm as f64 * 0.8, win_descent: upm as f64 * 0.2, x_height: upm as f64 * 0.5, cap_height: upm as f64 * 0.7, weight_class: 400.0, ..Default::default() };
     Ok(Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::default()))
 }
 
@@ -489,15 +489,15 @@ impl Pen {
 impl read_fonts::ps::charstring::CommandSink for Pen {
     fn move_to(&mut self, x: read_fonts::types::Fixed, y: read_fonts::types::Fixed) {
         self.finish();
-        self.1.push(Point { x: x.to_f32(), y: y.to_f32(), typ: PointType::Move, smooth: false });
+        self.1.push(Point { x: x.to_f64(), y: y.to_f64(), typ: PointType::Move, smooth: false });
     }
     fn line_to(&mut self, x: read_fonts::types::Fixed, y: read_fonts::types::Fixed) {
-        self.1.push(Point { x: x.to_f32(), y: y.to_f32(), typ: PointType::Line, smooth: false });
+        self.1.push(Point { x: x.to_f64(), y: y.to_f64(), typ: PointType::Line, smooth: false });
     }
     fn curve_to(&mut self, a: read_fonts::types::Fixed, b: read_fonts::types::Fixed, c: read_fonts::types::Fixed, d: read_fonts::types::Fixed, x: read_fonts::types::Fixed, y: read_fonts::types::Fixed) {
-        self.1.push(Point { x: a.to_f32(), y: b.to_f32(), typ: PointType::OffCurve, smooth: false });
-        self.1.push(Point { x: c.to_f32(), y: d.to_f32(), typ: PointType::OffCurve, smooth: false });
-        self.1.push(Point { x: x.to_f32(), y: y.to_f32(), typ: PointType::Curve, smooth: false });
+        self.1.push(Point { x: a.to_f64(), y: b.to_f64(), typ: PointType::OffCurve, smooth: false });
+        self.1.push(Point { x: c.to_f64(), y: d.to_f64(), typ: PointType::OffCurve, smooth: false });
+        self.1.push(Point { x: x.to_f64(), y: y.to_f64(), typ: PointType::Curve, smooth: false });
     }
     fn close(&mut self) {
         self.finish();
@@ -518,12 +518,12 @@ fn cid0(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
             f.evaluate_charstring(gid, &mut pen).ok()?;
             pen.finish();
             pen.0.iter_mut().for_each(crate::outline::infer_smooth);
-            let advance = f.advance(gid, None).ok().flatten().unwrap_or(0.0);
+            let advance = f.advance(gid, None).ok().flatten().map_or(0.0, f64::from);
             Some(Glyph { name: if cid == 0 { ".notdef".into() } else { format!("cid{cid:05}") }, advance, contours: reversed(pen.0), fd: f.subfont_index(gid).map(|i| i as u16), ..Default::default() })
         })
         .collect();
     let name = field("/CIDFontName").unwrap_or_else(|| f.name().unwrap_or("CIDFont").to_string());
-    let upm = f.upem() as f32;
+    let upm = f.upem() as f64;
     let info = Info { family: f.family_name().unwrap_or(&name).to_string(), postscript_name: name, style: "Regular".into(), version: "1.000".into(), units_per_em: upm, typo_ascender: upm * 0.88, typo_descender: -upm * 0.12, hhea_ascender: upm * 0.88, hhea_descender: -upm * 0.12, win_ascent: upm * 0.88, win_descent: upm * 0.12, x_height: upm * 0.5, cap_height: upm * 0.7, weight_class: 400.0, ..Default::default() };
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::default());
     font.cid = Some(crate::font::Cid { registry: field("/Registry").unwrap_or_else(|| "Adobe".into()), ordering: field("/Ordering").unwrap_or_else(|| "Identity".into()), supplement: text.split("/Supplement").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|v| v.parse().ok()).unwrap_or(0), fds });
@@ -542,7 +542,7 @@ pub fn cff(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
         Err(i) => strings.get(i).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default(),
     };
     let top = cff.top_dicts().get(0).ok_or_else(|| err("no Top DICT"))?;
-    let ros = entries(top, None).flatten().find_map(|e| if let Entry::Ros { registry, ordering, supplement } = e { Some((text(registry), text(ordering), supplement.to_f32() as i32)) } else { None });
+    let ros = entries(top, None).flatten().find_map(|e| if let Entry::Ros { registry, ordering, supplement } = e { Some((text(registry), text(ordering), supplement.to_f64() as i32)) } else { None });
     let (mut full, mut family) = (String::new(), String::new());
     entries(top, None).flatten().for_each(|e| match e {
         Entry::FullName(s) => full = text(s),
@@ -564,13 +564,13 @@ pub fn cff(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
             };
             let mut pen = Pen::default();
             let sub = fref.subfont_index(gid).and_then(|i| fref.subfont(i, &[]).ok());
-            let width = sub.as_ref().and_then(|sub| fref.evaluate_charstring(sub, gid, &[], &mut pen).ok().flatten().map(|w| w.to_f32()).or(sub.default_width().map(|w| w.to_f32()))).unwrap_or(0.0);
+            let width = sub.as_ref().and_then(|sub| fref.evaluate_charstring(sub, gid, &[], &mut pen).ok().flatten().map(|w| w.to_f64()).or(sub.default_width().map(|w| w.to_f64()))).unwrap_or(0.0);
             pen.finish();
             pen.0.iter_mut().for_each(crate::outline::infer_smooth);
             Glyph { unicodes: crate::agl::unicode(&name).into_iter().collect(), name, advance: width, contours: reversed(pen.0), fd: ros.as_ref().and(fref.subfont_index(gid).map(|i| i as u16)), ..Default::default() }
         })
         .collect();
-    let upm = fref.upem() as f32;
+    let upm = fref.upem() as f64;
     let info = Info { family: if family.is_empty() { ps_name.clone() } else { family }, postscript_name: ps_name, style: full.split_whitespace().last().filter(|s| *s != "Regular").map_or("Regular".to_string(), str::to_string), version: "1.000".into(), units_per_em: upm, typo_ascender: upm * 0.8, typo_descender: -upm * 0.2, hhea_ascender: upm * 0.8, hhea_descender: -upm * 0.2, win_ascent: upm * 0.8, win_descent: upm * 0.2, x_height: upm * 0.5, cap_height: upm * 0.7, weight_class: 400.0, ..Default::default() };
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::default());
     font.cid = ros.map(|(registry, ordering, supplement)| crate::font::Cid { registry, ordering, supplement, fds: Vec::new() });

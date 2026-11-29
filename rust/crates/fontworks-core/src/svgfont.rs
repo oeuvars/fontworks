@@ -26,7 +26,7 @@ fn contours(d: &str) -> Result<Vec<crate::outline::Contour>, LoadError> {
 /// The shapes of an SVG drawing as contours in font units: the drawing's
 /// height (its viewBox, else its height attribute) maps to the em, and its
 /// top to the ascent, as FontForge imports SVG into a glyph.
-pub fn import_outlines(text: &str, ascent: f32, em: f32) -> Result<Vec<crate::outline::Contour>, LoadError> {
+pub fn import_outlines(text: &str, ascent: f64, em: f64) -> Result<Vec<crate::outline::Contour>, LoadError> {
     let doc = roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).map_err(|e| err(e.to_string()))?;
     let root = doc.root_element();
     let num = |n: roxmltree::Node, a: &str| n.attribute(a).and_then(|v| v.trim().trim_end_matches("px").parse::<f64>().ok());
@@ -94,7 +94,7 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
     let text = std::fs::read_to_string(path)?;
     let doc = roxmltree::Document::parse_with_options(&text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).map_err(|e| err(e.to_string()))?;
     let font_el = doc.descendants().find(|n| n.has_tag_name("font")).ok_or_else(|| err("no <font> element: not an SVG font"))?;
-    let num = |n: roxmltree::Node, a: &str| n.attribute(a).and_then(|v| v.trim().parse::<f32>().ok());
+    let num = |n: roxmltree::Node, a: &str| n.attribute(a).and_then(|v| v.trim().parse::<f64>().ok());
     let face = font_el.children().find(|n| n.has_tag_name("font-face"));
     let upm = face.and_then(|f| num(f, "units-per-em")).unwrap_or(1000.0);
     let ascent = face.and_then(|f| num(f, "ascent")).unwrap_or(upm * 0.8);
@@ -196,7 +196,7 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
     Ok(font)
 }
 
-fn fmt(v: f32) -> String {
+fn fmt(v: f64) -> String {
     let r = (v * 100.0).round() / 100.0;
     if r.fract() == 0.0 { format!("{}", r as i64) } else { format!("{r}") }
 }

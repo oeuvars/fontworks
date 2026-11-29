@@ -23,18 +23,18 @@ struct Raw {
     enc: i64,
     orig: Option<usize>,
     /// (target index, is-orig-pos, transform)
-    refs: Vec<(usize, bool, [f32; 6])>,
+    refs: Vec<(usize, bool, [f64; 6])>,
     /// (target index, is-orig-pos, value)
-    kerns: Vec<(usize, bool, f32)>,
-    vkerns: Vec<(usize, bool, f32)>,
+    kerns: Vec<(usize, bool, f64)>,
+    vkerns: Vec<(usize, bool, f64)>,
     /// PST, `Script:` and kerning lines, for the lookups.
     ot: Vec<String>,
     /// Anchor points: class and FontForge type.
     anchor_types: Vec<(String, String)>,
 }
 
-fn nums(s: &str) -> Vec<f32> {
-    s.split_whitespace().filter_map(|t| t.parse::<f32>().ok()).collect()
+fn nums(s: &str) -> Vec<f64> {
+    s.split_whitespace().filter_map(|t| t.parse::<f64>().ok()).collect()
 }
 
 /// Parses the spline lines of one layer into contours. A contour closes
@@ -80,7 +80,7 @@ fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usi
     lines.iter().for_each(|line| {
         let parts: Vec<&str> = line.split_whitespace().collect();
         let Some(op_at) = parts.iter().position(|t| *t == "m" || *t == "l" || *t == "c") else { return };
-        let v: Vec<f32> = parts[..op_at].iter().filter_map(|t| t.parse().ok()).collect();
+        let v: Vec<f64> = parts[..op_at].iter().filter_map(|t| t.parse().ok()).collect();
         // Point type in the low bits of the flags: 0 curve, 1 corner, 2 tangent.
         let flags: u32 = parts.get(op_at + 1).and_then(|f| f.split(',').next()?.parse().ok()).unwrap_or(1);
         let smooth = flags & 3 != 1;
@@ -143,8 +143,8 @@ fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usi
 fn point_types(lines: &[&str], quadratic: bool) -> (Option<plist::Value>, Option<plist::Value>) {
     let mut all: Vec<Vec<i64>> = Vec::new();
     let mut cur: Vec<i64> = Vec::new();
-    let mut at: Vec<(f32, f32)> = Vec::new();
-    let finish = |cur: &mut Vec<i64>, at: &mut Vec<(f32, f32)>, all: &mut Vec<Vec<i64>>| {
+    let mut at: Vec<(f64, f64)> = Vec::new();
+    let finish = |cur: &mut Vec<i64>, at: &mut Vec<(f64, f64)>, all: &mut Vec<Vec<i64>>| {
         if cur.is_empty() {
             return;
         }
@@ -158,7 +158,7 @@ fn point_types(lines: &[&str], quadratic: bool) -> (Option<plist::Value>, Option
     lines.iter().for_each(|line| {
         let parts: Vec<&str> = line.split_whitespace().collect();
         let Some(op_at) = parts.iter().position(|t| *t == "m" || *t == "l" || *t == "c") else { return };
-        let v: Vec<f32> = parts[..op_at].iter().filter_map(|t| t.parse().ok()).collect();
+        let v: Vec<f64> = parts[..op_at].iter().filter_map(|t| t.parse().ok()).collect();
         let flags: i64 = parts.get(op_at + 1).and_then(|f| f.split(',').next()?.parse().ok()).unwrap_or(1);
         // The type, with the point's selection (SFD_PTFLAG_IS_SELECTED) above it.
         let typ = flags & 3 | (flags & 4) << 2;
@@ -177,7 +177,7 @@ fn point_types(lines: &[&str], quadratic: bool) -> (Option<plist::Value>, Option
                 let flat = prev.is_some_and(|p| (p.0 - v[0]).abs() < 0.01 && (p.1 - v[1]).abs() < 0.01 && (v[2] - v[4]).abs() < 0.01 && (v[3] - v[5]).abs() < 0.01);
                 let offs = if flat { 0 } else if quadratic { 1 } else { 2 };
                 cur.extend(std::iter::repeat_n(-1, offs));
-                at.extend(std::iter::repeat_n((f32::NAN, f32::NAN), offs));
+                at.extend(std::iter::repeat_n((f64::NAN, f64::NAN), offs));
                 cur.push(typ);
                 at.push((v[4], v[5]));
             }
@@ -286,7 +286,7 @@ pub fn load_mm(path: &Path) -> Result<Option<(crate::family::Family, Vec<Font>)>
     let text = read_text(path)?;
     let Some((header, parts)) = mm_parts(&text) else { return Ok(None) };
     let field = |k: &str| header.iter().find_map(|l| l.strip_prefix(k)).map(str::trim).unwrap_or("");
-    let numbers = |s: &str| s.split_whitespace().filter_map(|t| t.parse::<f32>().ok()).collect::<Vec<_>>();
+    let numbers = |s: &str| s.split_whitespace().filter_map(|t| t.parse::<f64>().ok()).collect::<Vec<_>>();
     let counts = numbers(field("MMCounts:"));
     let (n_masters, n_axes) = (counts.first().copied().unwrap_or(0.0) as usize, counts.get(1).copied().unwrap_or(1.0) as usize);
     if n_masters == 0 || parts.len() < n_masters {
@@ -296,14 +296,14 @@ pub fn load_mm(path: &Path) -> Result<Option<(crate::family::Family, Vec<Font>)>
     let positions = numbers(field("MMPositions:"));
     let weights = numbers(field("MMWeights:"));
     // `MMAxisMap: axis count blend=>design …`, one line per axis.
-    let maps: Vec<Vec<(f32, f32)>> = (0..n_axes)
+    let maps: Vec<Vec<(f64, f64)>> = (0..n_axes)
         .map(|a| {
             header
                 .iter()
                 .filter_map(|l| l.strip_prefix("MMAxisMap:"))
                 .find(|l| l.split_whitespace().next() == Some(&a.to_string()))
                 .map_or(Vec::new(), |l| {
-                    l.split_whitespace().filter_map(|t| t.split_once("=>")).filter_map(|(b, d)| Some((d.parse::<f32>().ok()?, b.parse::<f32>().ok()?))).collect()
+                    l.split_whitespace().filter_map(|t| t.split_once("=>")).filter_map(|(b, d)| Some((d.parse::<f64>().ok()?, b.parse::<f64>().ok()?))).collect()
                 })
         })
         .collect();
@@ -318,7 +318,7 @@ pub fn load_mm(path: &Path) -> Result<Option<(crate::family::Family, Vec<Font>)>
         .map(|a| {
             let name = names.get(a).cloned().unwrap_or_else(|| format!("Axis{a}"));
             let at = |m: usize| positions.get(m * n_axes + a).copied().unwrap_or(0.0);
-            let (lo, hi) = (0..n_masters).map(at).fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v), h.max(v)));
+            let (lo, hi) = (0..n_masters).map(at).fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(v), h.max(v)));
             Axis { tag: tag(&name), name, minimum: lo, default: lo, maximum: hi, map: maps[a].clone() }
         })
         .collect();
@@ -366,7 +366,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     if !text.starts_with("SplineFontDB:") {
         return Err(LoadError::Io(std::io::Error::other("not a FontForge SFD file")));
     }
-    let num = |k: &str| header.get(k).and_then(|v| v.trim().parse::<f32>().ok());
+    let num = |k: &str| header.get(k).and_then(|v| v.trim().parse::<f64>().ok());
     let quadratic = num("Order2") == Some(1.0);
     let ascent = num("Ascent").unwrap_or(800.0);
     let descent = num("Descent").unwrap_or(200.0);
@@ -398,7 +398,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         vhea: None,
         ps: {
             // Private lines read `Key length [values]`.
-            let private = |key: &str| -> Vec<f32> {
+            let private = |key: &str| -> Vec<f64> {
                 lines
                     .iter()
                     .take_while(|l| !l.starts_with("BeginChars:"))
@@ -522,7 +522,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                     let rest = l.split_once(':').map_or("", |(_, r)| r).trim();
                     if let Some((name, tail)) = rest.strip_prefix('"').and_then(|r| r.split_once('"')) {
                         let t: Vec<&str> = tail.split_whitespace().collect();
-                        if let (Some(x), Some(y)) = (t.first().and_then(|v| v.parse::<f32>().ok()), t.get(1).and_then(|v| v.parse::<f32>().ok())) {
+                        if let (Some(x), Some(y)) = (t.first().and_then(|v| v.parse::<f64>().ok()), t.get(1).and_then(|v| v.parse::<f64>().ok())) {
                             raw.anchor_types.push((name.to_string(), t.get(2).unwrap_or(&"").to_string()));
                             let mark = t.get(2).is_some_and(|k| *k == "mark");
                             let mut kinds = crate::font::anchor_kinds(&raw.glyph);
@@ -599,7 +599,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                     let tokens: Vec<&str> = text.split_whitespace().collect();
                     tokens.chunks(2).filter(|c| c.len() == 2).for_each(|c| {
                         let ghost = c[1].ends_with('G');
-                        if let (Ok(at), Ok(w)) = (c[0].parse::<f32>(), c[1].trim_end_matches('G').parse::<f32>()) {
+                        if let (Ok(at), Ok(w)) = (c[0].parse::<f64>(), c[1].trim_end_matches('G').parse::<f64>()) {
                             raw.glyph.stems.add(key == "HStem", at, if ghost { -w } else { w });
                         }
                     });
@@ -645,7 +645,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                     // unicode (SFD 1.0 "Ref: enc unicode S matrix").
                     let flag_at = (1..3).find(|k| matches!(toks.get(*k), Some(&"S") | Some(&"N")));
                     let matrix_at = flag_at.map_or(if key == "Refer" { 3 } else { 2 }, |k| k + 1);
-                    let m: Vec<f32> = toks.iter().skip(matrix_at).take(6).filter_map(|t| t.parse().ok()).collect();
+                    let m: Vec<f64> = toks.iter().skip(matrix_at).take(6).filter_map(|t| t.parse().ok()).collect();
                     if let (Some(t), 6) = (target, m.len()) {
                         raw.refs.push((t, key == "Refer", [m[0], m[1], m[2], m[3], m[4], m[5]]));
                         // Whether the reference is selected (S), in reference order.
@@ -681,7 +681,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                         _ if depth == 0 && !quoted => cleaned.push(c),
                         _ => {}
                     });
-                    let v: Vec<f32> = nums(&cleaned);
+                    let v: Vec<f64> = nums(&cleaned);
                     let step = match key {
                         "Kerns2" | "Kerns" => 2,
                         "KernsSLI" => 3,
@@ -695,7 +695,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
             }
             // Spline lines start with a coordinate; keyword lines such as
             // `Ligature2: … f l` can also contain a lone m, l or c.
-            let spline = l.split_whitespace().next().is_some_and(|t| t.parse::<f32>().is_ok()) && l.split_whitespace().any(|t| t == "m" || t == "l" || t == "c");
+            let spline = l.split_whitespace().next().is_some_and(|t| t.parse::<f64>().is_ok()) && l.split_whitespace().any(|t| t == "m" || t == "l" || t == "c");
             if l.starts_with("Layer: ") {
                 layer = l[7..].trim().parse().unwrap_or(1);
                 in_fore = layer == 1;
@@ -792,8 +792,8 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     let head: Vec<&str> = lines.iter().take_while(|l| !l.starts_with("BeginChars:")).copied().collect();
     let ot = crate::sfd_lookups::read(&head, &glyph_ins, &|t, orig| resolve(t, orig, false)).map_err(|e| LoadError::Io(std::io::Error::other(e)))?;
     drop(glyph_ins);
-    let mut pairs: BTreeMap<(String, String), f32> = BTreeMap::new();
-    let mut vpairs: BTreeMap<(String, String), f32> = BTreeMap::new();
+    let mut pairs: BTreeMap<(String, String), f64> = BTreeMap::new();
+    let mut vpairs: BTreeMap<(String, String), f64> = BTreeMap::new();
     raws.iter_mut().for_each(|r| {
         r.glyph.components = r
             .refs
@@ -1487,7 +1487,7 @@ use crate::outline::PathEl;
 /// send it through `SCGuessHintInstancesList` and `GlyphDataInit`, whose
 /// `SCNumberPoints` leaves no control point numbered.
 fn renumbered_on_load(text: &str, block: &[&str]) -> bool {
-    let version: f32 = text.lines().next().and_then(|l| l.strip_prefix("SplineFontDB:")).and_then(|v| v.trim().parse().ok()).unwrap_or(3.0);
+    let version: f64 = text.lines().next().and_then(|l| l.strip_prefix("SplineFontDB:")).and_then(|v| v.trim().parse().ok()).unwrap_or(3.0);
     // Stems on a line, by the numbers outside angle brackets, and their zone lists.
     let counts = |l: &str, per: usize| {
         let (mut depth, mut outside, mut zones) = (0, String::new(), 0);
@@ -1524,7 +1524,7 @@ pub fn write(font: &Font) -> String {
     let i = &font.info;
     let quadratic = font.glyphs.iter().any(crate::edit::is_quadratic);
     // The shortest decimal that reads back to the same value.
-    let fmt = |v: f32| if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") };
+    let fmt = |v: f64| if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") };
     let ps = if i.postscript_name.is_empty() { format!("{}-{}", i.family, i.style).replace(' ', "") } else { i.postscript_name.clone() };
     let mut o = String::from("SplineFontDB: 3.0\n");
     let text = |k: &str| crate::fontinfo::get(font, k).and_then(|v| v.as_string().map(str::to_string));
@@ -1718,7 +1718,7 @@ pub fn write(font: &Font) -> String {
         if !flags.is_empty() {
             o += &format!("Flags: {flags}\n");
         }
-        let hints = |kind: &str, l: &[(f32, f32)]| if l.is_empty() { String::new() } else { format!("{kind}: {}\n", l.iter().map(|(a, w)| if *w < 0.0 { format!("{} {}G", fmt(*a), fmt(-w)) } else { format!("{} {}", fmt(*a), fmt(*w)) }).collect::<Vec<_>>().join(" ")) };
+        let hints = |kind: &str, l: &[(f64, f64)]| if l.is_empty() { String::new() } else { format!("{kind}: {}\n", l.iter().map(|(a, w)| if *w < 0.0 { format!("{} {}G", fmt(*a), fmt(-w)) } else { format!("{} {}", fmt(*a), fmt(*w)) }).collect::<Vec<_>>().join(" ")) };
         o += &hints("HStem", &g.stems.h);
         o += &hints("VStem", &g.stems.v);
         // Diagonal stems: left, right and unit per stem (SFDDumpDHintList).
@@ -1728,14 +1728,14 @@ pub fn write(font: &Font) -> String {
                 .iter()
                 .filter_map(|s| {
                     let p: Vec<f64> = s.as_array()?.iter().flat_map(|pt| pt.as_array().map(|a| a.iter().map(n).collect::<Vec<_>>()).unwrap_or_default()).collect();
-                    (p.len() == 6).then(|| p.iter().map(|v| fmt(*v as f32)).collect::<Vec<_>>().join(" "))
+                    (p.len() == 6).then(|| p.iter().map(|v| fmt(*v as f64)).collect::<Vec<_>>().join(" "))
                 })
                 .collect();
             o += &format!("DStem2: {}\n", stems.join(" "));
         }
         let kinds = crate::font::anchor_kinds(g);
         // Ligature carets are kept as caret_N anchors.
-        let mut carets: Vec<(usize, f32)> = g.anchors.iter().filter_map(|a| Some((a.name.strip_prefix("caret_")?.parse().ok()?, a.x))).collect();
+        let mut carets: Vec<(usize, f64)> = g.anchors.iter().filter_map(|a| Some((a.name.strip_prefix("caret_")?.parse().ok()?, a.x))).collect();
         carets.sort_by_key(|c| c.0);
         if !carets.is_empty() {
             o += &format!("LCarets2: {} {}\n", carets.len(), carets.iter().map(|c| format!("{}", c.1.round() as i64)).collect::<Vec<_>>().join(" "));
@@ -2076,7 +2076,7 @@ fn quoted_strings(text: &str) -> Vec<String> {
     out
 }
 
-type Pairs = BTreeMap<(String, String), f32>;
+type Pairs = BTreeMap<(String, String), f64>;
 type Groups = BTreeMap<String, Vec<String>>;
 
 /// Kerning class tables (`KernClass2:`, old `KernClass:`, vertical too)

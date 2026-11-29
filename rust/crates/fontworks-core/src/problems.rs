@@ -98,7 +98,7 @@ pub struct Problem {
     pub detail: String,
     pub fix: Option<Fix>,
     /// Where to draw the ring, in font units.
-    pub at: Option<(f32, f32)>,
+    pub at: Option<(f64, f64)>,
 }
 
 /// SplineSetReverse: reverses a closed contour and keeps its first point
@@ -143,7 +143,7 @@ pub fn reverse(c: &mut Contour) {
 
 /// Twice the signed area (shoelace over all points); positive is
 /// counter-clockwise with y up.
-fn signed_area(c: &Contour) -> f32 {
+fn signed_area(c: &Contour) -> f64 {
     let n = c.points.len();
     (0..n).map(|i| {
         let (a, b) = (c.points[i], c.points[(i + 1) % n]);
@@ -154,13 +154,13 @@ fn signed_area(c: &Contour) -> f32 {
 
 /// Cubic or quadratic extremum strictly inside a segment that sticks out
 /// past both ends by more than a unit, for one coordinate.
-fn inner_extremum(pts: &[f32]) -> Option<f32> {
-    let bez = |t: f32| match pts.len() {
+fn inner_extremum(pts: &[f64]) -> Option<f64> {
+    let bez = |t: f64| match pts.len() {
         3 => (1.0 - t).powi(2) * pts[0] + 2.0 * (1.0 - t) * t * pts[1] + t * t * pts[2],
         _ => (1.0 - t).powi(3) * pts[0] + 3.0 * (1.0 - t).powi(2) * t * pts[1] + 3.0 * (1.0 - t) * t * t * pts[2] + t.powi(3) * pts[3],
     };
     let (lo, hi) = (pts[0].min(pts[pts.len() - 1]), pts[0].max(pts[pts.len() - 1]));
-    (1..20).map(|k| k as f32 / 20.0).map(bez).find(|v| *v < lo - 1.0 || *v > hi + 1.0)
+    (1..20).map(|k| k as f64 / 20.0).map(bez).find(|v| *v < lo - 1.0 || *v > hi + 1.0)
 }
 
 fn outline_problems(quadratic: bool, g: &Glyph, out: &mut Vec<Problem>) {
@@ -203,8 +203,8 @@ fn outline_problems(quadratic: bool, g: &Glyph, out: &mut Vec<Problem>) {
                 if !(3..=4).contains(&idx.len()) {
                     return None;
                 }
-                let xs: Vec<f32> = idx.iter().map(|&i| c.points[i].x).collect();
-                let ys: Vec<f32> = idx.iter().map(|&i| c.points[i].y).collect();
+                let xs: Vec<f64> = idx.iter().map(|&i| c.points[i].x).collect();
+                let ys: Vec<f64> = idx.iter().map(|&i| c.points[i].y).collect();
                 inner_extremum(&xs).or_else(|| inner_extremum(&ys)).map(|_| c.points[s])
             });
             if let Some(p) = missing {

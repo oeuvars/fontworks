@@ -33,11 +33,6 @@ pub const POINT_TYPES: &str = "com.fontworks.attr.ffPointTypes";
 /// selected (SaveEditorState).
 pub const POINT_SELECTED: &str = "com.fontworks.attr.ffSelectedPoints";
 
-/// An f32 coordinate as the double FontForge parsed from the same text.
-fn widen(v: f32) -> f64 {
-    if v.fract() == 0.0 { v as f64 } else { v.to_string().parse().unwrap_or(v as f64) }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Bp {
     x: f64,
@@ -223,7 +218,7 @@ impl Splines {
                 }
             }
         }
-        let at = |p: &Point| Bp::new(widen(p.x), widen(p.y));
+        let at = |p: &Point| Bp::new(p.x, p.y);
         let order2 = self.order2;
         let marked = |i: Option<usize>| i.is_none_or(|i| order2 && marks.contains(&i));
         let first = self.p.len();
@@ -376,8 +371,8 @@ impl Splines {
     fn set_contour(&self, ss: Ss) -> Contour {
         let mut pts: Vec<Point> = Vec::new();
         let closed = self.p[ss.first].prev.is_some();
-        let on = |sp: &Sp, typ| Point { x: sp.me.x as f32, y: sp.me.y as f32, typ, smooth: sp.pointtype != Pt::Corner };
-        let off = |b: Bp| Point::new(b.x as f32, b.y as f32, PointType::OffCurve);
+        let on = |sp: &Sp, typ| Point { x: sp.me.x as f64, y: sp.me.y as f64, typ, smooth: sp.pointtype != Pt::Corner };
+        let off = |b: Bp| Point::new(b.x as f64, b.y as f64, PointType::OffCurve);
         let mut sp = ss.first;
         pts.push(on(&self.p[sp], PointType::Move));
         loop {
@@ -3698,7 +3693,7 @@ struct Cluster {
 impl Splines {
     /// _SplineCharRoundToCluster along one axis; hint edges in a cluster
     /// move with it.
-    fn round_to_cluster_axis(&mut self, k: usize, hints: Option<&mut Vec<(f32, f32)>>, within: f64, max: f64) -> bool {
+    fn round_to_cluster_axis(&mut self, k: usize, hints: Option<&mut Vec<(f64, f64)>>, within: f64, max: f64) -> bool {
         let mut pts: Vec<(f64, usize)> = self.all_points().into_iter().map(|p| (self.p[p].me.get(k), p)).collect();
         pts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let n = pts.len();
@@ -3754,7 +3749,7 @@ impl Splines {
             }
             if let Some(h) = hints.as_deref_mut() {
                 for stem in h.iter_mut() {
-                    let (mut start, mut width) = (widen(stem.0), widen(stem.1));
+                    let (mut start, mut width) = (stem.0, stem.1);
                     if start > high {
                         break;
                     }
@@ -3765,7 +3760,7 @@ impl Splines {
                     if start + width >= low && start + width <= high {
                         width = cur - start;
                     }
-                    *stem = (start as f32, width as f32);
+                    *stem = (start as f64, width as f64);
                 }
             }
             let mut i = cspace[j].first as isize - 1;
@@ -3990,14 +3985,14 @@ pub fn round_glyph(g: &mut Glyph, factor: f64, order2: bool) {
     let r = |v: f64| rint(v * factor) / factor;
     for (stems, k) in [(&mut g.stems.h, 1), (&mut g.stems.v, 0)] {
         for stem in stems.iter_mut() {
-            let (start, width) = (widen(stem.0), widen(stem.1));
+            let (start, width) = (stem.0, stem.1);
             let old = start + width;
             let (start, width) = (r(start), r(width));
             let new = start + width;
             if old != new {
                 sp.change_coord(old, new, k);
             }
-            *stem = (start as f32, width as f32);
+            *stem = (start as f64, width as f64);
         }
     }
     sp.round_all(factor);
@@ -4005,12 +4000,12 @@ pub fn round_glyph(g: &mut Glyph, factor: f64, order2: bool) {
         set_glyph(g, &sp);
     }
     g.components.iter_mut().for_each(|c| {
-        c.transform[4] = r(widen(c.transform[4])) as f32;
-        c.transform[5] = r(widen(c.transform[5])) as f32;
+        c.transform[4] = r(c.transform[4]) as f64;
+        c.transform[5] = r(c.transform[5]) as f64;
     });
     g.anchors.iter_mut().for_each(|a| {
-        a.x = r(widen(a.x)) as f32;
-        a.y = r(widen(a.y)) as f32;
+        a.x = r(a.x) as f64;
+        a.y = r(a.y) as f64;
     });
 }
 
@@ -4047,7 +4042,7 @@ pub fn cluster(g: &mut Glyph, all_layers: bool, within: f64, max: f64, order2: b
 mod tests {
     use super::*;
 
-    fn pt(x: f32, y: f32, typ: PointType) -> Point {
+    fn pt(x: f64, y: f64, typ: PointType) -> Point {
         Point::new(x, y, typ)
     }
 
@@ -4058,7 +4053,7 @@ mod tests {
         let arch = Contour { points: vec![pt(0., 0., Line), pt(0., 100., OffCurve), pt(100., 100., OffCurve), pt(100., 0., Curve)] };
         let mut g = Glyph { contours: vec![arch], ..Default::default() };
         add_extrema(&mut g, Extrema::OnlyGood, 1000.0, false);
-        let on: Vec<(f32, f32)> = g.contours[0].points.iter().filter(|p| p.on_curve()).map(|p| (p.x, p.y)).collect();
+        let on: Vec<(f64, f64)> = g.contours[0].points.iter().filter(|p| p.on_curve()).map(|p| (p.x, p.y)).collect();
         assert_eq!(on, vec![(0., 0.), (50., 75.), (100., 0.)]);
 
         // A point on a stem edge follows the rounded stem (50 + 50), not
@@ -4071,7 +4066,7 @@ mod tests {
 
         // CanonicalContours reorders whenever there are two contours, even
         // when the first stays first.
-        let square = |x: f32| Contour { points: vec![pt(x, 0., Line), pt(x, 10., Line), pt(x + 10., 10., Line), pt(x + 10., 0., Line)] };
+        let square = |x: f64| Contour { points: vec![pt(x, 0., Line), pt(x, 10., Line), pt(x + 10., 10., Line), pt(x + 10., 0., Line)] };
         let mut g = Glyph { contours: vec![square(0.), square(50.), square(20.)], ..Default::default() };
         canonical_contours(&mut g);
         assert_eq!(g.contours.iter().map(|c| c.points[0].x).collect::<Vec<_>>(), vec![0., 20., 50.]);

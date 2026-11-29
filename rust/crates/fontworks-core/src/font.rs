@@ -26,11 +26,11 @@ impl std::fmt::Display for Cid {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Metrics {
-    pub units_per_em: f32,
-    pub ascender: f32,
-    pub descender: f32,
-    pub x_height: f32,
-    pub cap_height: f32,
+    pub units_per_em: f64,
+    pub ascender: f64,
+    pub descender: f64,
+    pub x_height: f64,
+    pub cap_height: f64,
 }
 
 /// A named attachment point. Marks carry `_name` anchors that land on a
@@ -38,8 +38,8 @@ pub struct Metrics {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
     pub name: String,
-    pub x: f32,
-    pub y: f32,
+    pub x: f64,
+    pub y: f64,
 }
 
 /// Each anchor's FontForge type (`mark`, `base`, `ligature`, `basemark`,
@@ -77,20 +77,20 @@ pub fn set_anchor_kinds(g: &mut Glyph, kinds: &[(String, i64)]) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Component {
     pub base: String,
-    pub transform: [f32; 6],
+    pub transform: [f64; 6],
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Glyph {
     pub name: String,
     pub unicodes: Vec<char>,
-    pub advance: f32,
+    pub advance: f64,
     /// Vertical advance (UFO `height`, `vmtx`); None when the font has no
     /// vertical metrics.
-    pub height: Option<f32>,
+    pub height: Option<f64>,
     /// Top of the glyph's vertical layout box (UFO lib
     /// `public.verticalOrigin`, `VORG`, or `vmtx` top bearing plus yMax).
-    pub vertical_origin: Option<f32>,
+    pub vertical_origin: Option<f64>,
     pub contours: Vec<Contour>,
     pub components: Vec<Component>,
     pub anchors: Vec<Anchor>,
@@ -125,7 +125,7 @@ pub struct Glyph {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphImage {
     pub png: Vec<u8>,
-    pub transform: [f32; 6],
+    pub transform: [f64; 6],
 }
 
 /// The UFO name of the background layer, which [`Glyph::background`] holds.
@@ -328,7 +328,7 @@ impl Font {
             x_height: 500.0,
             ..Default::default()
         };
-        let glyph = |name: String, unicodes: Vec<char>, advance: f32| Glyph { name, unicodes, advance, ..Default::default() };
+        let glyph = |name: String, unicodes: Vec<char>, advance: f64| Glyph { name, unicodes, advance, ..Default::default() };
         let glyphs = std::iter::once(glyph(".notdef".into(), vec![], 500.0))
             .chain(std::iter::once(glyph("space".into(), vec![' '], 250.0)))
             .chain(('A'..='Z').map(|c| glyph(c.to_string(), vec![c], 600.0)))
@@ -365,7 +365,7 @@ impl Font {
     }
 
     /// Adds an empty glyph at the end of the glyph order.
-    pub fn add_glyph(&mut self, name: &str, unicode: Option<char>, advance: f32) -> Result<usize, String> {
+    pub fn add_glyph(&mut self, name: &str, unicode: Option<char>, advance: f64) -> Result<usize, String> {
         if name.is_empty() || name.chars().any(char::is_whitespace) {
             return Err("glyph names have no spaces".into());
         }
@@ -488,7 +488,7 @@ impl Font {
         out
     }
 
-    fn collect_outline(&self, index: usize, t: &[f32; 6], depth: usize, out: &mut Vec<PathEl>) {
+    fn collect_outline(&self, index: usize, t: &[f64; 6], depth: usize, out: &mut Vec<PathEl>) {
         if depth > MAX_COMPONENT_DEPTH {
             return;
         }
@@ -503,7 +503,7 @@ impl Font {
 
     /// Bounds `(x_min, y_min, x_max, y_max)` of every point in the resolved
     /// outline, control points included, the way `glyf` and `hmtx` measure.
-    pub fn bounds(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+    pub fn bounds(&self, index: usize) -> Option<(f64, f64, f64, f64)> {
         let pts = self.outline(index).into_iter().flat_map(|el| match el {
             PathEl::MoveTo(x, y) | PathEl::LineTo(x, y) => vec![(x, y)],
             PathEl::QuadTo(a, b, x, y) => vec![(a, b), (x, y)],
@@ -516,50 +516,49 @@ impl Font {
         })
     }
 
+    /// A reference's splines as SCReinstanciateRefChar builds them: the
+    /// base glyph's contours and its own references' splines, moved by the
+    /// transform with every point trimmed to 1/1024 (_BpTransform).
+    pub fn ref_splines(&self, c: &Component) -> Vec<PathEl> {
+        fn inner(font: &Font, c: &Component, depth: usize) -> Vec<PathEl> {
+            let Some(base) = font.index_of(&c.base).filter(|_| depth <= MAX_COMPONENT_DEPTH) else { return Vec::new() };
+            let g = &font.glyphs[base];
+            let t = c.transform;
+            let trim = |v: f64| (1024.0 * v).round_ties_even() / 1024.0;
+            let at = |x: f64, y: f64| (trim(t[0] * x + t[2] * y + t[4]), trim(t[1] * x + t[3] * y + t[5]));
+            let own = g.contours.iter().flat_map(|c| c.path());
+            let subs = g.components.iter().flat_map(|s| inner(font, s, depth + 1));
+            own.chain(subs)
+                .map(|el| match el {
+                    PathEl::MoveTo(x, y) => {
+                        let p = at(x, y);
+                        PathEl::MoveTo(p.0, p.1)
+                    }
+                    PathEl::LineTo(x, y) => {
+                        let p = at(x, y);
+                        PathEl::LineTo(p.0, p.1)
+                    }
+                    PathEl::QuadTo(a, b, x, y) => {
+                        let (q, p) = (at(a, b), at(x, y));
+                        PathEl::QuadTo(q.0, q.1, p.0, p.1)
+                    }
+                    PathEl::CubicTo(a, b, c, d, x, y) => {
+                        let (p1, p2, p) = (at(a, b), at(c, d), at(x, y));
+                        PathEl::CubicTo(p1.0, p1.1, p2.0, p2.1, p.0, p.1)
+                    }
+                    PathEl::Close => PathEl::Close,
+                })
+                .collect()
+        }
+        inner(self, c, 1)
+    }
+
     /// The glyph's bounds at its curves' extrema, in doubles, as FontForge's
     /// SplineCharFindBounds finds them (control points do not count).
     pub fn exact_bounds(&self, index: usize) -> Option<(f64, f64, f64, f64)> {
-        // References are placed in doubles, as FontForge transforms them.
-        fn collect(font: &Font, index: usize, t: [f64; 6], depth: usize, out: &mut Vec<Step>) {
-            if depth > MAX_COMPONENT_DEPTH {
-                return;
-            }
-            let g = &font.glyphs[index];
-            let at = |x: f32, y: f32| {
-                let (x, y) = (widen(x), widen(y));
-                (t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5])
-            };
-            out.extend(g.contours.iter().flat_map(|c| c.path()).filter_map(|el| match el {
-                PathEl::MoveTo(x, y) => Some(Step::Move(at(x, y).0, at(x, y).1)),
-                PathEl::LineTo(x, y) => Some(Step::Line(at(x, y).0, at(x, y).1)),
-                PathEl::QuadTo(a, b, x, y) => {
-                    let (q, p) = (at(a, b), at(x, y));
-                    Some(Step::Quad(q.0, q.1, p.0, p.1))
-                }
-                PathEl::CubicTo(a, b, c, d, x, y) => {
-                    let (p1, p2, p) = (at(a, b), at(c, d), at(x, y));
-                    Some(Step::Cubic(p1.0, p1.1, p2.0, p2.1, p.0, p.1))
-                }
-                PathEl::Close => None,
-            }));
-            g.components.iter().for_each(|c| {
-                if let Some(base) = font.index_of(&c.base) {
-                    let m = c.transform.map(widen);
-                    let composed = [
-                        t[0] * m[0] + t[2] * m[1],
-                        t[1] * m[0] + t[3] * m[1],
-                        t[0] * m[2] + t[2] * m[3],
-                        t[1] * m[2] + t[3] * m[3],
-                        t[0] * m[4] + t[2] * m[5] + t[4],
-                        t[1] * m[4] + t[3] * m[5] + t[5],
-                    ];
-                    collect(font, base, composed, depth + 1, out);
-                }
-            });
-        }
-        let mut path = Vec::new();
-        collect(self, index, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0, &mut path);
-        steps_bounds(&path)
+        let g = &self.glyphs[index];
+        let path: Vec<PathEl> = g.contours.iter().flat_map(|c| c.path()).chain(g.components.iter().flat_map(|c| self.ref_splines(c))).collect();
+        path_bounds(&path)
     }
 
 
@@ -601,7 +600,7 @@ impl Font {
 }
 
 /// `outer ∘ inner`: apply `inner` first.
-fn compose(outer: &[f32; 6], inner: &[f32; 6]) -> [f32; 6] {
+fn compose(outer: &[f64; 6], inner: &[f64; 6]) -> [f64; 6] {
     let [a, b, c, d, e, f] = *outer;
     let [ia, ib, ic, id, ie, if_] = *inner;
     [
@@ -612,12 +611,6 @@ fn compose(outer: &[f32; 6], inner: &[f32; 6]) -> [f32; 6] {
         a * ie + c * if_ + e,
         b * ie + d * if_ + f,
     ]
-}
-
-/// An f32 coordinate as the double FontForge holds for the same file: the
-/// shortest decimal that reads back to it.
-fn widen(v: f32) -> f64 {
-    if v.fract() == 0.0 { v as f64 } else { v.to_string().parse().unwrap_or(v as f64) }
 }
 
 /// One step of a path in doubles.
@@ -634,10 +627,10 @@ pub fn path_bounds(path: &[PathEl]) -> Option<(f64, f64, f64, f64)> {
     let steps: Vec<Step> = path
         .iter()
         .filter_map(|el| match *el {
-            PathEl::MoveTo(x, y) => Some(Step::Move(widen(x), widen(y))),
-            PathEl::LineTo(x, y) => Some(Step::Line(widen(x), widen(y))),
-            PathEl::QuadTo(a, b, x, y) => Some(Step::Quad(widen(a), widen(b), widen(x), widen(y))),
-            PathEl::CubicTo(a, b, c, d, x, y) => Some(Step::Cubic(widen(a), widen(b), widen(c), widen(d), widen(x), widen(y))),
+            PathEl::MoveTo(x, y) => Some(Step::Move(x, y)),
+            PathEl::LineTo(x, y) => Some(Step::Line(x, y)),
+            PathEl::QuadTo(a, b, x, y) => Some(Step::Quad(a, b, x, y)),
+            PathEl::CubicTo(a, b, c, d, x, y) => Some(Step::Cubic(a, b, c, d, x, y)),
             PathEl::Close => None,
         })
         .collect();

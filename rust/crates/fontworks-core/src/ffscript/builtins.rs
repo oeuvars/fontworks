@@ -120,7 +120,7 @@ pub fn set_font_variable(session: &mut Session, name: &str, v: Value) -> Result<
         "weight" => info.style = s(&v),
         "copyright" => info.copyright = s(&v),
         "fontversion" => info.version = s(&v),
-        "italicangle" => info.italic_angle = v.as_f64().unwrap_or(0.0) as f32,
+        "italicangle" => info.italic_angle = v.as_f64().unwrap_or(0.0) as f64,
         other => return Err(format!("${other} cannot be set")),
     }
     open.font.set_info(info);
@@ -679,7 +679,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             let clip = session.clipboard.clone();
             let kind = session.globals.get("_clip_kind").map(s);
             session.globals.remove("_clip_kind");
-            let (dx, dy) = (n(arg(0), 0.0) as f32, n(arg(1), 0.0) as f32);
+            let (dx, dy) = (n(arg(0), 0.0) as f64, n(arg(1), 0.0) as f64);
             let open = session.font()?;
             let targets = selected(open);
             targets.iter().zip(clip.iter().cycle()).for_each(|(&i, c)| {
@@ -736,7 +736,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
         "Join" => {
             // Open contours whose ends meet (within `fudge`) become one.
-            let fudge = n(arg(0), 0.0).max(0.01) as f32;
+            let fudge = n(arg(0), 0.0).max(0.01) as f64;
             each(session, move |_, g, _| {
                 use crate::outline::PointType;
                 let near = |a: &crate::outline::Point, b: &crate::outline::Point| (a.x - b.x).abs() <= fudge && (a.y - b.y).abs() <= fudge;
@@ -1013,7 +1013,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         "SetItalicAngle" => {
             let open = session.font()?;
             let mut info = open.font.info.clone();
-            info.italic_angle = f(arg(0))? as f32;
+            info.italic_angle = f(arg(0))? as f64;
             open.font.set_info(info);
             Ok(Value::Void)
         }
@@ -1112,7 +1112,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
         "GetFontBoundingBox" => {
             let font = &session.font()?.font;
-            let b = (0..font.glyphs.len()).filter_map(|i| font.bounds(i)).fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+            let b = (0..font.glyphs.len()).filter_map(|i| font.bounds(i)).fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
             Ok(Value::Arr([b.0, b.1, b.2, b.3].iter().map(|v| Value::Real(*v as f64)).collect()))
         }
 
@@ -1133,7 +1133,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         "SetGlyphColor" | "SetCharColor" => {
             let c = n(arg(0), -2.0) as i64;
             each(session, move |_, g, _| {
-                g.mark = (c >= 0).then(|| format!("{},{},{},1", ((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0));
+                g.mark = (c >= 0).then(|| format!("{},{},{},1", ((c >> 16) & 255) as f64 / 255.0, ((c >> 8) & 255) as f64 / 255.0, (c & 255) as f64 / 255.0));
                 Ok(())
             })
         }
@@ -1290,7 +1290,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         "ScaleToEm" => {
             let want = if a.len() >= 2 { n(arg(0), 800.0) + n(arg(1), 200.0) } else { n(arg(0), 1000.0) };
             let open = session.font()?;
-            let k = (want / open.font.info.units_per_em as f64) as f32;
+            let k = (want / open.font.info.units_per_em as f64) as f64;
             open.font.glyphs.iter_mut().for_each(|g| {
                 crate::ops::transform(g, [k, 0.0, 0.0, k, 0.0, 0.0]);
                 g.advance = (g.advance * k).round();
@@ -1310,7 +1310,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "Italic" => {
-            let angle = n(arg(0), 13.0) as f32;
+            let angle = n(arg(0), 13.0) as f64;
             let open = session.font()?;
             let (glyphs, info) = crate::italic::italicize(&open.font, angle);
             let sel = selected(open);
@@ -1320,7 +1320,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "ChangeWeight" => {
-            let d = n(arg(0), 0.0) as f32;
+            let d = n(arg(0), 0.0) as f64;
             each(session, move |_, g, q| if d >= 0.0 { crate::ops::embolden(g, d, q) } else { crate::ops::thin(g, -d, q) })
         }
         "SmallCaps" => {
@@ -1337,7 +1337,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "MoveReference" | "PositionReference" => {
-            let (dx, dy) = (n(arg(0), 0.0) as f32, n(arg(1), 0.0) as f32);
+            let (dx, dy) = (n(arg(0), 0.0) as f64, n(arg(1), 0.0) as f64);
             let names: Vec<String> = a.iter().skip(2).map(s).collect();
             let absolute = name == "PositionReference";
             each(session, move |_, g, _| {
@@ -1357,20 +1357,20 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             each(session, move |_, g, _| crate::geometry::nonlinear(&mut g.contours, &xe, &ye))
         }
         "ExpandStroke" => {
-            let w = n(arg(0), 20.0) as f32;
+            let w = n(arg(0), 20.0) as f64;
             each(session, move |_, g, q| crate::ops::expand_stroke(g, w, q))
         }
         "Inline" => {
-            let (w, gap) = (n(arg(0), 10.0) as f32, n(arg(1), 20.0) as f32);
+            let (w, gap) = (n(arg(0), 10.0) as f64, n(arg(1), 20.0) as f64);
             each(session, move |_, g, q| crate::ops::inline_effect(g, gap, w, q))
         }
         "Outline" | "Wireframe" => {
-            let w = n(arg(0), 10.0) as f32;
+            let w = n(arg(0), 10.0) as f64;
             each(session, move |_, g, q| crate::ops::outline_effect(g, w, q))
         }
         "Shadow" => {
             let (angle, w) = (n(arg(0), -45.0).to_radians(), n(arg(2), 20.0));
-            each(session, move |_, g, q| crate::ops::shadow(g, (w * angle.cos()).abs() as f32, -(w * angle.sin()).abs() as f32, q))
+            each(session, move |_, g, q| crate::ops::shadow(g, (w * angle.cos()).abs() as f64, -(w * angle.sin()).abs() as f64, q))
         }
         "RemoveOverlap" | "OverlapIntersect" | "FindIntersections" => {
             use crate::splineutil::splineoverlap::{overlap, Overlap};
@@ -1762,7 +1762,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Arr(out))
         }
         "AddAnchorPoint" => {
-            let (class, kind, x, y) = (arg(0).map(s).unwrap_or_default(), arg(1).map(s).unwrap_or_default(), n(arg(2), 0.0) as f32, n(arg(3), 0.0) as f32);
+            let (class, kind, x, y) = (arg(0).map(s).unwrap_or_default(), arg(1).map(s).unwrap_or_default(), n(arg(2), 0.0) as f64, n(arg(3), 0.0) as f64);
             let (open, i) = one(session)?;
             open.font.glyphs[i].anchors.push(crate::font::Anchor { name: if kind == "mark" { format!("_{class}") } else { class }, x, y });
             open.changed = true;
@@ -1832,7 +1832,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "InterpolateFonts" => {
-            let t = n(arg(0), 50.0) as f32 / 100.0;
+            let t = n(arg(0), 50.0) as f64 / 100.0;
             let other = crate::open(arg(1).map(s).ok_or("InterpolateFonts needs a file")?).map_err(|e| e.to_string())?;
             let (made, _) = crate::compare::interpolate(&session.font()?.font, &other, t);
             let len = made.glyphs.len();
@@ -1885,7 +1885,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             })
         }
         "AddHHint" | "AddVHint" | "AddDHint" => {
-            let (at, w) = (n(arg(0), 0.0) as f32, n(arg(1), 0.0) as f32);
+            let (at, w) = (n(arg(0), 0.0) as f64, n(arg(1), 0.0) as f64);
             let horizontal = name == "AddHHint";
             each(session, move |_, g, _| {
                 g.stems.add(horizontal, at, w);
@@ -1914,7 +1914,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                 }
                 _ => {
                     let m = crate::pshints::measure(&open.font);
-                    let list = |v: &[f32]| format!("[{}]", v.iter().map(|x| super::format_g(*x as f64)).collect::<Vec<_>>().join(" "));
+                    let list = |v: &[f64]| format!("[{}]", v.iter().map(|x| super::format_g(*x as f64)).collect::<Vec<_>>().join(" "));
                     let value = match key.as_str() {
                         "BlueValues" => list(&m.blue_values),
                         "OtherBlues" => list(&m.other_blues),
@@ -1998,7 +1998,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "SetWidth" | "SetVWidth" | "SetLBearing" | "SetRBearing" => {
-            let (v, rel) = (n(arg(0), 0.0) as f32, n(arg(1), 0.0) != 0.0);
+            let (v, rel) = (n(arg(0), 0.0) as f64, n(arg(1), 0.0) != 0.0);
             each(session, move |f, g, _| {
                 let idx = f.index_of(&g.name).unwrap_or(0);
                 let b = f.bounds(idx);
@@ -2070,7 +2070,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "SetKern" | "SetVKern" => {
-            let (other, v) = (arg(0).cloned().unwrap_or(Value::Void), n(arg(1), 0.0) as f32);
+            let (other, v) = (arg(0).cloned().unwrap_or(Value::Void), n(arg(1), 0.0) as f64);
             let (open, i) = one(session)?;
             let left = open.font.glyphs[i].name.clone();
             let right = glyph_index(&open.font, &other).map(|j| open.font.glyphs[j].name.clone()).ok_or("no such glyph")?;
@@ -2137,10 +2137,10 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                     Ok(Value::Void)
                 }
                 _ => {
-                    let design: Vec<f32> = match arg(0) {
+                    let design: Vec<f64> = match arg(0) {
                         Some(Value::Arr(v)) => v.iter().map(|x| match x {
-                            Value::Int(i) => *i as f32 / 65536.0,
-                            other => other.as_f64().unwrap_or(0.0) as f32,
+                            Value::Int(i) => *i as f64 / 65536.0,
+                            other => other.as_f64().unwrap_or(0.0) as f64,
                         }).collect(),
                         _ => return Err("Bad argument type".into()),
                     };

@@ -24,20 +24,20 @@ pub enum PairKind {
 pub struct Pair {
     pub left: String,
     pub right: String,
-    pub value: f32,
+    pub value: f64,
     pub kind: PairKind,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Kerning {
-    pairs: BTreeMap<(String, String), f32>,
+    pairs: BTreeMap<(String, String), f64>,
     groups: BTreeMap<String, Vec<String>>,
     left_group: HashMap<String, String>,
     right_group: HashMap<String, String>,
 }
 
 impl Kerning {
-    pub fn new(pairs: BTreeMap<(String, String), f32>, groups: BTreeMap<String, Vec<String>>) -> Self {
+    pub fn new(pairs: BTreeMap<(String, String), f64>, groups: BTreeMap<String, Vec<String>>) -> Self {
         let mut k = Kerning { pairs, groups, ..Default::default() };
         k.reindex();
         k
@@ -55,7 +55,7 @@ impl Kerning {
         self.right_group = side(RIGHT_PREFIX);
     }
 
-    pub fn pairs(&self) -> &BTreeMap<(String, String), f32> {
+    pub fn pairs(&self) -> &BTreeMap<(String, String), f64> {
         &self.pairs
     }
 
@@ -71,7 +71,7 @@ impl Kerning {
         self.right_group.get(glyph).map(String::as_str)
     }
 
-    pub fn get(&self, left: &str, right: &str) -> Option<f32> {
+    pub fn get(&self, left: &str, right: &str) -> Option<f64> {
         self.pairs.get(&(left.to_string(), right.to_string())).copied()
     }
 
@@ -96,7 +96,7 @@ impl Kerning {
             })
     }
 
-    pub fn value(&self, left: &str, right: &str) -> f32 {
+    pub fn value(&self, left: &str, right: &str) -> f64 {
         self.lookup(left, right).map_or(0.0, |p| p.value)
     }
 
@@ -114,7 +114,7 @@ impl Kerning {
     }
 
     /// Sets or, with `None`, removes the pair stored under these keys.
-    pub fn set(&mut self, left: &str, right: &str, value: Option<f32>) {
+    pub fn set(&mut self, left: &str, right: &str, value: Option<f64>) {
         let key = (left.to_string(), right.to_string());
         match value {
             Some(v) => self.pairs.insert(key, v),
@@ -221,8 +221,8 @@ pub mod auto {
     const BANDS: usize = 48;
 
     /// Leftmost and rightmost ink per horizontal band, in font units.
-    fn profile(font: &Font, index: usize, bottom: f32, top: f32) -> Vec<Option<(f32, f32)>> {
-        let mut polys: Vec<Vec<(f32, f32)>> = Vec::new();
+    fn profile(font: &Font, index: usize, bottom: f64, top: f64) -> Vec<Option<(f64, f64)>> {
+        let mut polys: Vec<Vec<(f64, f64)>> = Vec::new();
         let mut cur = (0.0, 0.0);
         font.outline(index).into_iter().for_each(|el| match el {
             PathEl::MoveTo(x, y) => {
@@ -235,7 +235,7 @@ pub mod auto {
             }
             PathEl::QuadTo(a, b, x, y) => {
                 (1..=6).for_each(|k| {
-                    let t = k as f32 / 6.0;
+                    let t = k as f64 / 6.0;
                     let u = 1.0 - t;
                     polys.last_mut().into_iter().for_each(|p| p.push((u * u * cur.0 + 2.0 * u * t * a + t * t * x, u * u * cur.1 + 2.0 * u * t * b + t * t * y)));
                 });
@@ -243,9 +243,9 @@ pub mod auto {
             }
             PathEl::CubicTo(a, b, c, d, x, y) => {
                 (1..=6).for_each(|k| {
-                    let t = k as f32 / 6.0;
+                    let t = k as f64 / 6.0;
                     let u = 1.0 - t;
-                    let f = |p0: f32, p1: f32, p2: f32, p3: f32| u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3;
+                    let f = |p0: f64, p1: f64, p2: f64, p3: f64| u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3;
                     polys.last_mut().into_iter().for_each(|p| p.push((f(cur.0, a, c, x), f(cur.1, b, d, y))));
                 });
                 cur = (x, y);
@@ -254,30 +254,30 @@ pub mod auto {
         });
         (0..BANDS)
             .map(|k| {
-                let y = bottom + (top - bottom) * (k as f32 + 0.5) / BANDS as f32;
-                let xs: Vec<f32> = polys
+                let y = bottom + (top - bottom) * (k as f64 + 0.5) / BANDS as f64;
+                let xs: Vec<f64> = polys
                     .iter()
                     .flat_map(|p| (0..p.len()).filter_map(move |i| {
                         let (a, b) = (p[i], p[(i + 1) % p.len()]);
                         ((a.1 <= y) != (b.1 <= y)).then(|| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0))
                     }))
                     .collect();
-                let lo = xs.iter().copied().reduce(f32::min)?;
-                let hi = xs.iter().copied().reduce(f32::max)?;
+                let lo = xs.iter().copied().reduce(f64::min)?;
+                let hi = xs.iter().copied().reduce(f64::max)?;
                 Some((lo, hi))
             })
             .collect()
     }
 
     /// The optical gap between two glyphs set side by side without kerning.
-    fn gap(font: &Font, left: usize, right: usize) -> Option<f32> {
+    fn gap(font: &Font, left: usize, right: usize) -> Option<f64> {
         let m = font.metrics;
         let (bottom, top) = (m.descender.min(0.0), m.ascender.max(m.cap_height));
         let (pl, pr) = (profile(font, left, bottom, top), profile(font, right, bottom, top));
         // Measured on Georgia: 0.4 em gives AV −160, LT −165, TO −50 at 2048
         // units, close to hand-kerned values; 0.25 barely kerned at all.
         let cap = m.units_per_em * 0.4;
-        let gaps: Vec<f32> = pl
+        let gaps: Vec<f64> = pl
             .iter()
             .zip(&pr)
             .filter_map(|(l, r)| {
@@ -285,7 +285,7 @@ pub mod auto {
                 Some(((font.glyphs[left].advance - l.1) + r.0).min(cap))
             })
             .collect();
-        (!gaps.is_empty()).then(|| gaps.iter().sum::<f32>() / gaps.len() as f32)
+        (!gaps.is_empty()).then(|| gaps.iter().sum::<f64>() / gaps.len() as f64)
     }
 
     /// Kerning for every ordered pair of `glyphs`, toward the reference pair's
@@ -295,7 +295,7 @@ pub mod auto {
     ///
     /// Glyphs in kerning groups are kerned by class: the group's first
     /// member among `glyphs` is measured and the pair goes on the group.
-    pub fn kern(font: &Font, glyphs: &[usize], reference: (usize, usize)) -> Vec<(String, String, f32)> {
+    pub fn kern(font: &Font, glyphs: &[usize], reference: (usize, usize)) -> Vec<(String, String, f64)> {
         let Some(target) = gap(font, reference.0, reference.1) else { return Vec::new() };
         let min = font.metrics.units_per_em * 0.01;
         // One representative per left key and per right key.
@@ -324,24 +324,24 @@ pub mod auto {
 
     /// Mean depth of each side's ink from the glyph's box, per band where
     /// it has ink, capped like `gap`: `(left, right)`.
-    fn side_depths(font: &Font, index: usize, bottom: f32, top: f32) -> Option<(f32, f32)> {
+    fn side_depths(font: &Font, index: usize, bottom: f64, top: f64) -> Option<(f64, f64)> {
         let (x0, _, x1, _) = font.bounds(index)?;
         let cap = font.metrics.units_per_em * 0.4;
-        let bands: Vec<(f32, f32)> = profile(font, index, bottom, top).into_iter().flatten().collect();
-        let n = bands.len() as f32;
-        (n > 0.0).then(|| (bands.iter().map(|b| (b.0 - x0).min(cap)).sum::<f32>() / n, bands.iter().map(|b| (x1 - b.1).min(cap)).sum::<f32>() / n))
+        let bands: Vec<(f64, f64)> = profile(font, index, bottom, top).into_iter().flatten().collect();
+        let n = bands.len() as f64;
+        (n > 0.0).then(|| (bands.iter().map(|b| (b.0 - x0).min(cap)).sum::<f64>() / n, bands.iter().map(|b| (x1 - b.1).min(cap)).sum::<f64>() / n))
     }
 
     /// New sidebearings for `glyphs` so each side's mean optical space
     /// matches the reference glyph's, measured between the baseline and
     /// `top`: `(index, left, right)`, rounded.
-    pub fn width(font: &Font, glyphs: &[usize], reference: usize, top: f32) -> Vec<(usize, f32, f32)> {
+    pub fn width(font: &Font, glyphs: &[usize], reference: usize, top: f64) -> Vec<(usize, f64, f64)> {
         let Some((rx0, _, rx1, _)) = font.bounds(reference) else { return Vec::new() };
         let Some((dl, dr)) = side_depths(font, reference, 0.0, top) else { return Vec::new() };
         // Half the depth difference: full equalisation of white space
         // over-corrects (Georgia's v came out at −90 against the designer's
         // −19); half lands within a few units on diagonals.
-        const K: f32 = 0.5;
+        const K: f64 = 0.5;
         let (target_l, target_r) = (rx0 + K * dl, font.glyphs[reference].advance - rx1 + K * dr);
         glyphs
             .iter()
@@ -372,7 +372,7 @@ pub mod auto {
             assert_eq!((l, r), (actual(n).0.round(), actual(n).1.round()));
             // Across a–z the result stays near Georgia's hand spacing: a
             // first pass, not a replacement for the designer.
-            let err: f32 = w.iter().map(|&(i, l, r)| (l - actual(i).0).abs() + (r - actual(i).1).abs()).sum::<f32>() / (2 * w.len()) as f32;
+            let err: f64 = w.iter().map(|&(i, l, r)| (l - actual(i).0).abs() + (r - actual(i).1).abs()).sum::<f64>() / (2 * w.len()) as f64;
             assert!(err < 30.0, "mean error {err} units at 2048 per em");
         }
 
@@ -427,7 +427,7 @@ pub mod vertical {
         let pairs = dict("pairs").map_or(BTreeMap::new(), |d| {
             d.iter()
                 .filter_map(|(l, rs)| Some((l, rs.as_dictionary()?)))
-                .flat_map(|(l, rs)| rs.iter().filter_map(move |(r, v)| Some(((l.clone(), r.clone()), v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64))? as f32))))
+                .flat_map(|(l, rs)| rs.iter().filter_map(move |(r, v)| Some(((l.clone(), r.clone()), v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64))? as f64))))
                 .collect()
         });
         let groups = dict("groups").map_or(BTreeMap::new(), |d| {

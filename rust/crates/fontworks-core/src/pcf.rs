@@ -120,7 +120,7 @@ pub fn write(s: &Strike, font_name: &str) -> Vec<u8> {
     });
     let mut sw_t = FORMAT.to_le_bytes().to_vec();
     sw_t.extend(be32(glyphs.len() as i32));
-    glyphs.iter().for_each(|g| sw_t.extend(be32((g.2.advance as f32 * 1000.0 / s.ppem.max(1) as f32).round() as i32)));
+    glyphs.iter().for_each(|g| sw_t.extend(be32((g.2.advance as f64 * 1000.0 / s.ppem.max(1) as f64).round() as i32)));
     let mut names_t = FORMAT.to_le_bytes().to_vec();
     names_t.extend(be32(glyphs.len() as i32));
     let mut name_bytes = Vec::new();

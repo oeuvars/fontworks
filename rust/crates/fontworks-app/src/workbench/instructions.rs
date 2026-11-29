@@ -221,7 +221,7 @@ impl Workbench {
                     .child(div().text_color(if status.1 { theme::red() } else { theme::lead() }).child(status.0)),
             )
             .child(code);
-        let points: Vec<(usize, f32, f32)> = glyph.contours.iter().flat_map(|c| &c.points).enumerate().map(|(i, p)| (i, p.x, p.y)).collect();
+        let points: Vec<(usize, f64, f64)> = glyph.contours.iter().flat_map(|c| &c.points).enumerate().map(|(i, p)| (i, p.x, p.y)).collect();
         let inspector = div()
             .w(px(260.0))
             .flex_none()

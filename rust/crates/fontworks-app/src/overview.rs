@@ -95,7 +95,7 @@ pub struct Line {
 }
 
 pub fn cell_width(font: &Font, g: &Glyph) -> f32 {
-    (g.advance * CELL_EM / font.metrics.units_per_em).max(MIN_CELL_W) + 16.0
+    (g.advance as f32 * CELL_EM / font.metrics.units_per_em as f32).max(MIN_CELL_W) + 16.0
 }
 
 /// Groups glyphs by category, in glyph order, and wraps each group to `width`.
@@ -139,7 +139,7 @@ pub fn cell(doc: Entity<Document>, index: usize, selected: bool) -> impl gpui::I
 }
 
 fn paint_cell(bounds: Bounds<Pixels>, m: &Metrics, g: &Glyph, outline: &[PathEl], selected: bool, window: &mut Window, cx: &mut App) {
-    let scale = CELL_EM / m.units_per_em;
+    let scale = CELL_EM / m.units_per_em as f32;
     let o = bounds.origin;
     let w = bounds.size.width;
     if let Some(m) = &g.mark {
@@ -154,7 +154,7 @@ fn paint_cell(bounds: Bounds<Pixels>, m: &Metrics, g: &Glyph, outline: &[PathEl]
         window.paint_quad(quad(bounds, px(0.0), theme::faded(theme::blue(), 0.12), px(0.0), theme::sheet(), BorderStyle::default()));
     }
     let base_y = o.y + px(BASELINE);
-    let xh_y = base_y - px(m.x_height * scale);
+    let xh_y = base_y - px(m.x_height as f32 * scale);
     stroke(&[(point(o.x, base_y), point(o.x + w, base_y))], 1.0, theme::blue(), window);
     stroke(&[(point(o.x, xh_y), point(o.x + w, xh_y))], 1.0, theme::faded(theme::blue(), 0.35), window);
 
@@ -162,9 +162,9 @@ fn paint_cell(bounds: Bounds<Pixels>, m: &Metrics, g: &Glyph, outline: &[PathEl]
         let r = Bounds::new(point(o.x + px(6.0), o.y + px(10.0)), size(w - px(12.0), px(CELL_H - 35.0)));
         window.paint_quad(quad(r, px(0.0), theme::faded(theme::sheet(), 0.0), px(1.0), theme::rule(), BorderStyle::Dashed));
     } else {
-        let left = o.x + (w - px(g.advance * scale)) / 2.0;
+        let left = o.x + (w - px(g.advance as f32 * scale)) / 2.0;
         let color: Hsla = if is_composite(g) { theme::lead().into() } else { theme::ink().into() };
-        fill(outline, |x, y| point(left + px(x * scale), base_y - px(y * scale)), color, window);
+        fill(outline, |x, y| point(left + px(x as f32 * scale), base_y - px(y as f32 * scale)), color, window);
     }
 
     if g.edited {
@@ -197,17 +197,17 @@ pub fn hero(doc: Entity<Document>, index: usize) -> impl gpui::IntoElement {
         let font = &doc.read(cx).font;
         let m = font.metrics;
         let g = &font.glyphs[index];
-        let (top, bottom, pad) = (m.ascender + 140.0, m.descender - 160.0, 28.0);
+        let (top, bottom, pad) = ((m.ascender + 140.0) as f32, (m.descender - 160.0) as f32, 28.0);
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let scale = ((h - pad * 2.0) / (top - bottom)).min((w - pad * 2.0) / (g.advance.max(m.units_per_em * 0.3) * 1.35));
-        let left = bounds.origin.x + px((w - g.advance * scale) / 2.0);
+        let scale = ((h - pad * 2.0) / (top - bottom)).min((w - pad * 2.0) / (g.advance.max(m.units_per_em * 0.3) as f32 * 1.35));
+        let left = bounds.origin.x + px((w - g.advance as f32 * scale) / 2.0);
         let base = bounds.origin.y + px((h - (top - bottom) * scale) / 2.0 + top * scale);
         [m.ascender, m.cap_height, m.x_height, 0.0, m.descender].iter().for_each(|v| {
-            let y = base - px(v * scale);
+            let y = base - px(*v as f32 * scale);
             let alpha = if *v == 0.0 { 0.9 } else { 0.38 };
             stroke(&[(point(bounds.origin.x, y), point(bounds.origin.x + bounds.size.width, y))], 1.0, theme::faded(theme::blue(), alpha), window);
         });
-        fill(&font.outline(index), |x, y| point(left + px(x * scale), base - px(y * scale)), theme::ink(), window);
+        fill(&font.outline(index), |x, y| point(left + px(x as f32 * scale), base - px(y as f32 * scale)), theme::ink(), window);
     })
     .size_full()
 }
@@ -216,11 +216,11 @@ pub fn hero(doc: Entity<Document>, index: usize) -> impl gpui::IntoElement {
 pub fn strip(doc: Entity<Document>, glyphs: Vec<usize>, em: f32, color: Hsla) -> impl gpui::IntoElement {
     canvas(|_, _, _| {}, move |bounds, _, window, cx| {
         let font = &doc.read(cx).font;
-        let scale = em / font.metrics.units_per_em;
+        let scale = em / font.metrics.units_per_em as f32;
         let base = bounds.origin.y + px(em * 0.8);
         glyphs.iter().fold(bounds.origin.x, |x, &i| {
-            fill(&font.outline(i), |gx, gy| point(x + px(gx * scale), base - px(gy * scale)), color, window);
-            x + px(font.glyphs[i].advance * scale + em * 0.18)
+            fill(&font.outline(i), |gx, gy| point(x + px(gx as f32 * scale), base - px(gy as f32 * scale)), color, window);
+            x + px(font.glyphs[i].advance as f32 * scale + em * 0.18)
         });
     })
     .size_full()
@@ -234,19 +234,19 @@ pub fn text_strip(doc: Entity<Document>, glyphs: Vec<Option<usize>>, current: us
         let started = std::time::Instant::now();
         let font = &doc.read(cx).font;
         let em = 30.0;
-        let scale = em / font.metrics.units_per_em;
+        let scale = em / font.metrics.units_per_em as f32;
         let base = bounds.origin.y + px(38.0);
-        let space = font.index_of_char(' ').map_or(em * 0.25, |i| font.glyphs[i].advance * scale);
+        let space = font.index_of_char(' ').map_or(em * 0.25, |i| font.glyphs[i].advance as f32 * scale);
         let right = bounds.origin.x + bounds.size.width;
         glyphs.iter().fold(bounds.origin.x, |x, g| {
             let Some(i) = *g else { return x + px(space) };
-            let w = px(font.glyphs[i].advance * scale);
+            let w = px(font.glyphs[i].advance as f32 * scale);
             if x + w > right {
                 return x + w;
             }
             let on = i == current;
             let color: Hsla = if on { theme::blue_ink().into() } else { theme::ink().into() };
-            fill(&font.outline(i), |gx, gy| point(x + px(gx * scale), base - px(gy * scale)), color, window);
+            fill(&font.outline(i), |gx, gy| point(x + px(gx as f32 * scale), base - px(gy as f32 * scale)), color, window);
             if on {
                 stroke(&[(point(x, base + px(7.0)), point(x + w, base + px(7.0)))], 1.0, theme::blue_ink(), window);
             }

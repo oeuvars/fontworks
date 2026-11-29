@@ -3371,7 +3371,7 @@ pub fn exclude(g: &mut Glyph, other: &[Contour], order2: bool) {
 mod tests {
     use super::*;
 
-    fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Contour {
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Contour {
         Contour { points: [(x0, y0), (x0, y1), (x1, y1), (x1, y0)].iter().map(|&(x, y)| Point::new(x, y, PointType::Line)).collect() }
     }
 

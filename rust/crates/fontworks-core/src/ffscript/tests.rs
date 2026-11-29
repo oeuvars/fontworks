@@ -28,7 +28,8 @@ fn the_language_runs() {
         )
         .unwrap();
     assert_eq!(v, Value::Int(130));
-    assert_eq!(s.output, "total 130 7 3 forge AB 16 8 0u41\n");
+    // FontForge's bPrint writes the values with no separator.
+    assert_eq!(s.output, "total13073forgeAB1680u0041\n");
     assert!(s.run("x = 1 +", vec![]).is_err());
     assert!(s.run("Nope()", vec![]).unwrap_err().contains("not a FontForge function"));
 }
@@ -59,7 +60,7 @@ fn a_batch_script_converts_and_edits_a_font() {
     .unwrap();
     let args = [concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fonts/Ambrosia.sfd").to_string(), dir.join("out.ttf").to_string_lossy().into_owned(), dir.join("out.sfd").to_string_lossy().into_owned()];
     let s = run_file(&script, &args).unwrap();
-    assert_eq!(s.output, "a 600\nTestPS 1\n");
+    assert_eq!(s.output, "a600\nTestPS1\n");
     let ttf = crate::open(dir.join("out.ttf")).unwrap();
     assert_eq!((ttf.glyph("a").unwrap().advance, ttf.info.family.as_str()), (600.0, "Test Family"));
     assert_eq!(crate::open(dir.join("out.sfd")).unwrap().info.postscript_name, "TestPS");
@@ -89,7 +90,6 @@ fn lookups_os2_values_and_preserved_tables_reach_the_output() {
         LoadTableFromFile("TEST", $3)
         SelectAll()
         AddInflections()
-        Balance()
         Harmonize()
         RoundToCluster()
         Generate($2)
@@ -130,7 +130,7 @@ fn names_comments_and_outline_builtins_work() {
         vec![Value::Str("t.pe".into()), Value::Str(font.into())],
     )
     .unwrap();
-    assert_eq!(s.output, "Mark Famille Ambrosia\n");
+    assert_eq!(s.output, "MarkFamilleAmbrosia\n");
     let open = s.font().unwrap();
     let a = open.font.index_of("a").unwrap();
     assert_eq!(open.font.glyphs[a].lib.get(&format!("{}comment", crate::ufo::ATTR_PREFIX)).and_then(|v| v.as_string()), Some("note"));
@@ -138,7 +138,7 @@ fn names_comments_and_outline_builtins_work() {
     open.font.glyphs[a].unicodes.push('\u{E001}');
     open.font.reindex();
     // Two open halves of a square join into one closed contour.
-    let p = |x: f32, y: f32, typ| crate::outline::Point { x, y, typ, smooth: false };
+    let p = |x: f64, y: f64, typ| crate::outline::Point { x, y, typ, smooth: false };
     use crate::outline::PointType::*;
     open.font.glyphs[a].contours = vec![
         crate::outline::Contour { points: vec![p(0.0, 0.0, Move), p(0.0, 100.0, Line), p(100.0, 100.0, Line)] },
@@ -177,11 +177,25 @@ fn multiple_master_builtins_switch_and_reblend() {
     )
     .unwrap();
     let lines: Vec<&str> = s.output.lines().collect();
-    assert!(lines[0].ends_with(" 1") && lines[1] == "1", "{}", s.output);
+    assert!(lines[0].ends_with("1") && lines[1] == "1", "{}", s.output);
     let mm = s.font().unwrap().font.mm.clone().unwrap();
     let lo: Vec<i64> = (0..mm.family.axes.len()).map(|a| (mm.axis_bounds(a).0 * 65536.0) as i64).collect();
     let arr = lo.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
     s.run(&format!("MMChangeWeight([{arr}])\nMMBlendToNewFont([{arr}])"), vec![]).unwrap();
     let a = mm.masters[0].index_of("a").unwrap();
     assert_eq!(s.font().unwrap().font.glyphs[a].advance, mm.masters[0].glyphs[a].advance);
+}
+
+#[test]
+fn balance_leaves_fontforges_nan_handles_and_generate_refuses_them() {
+    // FontForge's SplineBalance divides by zero on bar's mirrored cap
+    // handles: its own SFD output has "nan nan nan nan 58 714 c".
+    let font = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fonts/Ambrosia.sfd");
+    let out = std::env::temp_dir().join(format!("fontworks-test-{}-nan.ttf", std::process::id()));
+    let mut s = Session::default();
+    let e = s.run("Open($1)\nSelectAll()\nBalance()\nGenerate($2)", vec![Value::Str("t.pe".into()), Value::Str(font.into()), Value::Str(out.to_string_lossy().into_owned())]).unwrap_err();
+    assert!(e.contains("NaN value in spline creation"), "{e}");
+    let f = &s.font().unwrap().font;
+    let bar = &f.glyphs[f.index_of("bar").unwrap()].contours[0].points;
+    assert!(bar[1].x.is_nan() && bar[2].y.is_nan() && bar[3].x == 58.0);
 }

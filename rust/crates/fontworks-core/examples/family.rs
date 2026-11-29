@@ -12,7 +12,7 @@ use fontworks_core::edit::{self, Selection};
 use fontworks_core::{Document, Font};
 use norad::designspace::{Axis, DesignSpaceDocument, Dimension, Instance, Source};
 
-fn derive(src: &Font, widen: f32, slant: f32) -> Font {
+fn derive(src: &Font, widen: f64, slant: f64) -> Font {
     let mut f = src.clone();
     f.glyphs.iter_mut().for_each(|g| {
         g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| p.x = p.x * widen + p.y * slant);

@@ -536,7 +536,7 @@ pub fn glif(font: &Font, index: usize, layer: Layer, version: i32) -> String {
         format!("{}{}", if is_mark(k, a) { "_" } else { "" }, xml_escape(base))
     };
     if version >= 3 && layer == Layer::Fore {
-        g.anchors.iter().enumerate().for_each(|(k, a)| o += &format!("  <anchor x=\"{}\" y=\"{}\" name=\"{}\"/>\n", format_g(ss::widen(a.x)), format_g(ss::widen(a.y)), anchor_name(k, a)));
+        g.anchors.iter().enumerate().for_each(|(k, a)| o += &format!("  <anchor x=\"{}\" y=\"{}\" name=\"{}\"/>\n", format_g(a.x), format_g(a.y), anchor_name(k, a)));
     }
     if let Some(note) = g.lib.get(&format!("{}comment", crate::ufo::ATTR_PREFIX)).and_then(|v| v.as_string()) {
         o += &format!("  <note>{}</note>\n", xml_escape(note));
@@ -549,7 +549,7 @@ pub fn glif(font: &Font, index: usize, layer: Layer, version: i32) -> String {
         o += "  <outline>\n";
         if version < 3 && layer == Layer::Fore {
             g.anchors.iter().enumerate().for_each(|(k, a)| {
-                o += &format!("    <contour>\n      <point x=\"{}\" y=\"{}\" type=\"move\" name=\"{}\"/>\n    </contour>\n", format_g(ss::widen(a.x)), format_g(ss::widen(a.y)), anchor_name(k, a));
+                o += &format!("    <contour>\n      <point x=\"{}\" y=\"{}\" type=\"move\" name=\"{}\"/>\n    </contour>\n", format_g(a.x), format_g(a.y), anchor_name(k, a));
             });
         }
         contours.iter().for_each(|c| {
@@ -559,7 +559,7 @@ pub fn glif(font: &Font, index: usize, layer: Layer, version: i32) -> String {
             let closed = c.is_closed();
             let start = pts.iter().position(|p| p.on_curve()).unwrap_or(0);
             let order: Vec<usize> = if closed { (0..n).map(|k| (start + k) % n).collect() } else { (0..n).collect() };
-            let w = |v: f32| format_g(ss::widen(v));
+            let w = |v: f64| format_g(v);
             order.iter().enumerate().for_each(|(k, &i)| {
                 let p = &pts[i];
                 if p.on_curve() {
@@ -578,7 +578,7 @@ pub fn glif(font: &Font, index: usize, layer: Layer, version: i32) -> String {
             o += "    </contour>\n";
         });
         comps.iter().filter(|c| font.index_of(&c.base).is_some()).for_each(|c| {
-            let t = c.transform.map(ss::widen);
+            let t = c.transform;
             let mut attrs = format!("base=\"{}\"", xml_escape(&c.base));
             [(0, 1.0, "xScale"), (3, 1.0, "yScale"), (1, 0.0, "xyScale"), (2, 0.0, "yxScale"), (4, 0.0, "xOffset"), (5, 0.0, "yOffset")].iter().for_each(|(k, def, name)| {
                 if t[*k] != *def {

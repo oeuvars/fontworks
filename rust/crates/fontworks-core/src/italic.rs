@@ -15,7 +15,7 @@ use crate::pshints::{segments, spans};
 
 /// How far the lowercase is condensed (FontForge's default x-height
 /// percentage).
-const CONDENSE: f32 = 0.91;
+const CONDENSE: f64 = 0.91;
 
 fn op(a: &BezPath, b: &BezPath, how: linesweeper::BinaryOp, quadratic: bool) -> Vec<Contour> {
     linesweeper::binary_op(a, b, linesweeper::FillRule::NonZero, how).map_or_else(|_| Vec::new(), |r| r.contours().flat_map(|c| from_kurbo(&c.path, quadratic)).collect())
@@ -31,8 +31,8 @@ fn rects(rs: &[Rect]) -> BezPath {
 /// stem above them. A serif is a flat run on `base` no longer than 3.6
 /// stems whose ink narrows, within one stem's height, to a single column
 /// between 0.6 and 1.6 stems wide. Returns whether anything was cut.
-pub fn cut_serifs(g: &mut Glyph, base: f32, stem: f32, quadratic: bool) -> bool {
-    let feet: Vec<(f32, f32)> = g
+pub fn cut_serifs(g: &mut Glyph, base: f64, stem: f64, quadratic: bool) -> bool {
+    let feet: Vec<(f64, f64)> = g
         .contours
         .iter()
         .filter(|c| c.is_closed())
@@ -52,12 +52,12 @@ pub fn cut_serifs(g: &mut Glyph, base: f32, stem: f32, quadratic: bool) -> bool 
         return false;
     }
     let segs = segments(&g.contours.iter().flat_map(|c| c.path()).collect::<Vec<_>>());
-    let within = |y: f32, (a, b): (f32, f32)| spans(&segs, y, false).into_iter().filter(|s| s.1 > a && s.0 < b).map(|s| (s.0.max(a), s.1.min(b))).collect::<Vec<_>>();
+    let within = |y: f64, (a, b): (f64, f64)| spans(&segs, y, false).into_iter().filter(|s| s.1 > a && s.0 < b).map(|s| (s.0.max(a), s.1.min(b))).collect::<Vec<_>>();
     let mut cut = Vec::new();
     let mut keep = Vec::new();
     feet.iter().for_each(|&foot| {
         let len = foot.1 - foot.0;
-        let top = (1..).map(|k| base + 2.0 * k as f32).take_while(|y| *y <= base + stem).find(|&y| within(y, foot).iter().map(|s| s.1 - s.0).sum::<f32>() <= 0.7 * len);
+        let top = (1..).map(|k| base + 2.0 * k as f64).take_while(|y| *y <= base + stem).find(|&y| within(y, foot).iter().map(|s| s.1 - s.0).sum::<f64>() <= 0.7 * len);
         let Some(top) = top else { return };
         let cols = within(top + 3.0, foot);
         if cols.len() != 1 || !(stem * 0.6..=stem * 1.6).contains(&(cols[0].1 - cols[0].0)) {
@@ -94,9 +94,9 @@ fn a_from_d(font: &Font, d: &Glyph, quadratic: bool) -> Option<Glyph> {
 }
 
 /// Extends `f`'s stem through the descender as a straight tail.
-fn f_tail(g: &mut Glyph, stem: f32, descender: f32, quadratic: bool) {
+fn f_tail(g: &mut Glyph, stem: f64, descender: f64, quadratic: bool) {
     let segs = segments(&g.contours.iter().flat_map(|c| c.path()).collect::<Vec<_>>());
-    let cols: Vec<(f32, f32)> = spans(&segs, stem, false).into_iter().filter(|s| (stem * 0.6..=stem * 1.8).contains(&(s.1 - s.0))).collect();
+    let cols: Vec<(f64, f64)> = spans(&segs, stem, false).into_iter().filter(|s| (stem * 0.6..=stem * 1.8).contains(&(s.1 - s.0))).collect();
     let [(x0, x1)] = cols[..] else { return };
     let tail = Rect::new(x0 as f64, (descender * 0.85) as f64, x1 as f64, (stem * 1.5) as f64);
     g.contours = op(&to_kurbo(&g.contours), &rects(&[tail]), linesweeper::BinaryOp::Union, quadratic);
@@ -105,9 +105,9 @@ fn f_tail(g: &mut Glyph, stem: f32, descender: f32, quadratic: bool) {
 
 /// The font made italic at `angle` degrees: every glyph's new state (all
 /// marked edited) and the font info with the italic angle and style set.
-pub fn italicize(font: &Font, angle: f32) -> (Vec<Glyph>, Info) {
+pub fn italicize(font: &Font, angle: f64) -> (Vec<Glyph>, Info) {
     let quadratic = font.format == crate::Format::TrueType || font.glyphs.iter().any(crate::edit::is_quadratic);
-    let stem = crate::pshints::histogram(font, false).into_iter().max_by_key(|(_, n)| *n).map_or(font.info.units_per_em * 0.08, |(w, _)| w as f32);
+    let stem = crate::pshints::histogram(font, false).into_iter().max_by_key(|(_, n)| *n).map_or(font.info.units_per_em * 0.08, |(w, _)| w as f64);
     let tan = angle.to_radians().tan();
     let mid = font.metrics.x_height / 2.0;
     let alpha = font.index_of_char('\u{0251}').map(|i| font.glyphs[i].clone());
@@ -165,16 +165,16 @@ mod tests {
         let (glyphs, info) = super::italicize(&font, 12.0);
         assert_eq!((info.italic_angle, info.style.as_str()), (-12.0, "Italic"));
         let n = font.index_of_char('n').unwrap();
-        let ink = |g: &crate::Glyph, y: f32| {
+        let ink = |g: &crate::Glyph, y: f64| {
             let segs = crate::pshints::segments(&g.contours.iter().flat_map(|c| c.path()).collect::<Vec<_>>());
-            crate::pshints::spans(&segs, y, false).iter().map(|s| s.1 - s.0).sum::<f32>()
+            crate::pshints::spans(&segs, y, false).iter().map(|s| s.1 - s.0).sum::<f64>()
         };
         // Georgia n's two feet carry serifs; just above the baseline the
         // italic n has only its two stems left.
         let (roman, italic) = (ink(&font.glyphs[n], 3.0), ink(&glyphs[n], 3.0));
         assert!(italic < roman * 0.7, "roman {roman}, italic {italic}");
         // The slant leans the top right: x-height ink starts further right.
-        let left = |g: &crate::Glyph, y: f32| {
+        let left = |g: &crate::Glyph, y: f64| {
             let segs = crate::pshints::segments(&g.contours.iter().flat_map(|c| c.path()).collect::<Vec<_>>());
             crate::pshints::spans(&segs, y, false).first().map_or(0.0, |s| s.0)
         };

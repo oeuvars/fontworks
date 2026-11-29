@@ -15,12 +15,12 @@ pub struct Mm {
     pub family: Family,
     pub masters: Vec<Font>,
     /// The blend coordinates the font is drawn at.
-    pub blend: Vec<f32>,
+    pub blend: Vec<f64>,
 }
 
 impl Mm {
     /// Blend coordinate for a design value on `axis`.
-    pub fn design_to_blend(&self, axis: usize, design: f32) -> f32 {
+    pub fn design_to_blend(&self, axis: usize, design: f64) -> f64 {
         let map = &self.family.axes[axis].map;
         if map.is_empty() {
             return design;
@@ -36,12 +36,12 @@ impl Mm {
     }
 
     /// Design value for a blend coordinate on `axis`.
-    pub fn blend_to_design(&self, axis: usize, blend: f32) -> f32 {
+    pub fn blend_to_design(&self, axis: usize, blend: f64) -> f64 {
         self.family.axes[axis].design_to_user(blend)
     }
 
     /// Design bounds of an axis: (lowest, current, highest).
-    pub fn axis_bounds(&self, axis: usize) -> (f32, f32, f32) {
+    pub fn axis_bounds(&self, axis: usize) -> (f64, f64, f64) {
         let map = &self.family.axes[axis].map;
         let lo = map.first().map_or(0.0, |m| m.0);
         let hi = map.last().map_or(1.0, |m| m.0);
@@ -49,7 +49,7 @@ impl Mm {
     }
 
     /// Each master's weight at blend coordinates `blend`.
-    pub fn weights(&self, blend: &[f32]) -> Vec<f32> {
+    pub fn weights(&self, blend: &[f64]) -> Vec<f64> {
         self.family
             .masters
             .iter()
@@ -64,7 +64,7 @@ impl Mm {
 
     /// The masters' glyphs blended at `blend`. Glyphs must have the same
     /// points in every master, as Multiple Master requires.
-    pub fn blend_glyphs(&self, blend: &[f32]) -> Result<Vec<Glyph>, String> {
+    pub fn blend_glyphs(&self, blend: &[f64]) -> Result<Vec<Glyph>, String> {
         let w = self.weights(blend);
         let first = self.masters.first().ok_or("a Multiple Master font needs masters")?;
         first
@@ -91,11 +91,11 @@ impl Mm {
 
     /// The font at design values `design` (one per axis): FontForge's
     /// MMChangeWeight. Returns the blended glyphs.
-    pub fn reblend(&mut self, design: &[f32]) -> Result<Vec<Glyph>, String> {
+    pub fn reblend(&mut self, design: &[f64]) -> Result<Vec<Glyph>, String> {
         if design.len() != self.family.axes.len() {
             return Err("Incorrect number of blend values".into());
         }
-        let blend: Vec<f32> = design.iter().enumerate().map(|(a, d)| self.design_to_blend(a, *d)).collect();
+        let blend: Vec<f64> = design.iter().enumerate().map(|(a, d)| self.design_to_blend(a, *d)).collect();
         let glyphs = self.blend_glyphs(&blend)?;
         self.blend = blend;
         Ok(glyphs)
@@ -107,19 +107,23 @@ struct Pen(Vec<Contour>);
 
 impl read_fonts::model::glyph::outline::PathSink for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
+        let (x, y) = (x as f64, y as f64);
         self.0.push(Contour { points: vec![Point::new(x, y, PointType::Line)] });
     }
     fn line_to(&mut self, x: f32, y: f32) {
+        let (x, y) = (x as f64, y as f64);
         if let Some(c) = self.0.last_mut() {
             c.points.push(Point::new(x, y, PointType::Line));
         }
     }
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        let (cx0, cy0, x, y) = (cx0 as f64, cy0 as f64, x as f64, y as f64);
         if let Some(c) = self.0.last_mut() {
             c.points.extend([Point::new(cx0, cy0, PointType::OffCurve), Point::new(x, y, PointType::QCurve)]);
         }
     }
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        let (cx0, cy0, cx1, cy1, x, y) = (cx0 as f64, cy0 as f64, cx1 as f64, cy1 as f64, x as f64, y as f64);
         if let Some(c) = self.0.last_mut() {
             c.points.extend([Point::new(cx0, cy0, PointType::OffCurve), Point::new(cx1, cy1, PointType::OffCurve), Point::new(x, y, PointType::Curve)]);
         }
@@ -151,7 +155,7 @@ pub fn from_type1(font: &Font, data: &[u8]) -> Option<Mm> {
         .enumerate()
         .map(|(a, ax)| {
             let name = ax.name().map_or_else(|| format!("Axis{a}"), str::to_string);
-            Axis { tag: name.to_lowercase().chars().chain(std::iter::repeat(' ')).take(4).collect(), name, minimum: 0.0, default: 0.0, maximum: 1.0, map: ax.design_map().map(|(d, b)| (d as f32, b.to_f32())).collect() }
+            Axis { tag: name.to_lowercase().chars().chain(std::iter::repeat(' ')).take(4).collect(), name, minimum: 0.0, default: 0.0, maximum: 1.0, map: ax.design_map().map(|(d, b)| (d as f64, b.to_f64())).collect() }
         })
         .collect();
     let gids: Vec<(GlyphId, String)> = t1.glyph_names().map(|(g, n)| (g, n.to_string())).collect();
@@ -166,7 +170,7 @@ pub fn from_type1(font: &Font, data: &[u8]) -> Option<Mm> {
                 if let Ok(adv) = inst.draw(*gid, None, &mut pen) {
                     f.glyphs[i].contours = pen.0;
                     if let Some(a) = adv {
-                        f.glyphs[i].advance = a;
+                        f.glyphs[i].advance = a as f64;
                     }
                 }
             });
@@ -176,11 +180,11 @@ pub fn from_type1(font: &Font, data: &[u8]) -> Option<Mm> {
         .collect();
     // Standard corner order: master m sits at bit a of m on axis a.
     let family_masters = (0..n)
-        .map(|m| Master { name: format!("Master {m}"), path: font.path.with_extension(format!("m{m}.ufo")), location: axes.iter().enumerate().map(|(a, ax)| (ax.name.clone(), ((m >> a) & 1) as f32)).collect() })
+        .map(|m| Master { name: format!("Master {m}"), path: font.path.with_extension(format!("m{m}.ufo")), location: axes.iter().enumerate().map(|(a, ax)| (ax.name.clone(), ((m >> a) & 1) as f64)).collect() })
         .collect();
     let mut default = vec![Fixed::ZERO; axes.len()];
     mm.default_blend(&mut default);
-    Some(Mm { family: Family { path: font.path.with_extension("designspace"), axes, masters: family_masters, instances: Vec::new() }, masters, blend: default.iter().map(|b| b.to_f32()).collect() })
+    Some(Mm { family: Family { path: font.path.with_extension("designspace"), axes, masters: family_masters, instances: Vec::new() }, masters, blend: default.iter().map(|b| b.to_f64()).collect() })
 }
 
 /// The masters of an MM SFD file, with the blend its default sits at.
@@ -203,8 +207,8 @@ mod tests {
         let g = mm.blend_glyphs(&corner).unwrap();
         let a = mm.masters[0].index_of("a").unwrap();
         assert_eq!(g[a].contours, mm.masters[0].glyphs[a].contours);
-        let lo: Vec<f32> = (0..mm.family.axes.len()).map(|i| mm.axis_bounds(i).0).collect();
-        let hi: Vec<f32> = (0..mm.family.axes.len()).map(|i| mm.axis_bounds(i).2).collect();
+        let lo: Vec<f64> = (0..mm.family.axes.len()).map(|i| mm.axis_bounds(i).0).collect();
+        let hi: Vec<f64> = (0..mm.family.axes.len()).map(|i| mm.axis_bounds(i).2).collect();
         assert_eq!(mm.reblend(&lo).unwrap()[a].advance, mm.masters[0].glyphs[a].advance);
         let top = mm.masters.len() - 1;
         assert!((mm.reblend(&hi).unwrap()[a].advance - mm.masters[top].glyphs[a].advance).abs() < 0.01);

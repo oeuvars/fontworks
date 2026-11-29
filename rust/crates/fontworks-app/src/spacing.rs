@@ -31,7 +31,7 @@ fn glyphs_for(font: &Font, text: &str) -> Vec<usize> {
 }
 
 /// Pen positions for a run of glyphs, in font units, kerning applied.
-fn layout(font: &Font, glyphs: &[usize]) -> Vec<f32> {
+fn layout(font: &Font, glyphs: &[usize]) -> Vec<f64> {
     let mut x = 0.0;
     glyphs
         .iter()
@@ -47,11 +47,11 @@ fn layout(font: &Font, glyphs: &[usize]) -> Vec<f32> {
         .collect()
 }
 
-fn draw_run(font: &Font, glyphs: &[usize], xs: &[f32], origin: gpui::Point<Pixels>, em: f32, color: Hsla, window: &mut Window) {
-    let scale = em / font.metrics.units_per_em;
+fn draw_run(font: &Font, glyphs: &[usize], xs: &[f64], origin: gpui::Point<Pixels>, em: f32, color: Hsla, window: &mut Window) {
+    let scale = em / font.metrics.units_per_em as f32;
     glyphs.iter().zip(xs).for_each(|(&g, &x)| {
-        let left = origin.x + px(x * scale);
-        fill(&font.outline(g), |gx, gy| point(left + px(gx * scale), origin.y - px(gy * scale)), color, window);
+        let left = origin.x + px(x as f32 * scale);
+        fill(&font.outline(g), |gx, gy| point(left + px(gx as f32 * scale), origin.y - px(gy as f32 * scale)), color, window);
     });
 }
 
@@ -86,13 +86,13 @@ fn paint_proof(bounds: Bounds<Pixels>, font: &Font, selected: Option<&(String, S
     LINES.iter().for_each(|(text, em)| {
         let glyphs = glyphs_for(font, text);
         let xs = layout(font, &glyphs);
-        let scale = em / font.metrics.units_per_em;
+        let scale = em / font.metrics.units_per_em as f32;
         let base = top + px(em * 0.84);
         stroke(&[(point(left, base), point(right, base))], 1.0, theme::faded(theme::blue(), 0.5), window);
         glyphs.windows(2).enumerate().for_each(|(i, w)| {
             let (l, r) = (&font.glyphs[w[0]].name, &font.glyphs[w[1]].name);
-            let x0 = left + px(xs[i] * scale);
-            let x1 = left + px((xs[i + 1] + font.glyphs[w[1]].advance) * scale);
+            let x0 = left + px(xs[i] as f32 * scale);
+            let x1 = left + px((xs[i + 1] + font.glyphs[w[1]].advance) as f32 * scale);
             let pair_box = Bounds::from_corners(point(x0, top - px(6.0)), point(x1, base + px(em * 0.14)));
             if !selection_drawn && selected.is_some_and(|(sl, sr)| sl == l && sr == r) {
                 selection_drawn = true;
@@ -101,13 +101,13 @@ fn paint_proof(bounds: Bounds<Pixels>, font: &Font, selected: Option<&(String, S
             // The click target is the join: right half of the left glyph and
             // left half of the right glyph.
             let join = Bounds::from_corners(
-                point(left + px((xs[i] + font.glyphs[w[0]].advance / 2.0) * scale), top),
-                point(left + px((xs[i + 1] + font.glyphs[w[1]].advance / 2.0) * scale), base),
+                point(left + px((xs[i] + font.glyphs[w[0]].advance / 2.0) as f32 * scale), top),
+                point(left + px((xs[i + 1] + font.glyphs[w[1]].advance / 2.0) as f32 * scale), base),
             );
             found.push((join, l.clone(), r.clone()));
             let v = font.kerning.value(l, r);
             if v != 0.0 {
-                let x = left + px(xs[i + 1] * scale);
+                let x = left + px(xs[i + 1] as f32 * scale);
                 let y = base + px(if *em > 40.0 { 22.0 } else { 12.0 });
                 stroke(&[(point(x, y - px(8.0)), point(x, y - px(2.0)))], 1.0, theme::blue(), window);
                 let text = format!("{}", v.round() as i32).replace('-', "−");
@@ -125,8 +125,8 @@ fn paint_proof(bounds: Bounds<Pixels>, font: &Font, selected: Option<&(String, S
     top += px(16.0);
     PARAGRAPHS.iter().for_each(|(text, em)| {
         labels.push((format!("{}", *em as i32), point(left, top + px(2.0)), 12.0, theme::lead().into(), true));
-        let scale = em / font.metrics.units_per_em;
-        let column = f32::from(right - left - px(60.0)) / scale;
+        let scale = em / font.metrics.units_per_em as f32;
+        let column = f64::from(f32::from(right - left - px(60.0)) / scale);
         let lines = wrap(font, text, column);
         let leading = em * if *em > 20.0 { 1.3 } else { 1.45 };
         lines.iter().for_each(|line| {
@@ -148,7 +148,7 @@ fn paint_vertical(bounds: Bounds<Pixels>, font: &Font, selected: Option<&(String
     let mut labels: Labels = Vec::new();
     let mut found = Vec::new();
     let upm = font.metrics.units_per_em;
-    let scale = EM / upm;
+    let scale = EM / upm as f32;
     let words = ["AVATAR", "LYTOWN", "Tower"].map(|w| glyphs_for(font, w));
     let pairs = font.vkerning.pairs().keys().filter_map(|(l, r)| Some(vec![font.index_of(&representative_in(&font.vkerning, l))?, font.index_of(&representative_in(&font.vkerning, r))?]));
     let columns: Vec<Vec<usize>> = words.into_iter().filter(|w| !w.is_empty()).chain(pairs).collect();
@@ -159,13 +159,13 @@ fn paint_vertical(bounds: Bounds<Pixels>, font: &Font, selected: Option<&(String
     let mut row_top = bounds.origin.y + px(26.0);
     let mut selection_drawn = false;
     columns.chunks(per_row).for_each(|row| {
-        let mut deepest = 0.0f32;
+        let mut deepest = 0.0f64;
         row.iter().enumerate().for_each(|(c, glyphs)| {
             let mid = bounds.origin.x + px(40.0 + pitch * (c as f32 + 0.5));
             stroke(&[(point(mid, row_top), point(mid, row_top + px(6.0)))], 1.0, theme::faded(theme::blue(), 0.5), window);
             // Pen positions down the column, in font units.
             let mut y = 0.0;
-            let ys: Vec<f32> = glyphs
+            let ys: Vec<f64> = glyphs
                 .iter()
                 .enumerate()
                 .map(|(i, &g)| {
@@ -178,7 +178,7 @@ fn paint_vertical(bounds: Bounds<Pixels>, font: &Font, selected: Option<&(String
                 })
                 .collect();
             deepest = deepest.max(y);
-            let to_screen = |units: f32| row_top + px(units * scale);
+            let to_screen = |units: f64| row_top + px(units as f32 * scale);
             glyphs.windows(2).enumerate().for_each(|(i, w)| {
                 let (l, r) = (&font.glyphs[w[0]].name, &font.glyphs[w[1]].name);
                 let half = px(pitch / 2.0 - 4.0);
@@ -200,13 +200,13 @@ fn paint_vertical(bounds: Bounds<Pixels>, font: &Font, selected: Option<&(String
                 }
             });
             glyphs.iter().zip(&ys).for_each(|(&g, &y)| {
-                let left = mid - px(font.glyphs[g].advance * scale / 2.0);
+                let left = mid - px(font.glyphs[g].advance as f32 * scale / 2.0);
                 let top = to_screen(y);
                 let o = origin(g);
-                fill(&font.outline(g), |gx, gy| point(left + px(gx * scale), top + px((o - gy) * scale)), theme::ink(), window);
+                fill(&font.outline(g), |gx, gy| point(left + px(gx as f32 * scale), top + px((o - gy) as f32 * scale)), theme::ink(), window);
             });
         });
-        row_top += px(deepest * scale + 40.0);
+        row_top += px(deepest as f32 * scale + 40.0);
     });
     *hits.borrow_mut() = found;
     labels
@@ -217,7 +217,7 @@ fn representative_in(kerning: &Kerning, key: &str) -> String {
 }
 
 /// Breaks text into lines no wider than `width` font units, at spaces.
-fn wrap(font: &Font, text: &str, width: f32) -> Vec<String> {
+fn wrap(font: &Font, text: &str, width: f64) -> Vec<String> {
     let measure = |s: &str| {
         let g = glyphs_for(font, s);
         let xs = layout(font, &g);

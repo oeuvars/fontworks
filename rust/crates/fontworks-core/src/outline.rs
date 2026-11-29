@@ -18,14 +18,14 @@ pub enum PointType {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
-    pub x: f32,
-    pub y: f32,
+    pub x: f64,
+    pub y: f64,
     pub typ: PointType,
     pub smooth: bool,
 }
 
 impl Point {
-    pub fn new(x: f32, y: f32, typ: PointType) -> Self {
+    pub fn new(x: f64, y: f64, typ: PointType) -> Self {
         Point { x, y, typ, smooth: false }
     }
 
@@ -42,17 +42,17 @@ pub struct Contour {
 /// One step of an outline, in font units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PathEl {
-    MoveTo(f32, f32),
-    LineTo(f32, f32),
-    QuadTo(f32, f32, f32, f32),
-    CubicTo(f32, f32, f32, f32, f32, f32),
+    MoveTo(f64, f64),
+    LineTo(f64, f64),
+    QuadTo(f64, f64, f64, f64),
+    CubicTo(f64, f64, f64, f64, f64, f64),
     Close,
 }
 
 impl PathEl {
     /// Applies an affine transform `[xx, xy, yx, yy, dx, dy]` (UFO order).
-    pub fn transform(self, t: &[f32; 6]) -> PathEl {
-        let p = |x: f32, y: f32| (t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]);
+    pub fn transform(self, t: &[f64; 6]) -> PathEl {
+        let p = |x: f64, y: f64| (t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]);
         match self {
             PathEl::MoveTo(x, y) => {
                 let (x, y) = p(x, y);
@@ -176,7 +176,7 @@ pub fn infer_smooth(contour: &mut Contour) {
 mod tests {
     use super::*;
 
-    fn pt(x: f32, y: f32, typ: PointType) -> Point {
+    fn pt(x: f64, y: f64, typ: PointType) -> Point {
         Point::new(x, y, typ)
     }
 

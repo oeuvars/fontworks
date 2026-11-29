@@ -14,11 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString, PyTuple};
 
 /// A stored coordinate as the decimal it was written as: the model keeps
-/// f32, FontForge doubles, so 174.4 must not come back as 174.39999….
-fn dec(v: f32) -> f64 {
-    v.to_string().parse().unwrap_or(v as f64)
-}
-
+/// f64, FontForge doubles, so 174.4 must not come back as 174.39999….
 fn err(e: impl std::fmt::Display) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
@@ -36,16 +32,16 @@ fn encoding_name(f: &Font) -> String {
 /// A stem as FontForge's python reports it: a ghost (kept here with a
 /// negative width) moves its start past its width and reports the width
 /// negative (PyFF_Glyph_get_hints).
-fn hint_py(at: f32, w: f32) -> (f64, f64) {
-    if w < 0.0 { (dec(at) - dec(w), dec(w)) } else { (dec(at), dec(w)) }
+fn hint_py(at: f64, w: f64) -> (f64, f64) {
+    if w < 0.0 { (at - w, w) } else { (at, w) }
 }
 
 /// The reverse, as PyFF_Glyph_set_hints takes stems: widths -20 and -21
 /// are ghosts, and any negative width runs back from its start.
-fn hint_in(start: f64, width: f64) -> (f32, f32) {
+fn hint_in(start: f64, width: f64) -> (f64, f64) {
     let ghost = width == -20.0 || width == -21.0;
     let (start, width) = if width < 0.0 { (start + width, -width) } else { (start, width) };
-    (start as f32, if ghost { -width as f32 } else { width as f32 })
+    (start as f64, if ghost { -width as f64 } else { width as f64 })
 }
 
 /// An anchor point from FontForge's (class, type, x, y[, selected][, lig index])
@@ -69,7 +65,7 @@ fn anchor_from_tuple(t: &Bound<'_, PyTuple>) -> PyResult<(fontworks_core::Anchor
         return Err(pyo3::exceptions::PyTypeError::new_err("You may not specify a ligature index for a non-ligature anchor point"));
     }
     let name = if kind == "mark" { format!("_{class}") } else { class };
-    Ok((fontworks_core::Anchor { name, x: x as f32, y: y as f32 }, (kind, lig)))
+    Ok((fontworks_core::Anchor { name, x: x as f64, y: y as f64 }, (kind, lig)))
 }
 
 /// A transformation flag tuple, each name checked against `known`.
@@ -284,7 +280,7 @@ impl PyContour {
             points: (0..c.points.len())
                 .map(|i| {
                     let p = c.points[i];
-                    let point = PyPoint { interpolated: listed[i].1.is_none(), ..PyPoint::new(dec(p.x), dec(p.y), p.typ != PointType::OffCurve, point_kind(&c, i), false) };
+                    let point = PyPoint { interpolated: listed[i].1.is_none(), ..PyPoint::new(p.x, p.y, p.typ != PointType::OffCurve, point_kind(&c, i), false) };
                     Py::new(py, point).unwrap()
                 })
                 .collect(),
@@ -336,7 +332,7 @@ impl PyContour {
                     let prev = pts[(i + n - 1) % n].on_curve;
                     if prev || (!self.closed && i == 0) { PointType::Line } else if self.is_quadratic { PointType::QCurve } else { PointType::Curve }
                 };
-                Point { x: p.x as f32, y: p.y as f32, typ, smooth: p.on_curve && p.kind != 0 }
+                Point { x: p.x as f64, y: p.y as f64, typ, smooth: p.on_curve && p.kind != 0 }
             })
             .collect();
         Contour { points }
@@ -833,7 +829,7 @@ impl PyGlyph {
     #[setter]
     fn set_width(&self, w: f64) -> PyResult<()> {
         self.edit(|_, g, _| {
-            g.advance = w as f32;
+            g.advance = w as f64;
             g.lib.remove(&format!("{}widthset", fontworks_core::ATTR_PREFIX));
         })
     }
@@ -843,7 +839,7 @@ impl PyGlyph {
     }
     #[setter]
     fn set_vwidth(&self, h: f64) -> PyResult<()> {
-        self.edit(|_, g, _| g.height = Some(h as f32))
+        self.edit(|_, g, _| g.height = Some(h as f64))
     }
     #[getter]
     fn left_side_bearing(&self) -> PyResult<f64> {
@@ -853,7 +849,7 @@ impl PyGlyph {
     fn set_left_side_bearing(&self, v: f64) -> PyResult<()> {
         self.edit(|f, g, _| {
             let lsb = f.index_of(&g.name).and_then(|i| f.bounds(i)).map_or(0.0, |b| b.0);
-            let d = v as f32 - lsb;
+            let d = v as f64 - lsb;
             fontworks_core::ops::transform(g, [1.0, 0.0, 0.0, 1.0, d, 0.0]);
             g.advance += d;
         })
@@ -866,7 +862,7 @@ impl PyGlyph {
     fn set_right_side_bearing(&self, v: f64) -> PyResult<()> {
         self.edit(|f, g, _| {
             let right = f.index_of(&g.name).and_then(|i| f.bounds(i)).map_or(0.0, |b| b.2);
-            g.advance = right + v as f32;
+            g.advance = right + v as f64;
         })
     }
     #[getter]
@@ -902,7 +898,7 @@ impl PyGlyph {
         self.with(|f, i| {
             let sel = f.glyphs[i].lib.get(&format!("{}refselected", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_array).cloned().unwrap_or_default();
             f.glyphs[i].components.iter().enumerate().map(|(k, c)| (c.base.clone(), {
-                let t = c.transform.map(dec);
+                let t = c.transform;
                 (t[0], t[1], t[2], t[3], t[4], t[5])
             }, sel.get(k).and_then(plist::Value::as_boolean).unwrap_or(false))).collect()
         })
@@ -911,12 +907,12 @@ impl PyGlyph {
     fn set_references(&self, refs: Vec<Bound<'_, PyTuple>>) -> PyResult<()> {
         let refs: Vec<(String, (f64, f64, f64, f64, f64, f64))> = refs.iter().map(|t| Ok((t.get_item(0)?.extract()?, t.get_item(1)?.extract()?))).collect::<PyResult<_>>()?;
         self.edit(|_, g, _| {
-            g.components = refs.iter().map(|(b, m)| fontworks_core::Component { base: b.clone(), transform: [m.0, m.1, m.2, m.3, m.4, m.5].map(|v| v as f32) }).collect()
+            g.components = refs.iter().map(|(b, m)| fontworks_core::Component { base: b.clone(), transform: [m.0, m.1, m.2, m.3, m.4, m.5].map(|v| v as f64) }).collect()
         })
     }
     #[pyo3(signature = (name, matrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)))]
     fn addReference(&self, name: String, matrix: (f64, f64, f64, f64, f64, f64)) -> PyResult<()> {
-        self.edit(|_, g, _| g.components.push(fontworks_core::Component { base: name, transform: [matrix.0, matrix.1, matrix.2, matrix.3, matrix.4, matrix.5].map(|v| v as f32) }))
+        self.edit(|_, g, _| g.components.push(fontworks_core::Component { base: name, transform: [matrix.0, matrix.1, matrix.2, matrix.3, matrix.4, matrix.5].map(|v| v as f64) }))
     }
     /// (class, type, x, y), plus the ligature index for ligature anchors,
     /// as FontForge reports them.
@@ -925,7 +921,7 @@ impl PyGlyph {
         let items = self.with(|f, i| {
             let g = &f.glyphs[i];
             // Ligature carets (caret_N anchors) are not anchor points.
-            g.anchors.iter().zip(fontworks_core::anchor_kinds(g)).filter(|(a, _)| !a.name.starts_with("caret_")).map(|(a, (k, idx))| (a.name.trim_start_matches('_').to_string(), k, dec(a.x), dec(a.y), idx)).collect::<Vec<_>>()
+            g.anchors.iter().zip(fontworks_core::anchor_kinds(g)).filter(|(a, _)| !a.name.starts_with("caret_")).map(|(a, (k, idx))| (a.name.trim_start_matches('_').to_string(), k, a.x, a.y, idx)).collect::<Vec<_>>()
         })?;
         let t: Vec<Bound<'_, PyAny>> = items
             .into_iter()
@@ -1339,20 +1335,20 @@ impl PyPen {
     fn moveTo(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let p = pen_points(args)?[0];
         self.finish(false);
-        self.current.push(Point { x: p.0 as f32, y: p.1 as f32, typ: PointType::Move, smooth: false });
+        self.current.push(Point { x: p.0 as f64, y: p.1 as f64, typ: PointType::Move, smooth: false });
         Ok(())
     }
     #[pyo3(signature = (*args))]
     fn lineTo(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let p = pen_points(args)?[0];
-        self.current.push(Point { x: p.0 as f32, y: p.1 as f32, typ: PointType::Line, smooth: false });
+        self.current.push(Point { x: p.0 as f64, y: p.1 as f64, typ: PointType::Line, smooth: false });
         Ok(())
     }
     #[pyo3(signature = (*args))]
     fn curveTo(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<()> {
         let pts = pen_points(args)?;
         let n = pts.len();
-        pts.iter().enumerate().for_each(|(i, p)| self.current.push(Point { x: p.0 as f32, y: p.1 as f32, typ: if i + 1 == n { PointType::Curve } else { PointType::OffCurve }, smooth: false }));
+        pts.iter().enumerate().for_each(|(i, p)| self.current.push(Point { x: p.0 as f64, y: p.1 as f64, typ: if i + 1 == n { PointType::Curve } else { PointType::OffCurve }, smooth: false }));
         Ok(())
     }
     #[pyo3(signature = (*args))]
@@ -1360,7 +1356,7 @@ impl PyPen {
         let pts: Vec<Option<(f64, f64)>> = if args.iter().any(|a| a.is_none()) { args.extract()? } else { pen_points(args)?.into_iter().map(Some).collect() };
         self.quadratic = true;
         let n = pts.len();
-        pts.iter().flatten().enumerate().for_each(|(i, p)| self.current.push(Point { x: p.0 as f32, y: p.1 as f32, typ: if i + 1 == n { PointType::QCurve } else { PointType::OffCurve }, smooth: false }));
+        pts.iter().flatten().enumerate().for_each(|(i, p)| self.current.push(Point { x: p.0 as f64, y: p.1 as f64, typ: if i + 1 == n { PointType::QCurve } else { PointType::OffCurve }, smooth: false }));
         Ok(())
     }
     fn closePath(&mut self) {
@@ -1372,7 +1368,7 @@ impl PyPen {
     fn addComponent(&mut self, name: String, m: (f64, f64, f64, f64, f64, f64)) {
         let mut s = self.f.lock().unwrap();
         if let Some(i) = s.font.index_of(&self.name) {
-            s.font.glyphs[i].components.push(fontworks_core::Component { base: name, transform: [m.0, m.1, m.2, m.3, m.4, m.5].map(|v| v as f32) });
+            s.font.glyphs[i].components.push(fontworks_core::Component { base: name, transform: [m.0, m.1, m.2, m.3, m.4, m.5].map(|v| v as f64) });
         }
     }
 }
@@ -1501,7 +1497,7 @@ impl PyFont {
     fn set_italicangle(&self, v: f64) {
         let mut s = self.f.lock().unwrap();
         let mut info = s.font.info.clone();
-        info.italic_angle = v as f32;
+        info.italic_angle = v as f64;
         s.font.set_info(info);
     }
     /// SFCapHeight: from the capitals' tops, -1e23 when there are none.
@@ -1513,7 +1509,7 @@ impl PyFont {
     fn set_capHeight(&self, v: f64) {
         let mut s = self.f.lock().unwrap();
         let mut info = s.font.info.clone();
-        info.cap_height = v as f32;
+        info.cap_height = v as f64;
         s.font.set_info(info);
     }
     /// SFXHeight: from the lowercase tops, -1e23 when there are none.
@@ -1525,7 +1521,7 @@ impl PyFont {
     fn set_xHeight(&self, v: f64) {
         let mut s = self.f.lock().unwrap();
         let mut info = s.font.info.clone();
-        info.x_height = v as f32;
+        info.x_height = v as f64;
         s.font.set_info(info);
     }
     #[getter]
@@ -1553,7 +1549,7 @@ impl PyFont {
     #[setter]
     fn set_em(&self, em: f64) {
         let mut s = self.f.lock().unwrap();
-        let k = em as f32 / s.font.info.units_per_em;
+        let k = em as f64 / s.font.info.units_per_em;
         if (k - 1.0).abs() < 1e-6 {
             return;
         }
@@ -1566,7 +1562,7 @@ impl PyFont {
             g.edited = true;
         });
         let mut info = s.font.info.clone();
-        info.units_per_em = em as f32;
+        info.units_per_em = em as f64;
         for v in [&mut info.typo_ascender, &mut info.typo_descender, &mut info.typo_line_gap, &mut info.hhea_ascender, &mut info.hhea_descender, &mut info.hhea_line_gap, &mut info.win_ascent, &mut info.win_descent, &mut info.cap_height, &mut info.x_height] {
             *v *= k;
         }
@@ -1780,7 +1776,7 @@ impl PyFont {
     }
     fn interpolateFonts(&self, fraction: f64, file: PathBuf) -> PyResult<PyFont> {
         let other = fontworks_core::open(&file).map_err(err)?;
-        let (made, _) = fontworks_core::compare::interpolate(&self.f.lock().unwrap().font, &other, fraction as f32);
+        let (made, _) = fontworks_core::compare::interpolate(&self.f.lock().unwrap().font, &other, fraction as f64);
         Ok(PyFont { f: shared(made) })
     }
     #[pyo3(signature = (file, ignore_invalid = false))]
@@ -1875,7 +1871,7 @@ impl PyFont {
     fn italicize(&self, angle: Option<f64>, kw: Option<&Bound<'_, PyDict>>) {
         let angle = angle.or_else(|| kw.and_then(|k| k.get_item("italic_angle").ok().flatten()).and_then(|v| v.extract().ok())).unwrap_or(-13.0).abs();
         let mut s = self.f.lock().unwrap();
-        let (glyphs, info) = fontworks_core::italic::italicize(&s.font, angle as f32);
+        let (glyphs, info) = fontworks_core::italic::italicize(&s.font, angle as f64);
         s.font.glyphs = glyphs;
         s.font.set_info(info);
     }

@@ -22,8 +22,8 @@ fn interpolated_run(family: &Family, fonts: &[&Font], text: &str, loc: &Location
         .map(|i| {
             let name = &base.glyphs[i].name;
             match family.interpolate_outline(&model, fonts, name, loc) {
-                Some((els, adv)) => (els, adv, false),
-                None => (base.outline(i), base.glyphs[i].advance, true),
+                Some((els, adv)) => (els, adv as f32, false),
+                None => (base.outline(i), base.glyphs[i].advance as f32, true),
             }
         })
         .collect()
@@ -36,7 +36,7 @@ fn run_view(run: Run, em: f32, upm: f32, baseline: f32, color: Hsla) -> impl Int
         let base = b.origin.y + px(baseline);
         run.iter().fold(b.origin.x, |x, (els, adv, failed)| {
             let c: Hsla = if *failed { theme::red().into() } else { color };
-            fill(els, |gx, gy| point(x + px(gx * scale), base - px(gy * scale)), c, window);
+            fill(els, |gx, gy| point(x + px(gx as f32 * scale), base - px(gy as f32 * scale)), c, window);
             x + px(adv * scale)
         });
     })
@@ -67,7 +67,7 @@ impl Workbench {
     pub(super) fn masters_screen(&self, cx: &Context<Self>) -> AnyElement {
         let Some(family) = self.family.clone() else { return div().into_any_element() };
         let fonts: Vec<&Font> = self.masters.iter().map(|m| &m.read(cx).font).collect();
-        let upm = fonts[0].info.units_per_em;
+        let upm = fonts[0].info.units_per_em as f32;
         let instance = family.instances.get(self.instance).cloned();
         let loc = instance.as_ref().map_or_else(|| family.masters[family.default_master().unwrap_or(0)].location.clone(), |i| i.location.clone());
         let bad = fontworks_core::family::check_compatibility(&family, &fonts);
@@ -94,7 +94,7 @@ impl Workbench {
             .map(|(l, n, master, on)| {
                 let fx = ax.as_ref().map_or(0.5, |a| (l.get(&a.name).copied().unwrap_or(a.default) - a.minimum) / (a.maximum - a.minimum).max(1e-6));
                 let fy = ay.as_ref().map_or(0.5, |a| (l.get(&a.name).copied().unwrap_or(a.default) - a.minimum) / (a.maximum - a.minimum).max(1e-6));
-                (fx, fy, n, master, on)
+                (fx as f32, fy as f32, n, master, on)
             })
             .collect();
         let x_label = ax.as_ref().map(|a| a.tag.clone()).unwrap_or_default();
@@ -168,7 +168,7 @@ impl Workbench {
         let other = family.masters.iter().position(|m| culprit.ends_with(&format!("in {}", m.name))).unwrap_or(base);
         let compare: Run = chosen
             .iter()
-            .flat_map(|n| [base, other].map(|m| fonts[m].index_of(n).map(|i| (fonts[m].outline(i), fonts[m].glyphs[i].advance, false))))
+            .flat_map(|n| [base, other].map(|m| fonts[m].index_of(n).map(|i| (fonts[m].outline(i), fonts[m].glyphs[i].advance as f32, false))))
             .flatten()
             .collect();
         let caption = format!("Cannot interpolate, {} to {}", family.masters[base].name, family.masters[other].name);

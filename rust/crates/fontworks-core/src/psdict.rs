@@ -57,7 +57,7 @@ pub fn remove(font: &mut Font, key: &str) {
 }
 
 /// The numbers of a value: one number, or a bracketed list.
-pub fn numbers(v: &str) -> Vec<f32> {
+pub fn numbers(v: &str) -> Vec<f64> {
     v.trim().trim_start_matches(['[', '{']).trim_end_matches([']', '}']).split_whitespace().filter_map(|t| t.parse().ok()).collect()
 }
 
@@ -73,7 +73,7 @@ fn array(v: &[f64]) -> String {
 /// The dictionary a font with no stored one shows, from its hinting values.
 fn from_hints(ps: &crate::pshints::PsHints) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let list = |v: &[f32]| array(&v.iter().map(|x| *x as f64).collect::<Vec<_>>());
+    let list = |v: &[f64]| array(&v.iter().map(|x| *x as f64).collect::<Vec<_>>());
     if !ps.blue_values.is_empty() {
         out.push(("BlueValues".to_string(), list(&ps.blue_values)));
     }

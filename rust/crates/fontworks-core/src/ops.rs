@@ -14,7 +14,7 @@ use crate::problems::reverse;
 
 pub(crate) fn to_kurbo(contours: &[Contour]) -> BezPath {
     let mut p = BezPath::new();
-    let k = |x: f32, y: f32| KPoint::new(x as f64, y as f64);
+    let k = |x: f64, y: f64| KPoint::new(x as f64, y as f64);
     contours.iter().filter(|c| c.is_closed()).flat_map(|c| c.path()).for_each(|el| match el {
         PathEl::MoveTo(x, y) => p.move_to(k(x, y)),
         PathEl::LineTo(x, y) => p.line_to(k(x, y)),
@@ -30,7 +30,7 @@ pub(crate) fn from_kurbo(path: &BezPath, quadratic: bool) -> Vec<Contour> {
     let mut out: Vec<Contour> = Vec::new();
     let mut cur: Vec<Point> = Vec::new();
     let mut last = KPoint::ZERO;
-    let pt = |p: KPoint, typ| Point { x: p.x as f32, y: p.y as f32, typ, smooth: false };
+    let pt = |p: KPoint, typ| Point { x: p.x as f64, y: p.y as f64, typ, smooth: false };
     let finish = |cur: &mut Vec<Point>, out: &mut Vec<Contour>| {
         if cur.len() > 1 {
             let (f, l) = (cur[0], cur[cur.len() - 1]);
@@ -125,7 +125,7 @@ pub fn intersect(g: &mut Glyph, quadratic: bool) -> Result<(), String> {
 
 /// Removes `amount` units of weight: the outline shrinks inward by half of
 /// it on every side, and the advance narrows to keep the sidebearings.
-pub fn thin(g: &mut Glyph, amount: f32, quadratic: bool) -> Result<(), String> {
+pub fn thin(g: &mut Glyph, amount: f64, quadratic: bool) -> Result<(), String> {
     let original: Vec<Contour> = g.contours.iter().filter(|c| c.is_closed()).cloned().collect();
     let mut stroke = Glyph { contours: original.clone(), ..Default::default() };
     expand_stroke(&mut stroke, amount, quadratic)?;
@@ -140,7 +140,7 @@ pub fn thin(g: &mut Glyph, amount: f32, quadratic: bool) -> Result<(), String> {
 
 /// The outline drawn as a hollow line `width` units thick, inside the
 /// original edge (FontForge's Outline effect).
-pub fn outline_effect(g: &mut Glyph, width: f32, quadratic: bool) -> Result<(), String> {
+pub fn outline_effect(g: &mut Glyph, width: f64, quadratic: bool) -> Result<(), String> {
     let original = g.clone();
     let mut inner = g.clone();
     thin(&mut inner, width * 2.0, quadratic)?;
@@ -152,9 +152,9 @@ pub fn outline_effect(g: &mut Glyph, width: f32, quadratic: bool) -> Result<(), 
 }
 
 /// A thin line cut into the glyph `gap` units inside its edge (Inline).
-pub fn inline_effect(g: &mut Glyph, gap: f32, width: f32, quadratic: bool) -> Result<(), String> {
+pub fn inline_effect(g: &mut Glyph, gap: f64, width: f64, quadratic: bool) -> Result<(), String> {
     let original = g.contours.clone();
-    let shrunk = |amount: f32| -> Result<Vec<Contour>, String> {
+    let shrunk = |amount: f64| -> Result<Vec<Contour>, String> {
         let mut h = Glyph { contours: original.clone(), advance: g.advance, ..Default::default() };
         thin(&mut h, amount * 2.0, quadratic)?;
         transform(&mut h, [1.0, 0.0, 0.0, 1.0, amount, 0.0]);
@@ -172,7 +172,7 @@ pub fn inline_effect(g: &mut Glyph, gap: f32, width: f32, quadratic: bool) -> Re
 }
 
 /// A drop shadow offset by `(dx, dy)`, merged with the glyph.
-pub fn shadow(g: &mut Glyph, dx: f32, dy: f32, quadratic: bool) -> Result<(), String> {
+pub fn shadow(g: &mut Glyph, dx: f64, dy: f64, quadratic: bool) -> Result<(), String> {
     let mut copy = g.clone();
     transform(&mut copy, [1.0, 0.0, 0.0, 1.0, dx, dy]);
     g.contours.extend(copy.contours);
@@ -185,7 +185,7 @@ pub fn shadow(g: &mut Glyph, dx: f32, dy: f32, quadratic: bool) -> Result<(), St
 /// down, then given back the weight the scaling took off (small capitals,
 /// superiors and inferiors are built this way). `stem` is the font's
 /// vertical stem width.
-pub fn scaled_form(g: &mut Glyph, scale: f32, stem: f32, raise: f32, quadratic: bool) -> Result<(), String> {
+pub fn scaled_form(g: &mut Glyph, scale: f64, stem: f64, raise: f64, quadratic: bool) -> Result<(), String> {
     transform(g, [scale, 0.0, 0.0, scale, 0.0, 0.0]);
     g.advance = (g.advance * scale).round();
     thicken_stems(g, (stem * (1.0 - scale)).round(), quadratic)?;
@@ -195,8 +195,8 @@ pub fn scaled_form(g: &mut Glyph, scale: f32, stem: f32, raise: f32, quadratic: 
 
 /// Adds `amount` to the vertical stems only: emboldens, then maps the
 /// height back, since the stroke also grows the top and bottom.
-pub fn thicken_stems(g: &mut Glyph, amount: f32, quadratic: bool) -> Result<(), String> {
-    let ys = |g: &Glyph| g.contours.iter().flat_map(|c| c.points.iter().map(|p| p.y)).fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+pub fn thicken_stems(g: &mut Glyph, amount: f64, quadratic: bool) -> Result<(), String> {
+    let ys = |g: &Glyph| g.contours.iter().flat_map(|c| c.points.iter().map(|p| p.y)).fold((f64::MAX, f64::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
     let (lo, hi) = ys(g);
     if amount >= 2.0 && hi > lo {
         embolden(g, amount, quadratic)?;
@@ -223,7 +223,7 @@ pub enum ScaledSet {
 /// font already has. Components are decomposed first.
 pub fn build_scaled(font: &Font, set: ScaledSet, quadratic: bool) -> Vec<Glyph> {
     const FIGURES: [&str; 10] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
-    let stem = crate::pshints::histogram(font, false).into_iter().max_by_key(|(_, n)| *n).map_or(font.info.units_per_em * 0.08, |(w, _)| w as f32);
+    let stem = crate::pshints::histogram(font, false).into_iter().max_by_key(|(_, n)| *n).map_or(font.info.units_per_em * 0.08, |(w, _)| w as f64);
     let cap = font.info.cap_height.max(1.0);
     let sources: Vec<(char, String)> = match set {
         ScaledSet::SmallCaps => ('A'..='Z').map(|c| (c, format!("{}.sc", c.to_ascii_lowercase()))).collect(),
@@ -344,7 +344,7 @@ pub fn add_extrema(g: &mut Glyph) -> usize {
                     PathEl::MoveTo(x, y) | PathEl::LineTo(x, y) | PathEl::QuadTo(_, _, x, y) | PathEl::CubicTo(_, _, _, _, x, y) => KPoint::new(x as f64, y as f64),
                     PathEl::Close => return None,
                 };
-                let k = |x: f32, y: f32| KPoint::new(x as f64, y as f64);
+                let k = |x: f64, y: f64| KPoint::new(x as f64, y as f64);
                 let ts: Vec<f64> = match w[1] {
                     PathEl::QuadTo(a, b, x, y) => QuadBez::new(start, k(a, b), k(x, y)).extrema().to_vec(),
                     PathEl::CubicTo(a, b, cc, d, x, y) => CubicBez::new(start, k(a, b), k(cc, d), k(x, y)).extrema().to_vec(),
@@ -362,7 +362,7 @@ pub fn add_extrema(g: &mut Glyph) -> usize {
         let Some((ci, at)) = found else { break };
         // Locate the segment in point terms and split it there.
         let probe = Glyph { contours: vec![g.contours[ci].clone()], ..Default::default() };
-        let Some((_, seg, t)) = nearest_segment(&probe, at.x as f32, at.y as f32, 2.0) else { break };
+        let Some((_, seg, t)) = nearest_segment(&probe, at.x as f64, at.y as f64, 2.0) else { break };
         if insert_point(g, ci, seg, t).is_some() {
             added += 1;
         } else {
@@ -412,7 +412,7 @@ pub fn canonical_start(g: &mut Glyph) {
 
 /// Applies `[xx, xy, yx, yy, dx, dy]` to points and component offsets. A
 /// mirror turns contours around, so their direction is restored.
-pub fn transform(g: &mut Glyph, t: [f32; 6]) {
+pub fn transform(g: &mut Glyph, t: [f64; 6]) {
     g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| {
         let (x, y) = (p.x, p.y);
         p.x = t[0] * x + t[2] * y + t[4];
@@ -428,7 +428,7 @@ pub fn transform(g: &mut Glyph, t: [f32; 6]) {
     // Stems follow a scale and move; a slant or rotation leaves no
     // horizontal or vertical stems to keep.
     if t[1] == 0.0 && t[2] == 0.0 {
-        let map = |list: &mut Vec<(f32, f32)>, k: f32, d: f32| {
+        let map = |list: &mut Vec<(f64, f64)>, k: f64, d: f64| {
             list.iter_mut().for_each(|(a, w)| {
                 // Ghost hints (-20, -21) keep their marker widths.
                 if *w >= 0.0 {
@@ -453,20 +453,20 @@ pub fn flip_horizontal(g: &mut Glyph) {
 }
 
 /// Mirrors top to bottom around half the x-height-free midline `mid`.
-pub fn flip_vertical(g: &mut Glyph, mid: f32) {
+pub fn flip_vertical(g: &mut Glyph, mid: f64) {
     transform(g, [1.0, 0.0, 0.0, -1.0, 0.0, 2.0 * mid]);
 }
 
 /// Slants by `degrees` (positive leans right), as Italic/Oblique does.
-pub fn slant(g: &mut Glyph, degrees: f32) {
+pub fn slant(g: &mut Glyph, degrees: f64) {
     transform(g, [1.0, 0.0, degrees.to_radians().tan(), 1.0, 0.0, 0.0]);
 }
 
 /// Replaces every contour with the outline of a stroke `width` wide along
 /// it, open contours included, then merges the result.
-pub fn expand_stroke(g: &mut Glyph, width: f32, quadratic: bool) -> Result<(), String> {
+pub fn expand_stroke(g: &mut Glyph, width: f64, quadratic: bool) -> Result<(), String> {
     let mut path = BezPath::new();
-    let k = |x: f32, y: f32| KPoint::new(x as f64, y as f64);
+    let k = |x: f64, y: f64| KPoint::new(x as f64, y as f64);
     g.contours.iter().flat_map(|c| c.path()).for_each(|el| match el {
         PathEl::MoveTo(x, y) => path.move_to(k(x, y)),
         PathEl::LineTo(x, y) => path.line_to(k(x, y)),
@@ -483,7 +483,7 @@ pub fn expand_stroke(g: &mut Glyph, width: f32, quadratic: bool) -> Result<(), S
 /// Thickens every stem by `amount` units (half on each side) by stroking
 /// the outline and merging the stroke with it, as Change Weight does for a
 /// positive change. Widens the advance by the same amount.
-pub fn embolden(g: &mut Glyph, amount: f32, quadratic: bool) -> Result<(), String> {
+pub fn embolden(g: &mut Glyph, amount: f64, quadratic: bool) -> Result<(), String> {
     if amount <= 0.0 {
         return Err("only positive weight changes are supported".into());
     }
@@ -499,7 +499,7 @@ pub fn embolden(g: &mut Glyph, amount: f32, quadratic: bool) -> Result<(), Strin
 
 /// Replaces components with their outlines, resolving nested components.
 pub fn decompose(font: &Font, g: &mut Glyph) {
-    fn contours_of(font: &Font, name: &str, t: [f32; 6], depth: usize) -> Vec<Contour> {
+    fn contours_of(font: &Font, name: &str, t: [f64; 6], depth: usize) -> Vec<Contour> {
         let Some(base) = font.glyph(name).filter(|_| depth < 16) else { return Vec::new() };
         let mut probe = base.clone();
         let mut out: Vec<Contour> = base.components.iter().flat_map(|c| contours_of(font, &c.base, c.transform, depth + 1)).collect();
@@ -530,14 +530,14 @@ pub fn unlink_refs(font: &Font, g: &mut Glyph, only: Option<&str>) -> bool {
             c
         }).collect();
         base.components.iter().for_each(|r| {
-            let m = r.transform.map(crate::fvtrans::widen);
+            let m = r.transform;
             let composed = [m[0] * t[0] + m[1] * t[2], m[0] * t[1] + m[1] * t[3], m[2] * t[0] + m[3] * t[2], m[2] * t[1] + m[3] * t[3], m[4] * t[0] + m[5] * t[2] + t[4], m[4] * t[1] + m[5] * t[3] + t[5]];
             out.extend(instance(font, &r.base, composed, depth + 1));
         });
         out
     }
     unlink.iter().for_each(|c| {
-        let contours = instance(font, &c.base, c.transform.map(crate::fvtrans::widen), 0);
+        let contours = instance(font, &c.base, c.transform, 0);
         let own = std::mem::take(&mut g.contours);
         g.contours = contours.into_iter().chain(own).collect();
     });
@@ -610,7 +610,7 @@ pub fn build_composite(font: &Font, name: &str) -> Option<Glyph> {
     let mut components = vec![Component { base: font.glyphs[base_glyph].name.clone(), transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }];
     // Open attachment points: the base's anchors, replaced on each side by
     // the last mark's own anchors as marks stack.
-    let mut points: Vec<(String, f32, f32)> = font.glyphs[base_glyph].anchors.iter().filter(|a| !a.name.starts_with('_')).map(|a| (a.name.clone(), a.x, a.y)).collect();
+    let mut points: Vec<(String, f64, f64)> = font.glyphs[base_glyph].anchors.iter().filter(|a| !a.name.starts_with('_')).map(|a| (a.name.clone(), a.x, a.y)).collect();
     let mut top_edge = bb.3;
     parts[1..].iter().try_for_each(|m| {
         let below = matches!(*m as u32, 0x0316..=0x0333);
@@ -619,7 +619,7 @@ pub fn build_composite(font: &Font, name: &str) -> Option<Glyph> {
         // Capitals take a `.case` mark when the font has one.
         let mi = upper.then(|| font.index_of(&format!("{}.case", font.glyphs[plain].name))).flatten().unwrap_or(plain);
         let mb = font.bounds(mi)?;
-        let side = |y: f32| if below { y < mid } else { y >= mid };
+        let side = |y: f64| if below { y < mid } else { y >= mid };
         // An open point on the mark's side whose name the mark carries as `_name`.
         let attach = points.iter().filter(|p| side(p.2)).find_map(|(n, x, y)| {
             let h = font.glyphs[mi].anchors.iter().find(|a| a.name == format!("_{n}"))?;
@@ -631,7 +631,7 @@ pub fn build_composite(font: &Font, name: &str) -> Option<Glyph> {
             (dx, dy)
         });
         let (dx, dy) = (dx.round(), dy.round());
-        let own: Vec<(String, f32, f32)> = font.glyphs[mi].anchors.iter().filter(|a| !a.name.starts_with('_')).map(|a| (a.name.clone(), a.x + dx, a.y + dy)).collect();
+        let own: Vec<(String, f64, f64)> = font.glyphs[mi].anchors.iter().filter(|a| !a.name.starts_with('_')).map(|a| (a.name.clone(), a.x + dx, a.y + dy)).collect();
         if !own.is_empty() {
             points.retain(|p| !side(p.2));
             points.extend(own);
@@ -671,7 +671,7 @@ pub fn build_accented(font: &Font, name: &str) -> Option<Glyph> {
     let dx = ((bb.0 + bb.2) - (mb.0 + mb.2)) / 2.0;
     // Marks are drawn for lowercase: lift them by the difference between the
     // base's top and the x-height, and drop below-marks under the base.
-    let dy = if below { (bb.1.min(0.0) - mb.3.min(0.0)).min(0.0) } else { (bb.3 - font.metrics.x_height).max(0.0) * f32::from(u8::from(upper || bb.3 > font.metrics.x_height + 20.0)) };
+    let dy = if below { (bb.1.min(0.0) - mb.3.min(0.0)).min(0.0) } else { (bb.3 - font.metrics.x_height).max(0.0) * f64::from(u8::from(upper || bb.3 > font.metrics.x_height + 20.0)) };
     let unicode = font.glyph(name).map_or_else(Vec::new, |g| g.unicodes.clone());
     Some(Glyph {
         name: name.to_string(),
@@ -701,7 +701,7 @@ mod tests {
     use super::*;
     use crate::edit::{add_ellipse, add_rectangle};
 
-    fn square(x: f32, y: f32, s: f32) -> Contour {
+    fn square(x: f64, y: f64, s: f64) -> Contour {
         let mut g = Glyph::default();
         add_rectangle(&mut g, (x, y), (x + s, y + s), false);
         g.contours.remove(0)
@@ -713,7 +713,7 @@ mod tests {
         let mut h = g.clone();
         intersect(&mut g, false).unwrap();
         assert_eq!(g.contours.len(), 1);
-        let xs: Vec<f32> = g.contours[0].points.iter().filter(|p| p.on_curve()).map(|p| p.x.round()).collect();
+        let xs: Vec<f64> = g.contours[0].points.iter().filter(|p| p.on_curve()).map(|p| p.x.round()).collect();
         assert!(xs.iter().all(|x| *x == 50.0 || *x == 100.0), "{xs:?}");
         // Two squares cross twice; each crossing splits both segments.
         assert_eq!(crate::edit::find_intersections(&mut h), 4);
@@ -730,12 +730,12 @@ mod tests {
         let sc = build_scaled(&font, ScaledSet::SmallCaps, true);
         assert_eq!(sc.len(), 26);
         let h = sc.iter().find(|g| g.name == "h.sc").unwrap();
-        let top = h.contours.iter().flat_map(|c| c.points.iter().map(|p| p.y)).fold(f32::MIN, f32::max);
+        let top = h.contours.iter().flat_map(|c| c.points.iter().map(|p| p.y)).fold(f64::MIN, f64::max);
         assert!((top - font.info.x_height).abs() < 20.0, "h.sc top {top} vs x-height {}", font.info.x_height);
         let sups = build_scaled(&font, ScaledSet::Superiors, true);
         assert_eq!(sups.len(), 10);
         let one = sups.iter().find(|g| g.name == "one.sups").unwrap();
-        let bottom = one.contours.iter().flat_map(|c| c.points.iter().map(|p| p.y)).fold(f32::MAX, f32::min);
+        let bottom = one.contours.iter().flat_map(|c| c.points.iter().map(|p| p.y)).fold(f64::MAX, f64::min);
         assert!(bottom > font.info.x_height * 0.5, "superiors sit high: {bottom}");
     }
 
@@ -777,8 +777,8 @@ mod tests {
     fn style_effects_change_weight_and_shape() {
         let bar = || Glyph { advance: 300.0, contours: vec![square(50.0, 0.0, 200.0)], ..Default::default() };
         let width = |g: &Glyph| {
-            let xs: Vec<f32> = g.contours.iter().flat_map(|c| c.points.iter().map(|p| p.x)).collect();
-            xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min)
+            let xs: Vec<f64> = g.contours.iter().flat_map(|c| c.points.iter().map(|p| p.x)).collect();
+            xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min)
         };
         let mut t = bar();
         thin(&mut t, 40.0, false).unwrap();
@@ -832,14 +832,14 @@ mod tests {
         let mut f = Glyph { advance: 300.0, contours: vec![square(10.0, 0.0, 50.0)], ..Default::default() };
         let area = signed_area(&f.contours[0]);
         flip_horizontal(&mut f);
-        assert_eq!(f.contours[0].points.iter().map(|p| p.x).fold(f32::MIN, f32::max), 290.0);
+        assert_eq!(f.contours[0].points.iter().map(|p| p.x).fold(f64::MIN, f64::max), 290.0);
         assert_eq!(signed_area(&f.contours[0]).signum(), area.signum());
 
         // Emboldening a square grows it by the amount on each axis.
         let mut b = Glyph { advance: 200.0, contours: vec![square(50.0, 0.0, 100.0)], ..Default::default() };
         embolden(&mut b, 20.0, false).unwrap();
-        let xs: Vec<f32> = b.contours.iter().flat_map(|c| c.points.iter().map(|p| p.x)).collect();
-        let w = xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min);
+        let xs: Vec<f64> = b.contours.iter().flat_map(|c| c.points.iter().map(|p| p.x)).collect();
+        let w = xs.iter().copied().fold(f64::MIN, f64::max) - xs.iter().copied().fold(f64::MAX, f64::min);
         assert!((w - 120.0).abs() < 1.0, "{w}");
         assert_eq!(b.advance, 220.0);
 
@@ -924,7 +924,7 @@ impl Default for StrokeOptions {
 /// other convex nib as the Minkowski sum of the nib along the path.
 pub fn stroke_nib(g: &mut Glyph, nib: &Nib, o: &StrokeOptions, quadratic: bool) -> Result<(), String> {
     let mut path = BezPath::new();
-    let k = |x: f32, y: f32| KPoint::new(x as f64, y as f64);
+    let k = |x: f64, y: f64| KPoint::new(x as f64, y as f64);
     g.contours.iter().flat_map(|c| c.path()).for_each(|el| match el {
         PathEl::MoveTo(x, y) => path.move_to(k(x, y)),
         PathEl::LineTo(x, y) => path.line_to(k(x, y)),
