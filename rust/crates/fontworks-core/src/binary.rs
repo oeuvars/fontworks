@@ -99,6 +99,33 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         }
     });
     unicodes.iter_mut().for_each(|u| u.sort());
+    // readttfpostnames: a glyph other than 0 called .notdef is unnamed;
+    // an unnamed glyph takes its code point's standard name unless (with a
+    // post table of names) another glyph has it, else `glyphN`.
+    if cid.is_none() {
+        let any_names = font.post().is_ok_and(|p| p.version() == read_fonts::types::Version16Dot16::VERSION_2_0);
+        let mut named: Vec<Option<String>> = (0..count)
+            .map(|gid| glyph_names.get(GlyphId::new(gid)).filter(|n| !n.is_synthesized()).map(|n| n.as_str().to_string()).filter(|n| !n.is_empty() && !(gid != 0 && n == ".notdef")))
+            .collect();
+        (0..count as usize).for_each(|i| {
+            if named[i].is_some() {
+                return;
+            }
+            named[i] = if i == 0 {
+                Some(".notdef".to_string())
+            } else {
+                unicodes[i].first().map(|&c| crate::namelist::name(crate::namelist::FOR_NEW_FONTS, c as u32)).filter(|n| !any_names || !named.iter().enumerate().any(|(j, o)| j != i && o.as_deref() == Some(n.as_str())))
+            };
+        });
+        names = named.into_iter().enumerate().map(|(i, n)| n.unwrap_or_else(|| format!("glyph{i}"))).collect();
+        let mut seen = std::collections::HashSet::new();
+        names.iter_mut().enumerate().for_each(|(gid, n)| {
+            if !seen.insert(n.clone()) {
+                *n = format!("{n}.{gid}");
+                seen.insert(n.clone());
+            }
+        });
+    }
 
     let hmtx = font.hmtx()?;
     let (vmtx, vorg) = (font.vmtx().ok(), font.vorg().ok());
@@ -239,7 +266,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     if font.format == Format::Cff {
         font.glyphs.iter_mut().filter(|g| !g.stems.is_empty()).for_each(|g| drop(g.lib.insert(format!("{}manualHints", crate::ufo::ATTR_PREFIX), plist::Value::Boolean(true))));
     }
-    // Every glyph starts with no class; GDEF's classes override it
+    // Every glyph read starts with no class; GDEF's classes override it
     // (parsettf.c, readttfgdef).
     {
         let classes: Vec<Option<u16>> = {
@@ -247,7 +274,9 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
             (0..font.glyphs.len()).map(|i| gdef.and_then(|m| m.get(&(i as u32)).copied())).collect()
         };
         let mut cats = font.extra.lib.get("public.openTypeCategories").and_then(|v| v.as_dictionary().cloned()).unwrap_or_default();
-        font.glyphs.iter().zip(&classes).for_each(|(g, c)| {
+        // The placeholders past the font's glyphs are made after, with no
+        // class set (automatic).
+        font.glyphs.iter().zip(&classes).take(count as usize).for_each(|(g, c)| {
             let kind = match c {
                 Some(1) => "base",
                 Some(2) => "ligature",
@@ -275,6 +304,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         font.glyphs.iter_mut().zip(fds).for_each(|(g, fd)| g.fd = *fd);
     }
     font.cid = cid.map(|c| c.0);
+    let base = base.or_else(|| aat.base.clone().map(|h| crate::tables::Base { horizontal: Some(h), vertical: None }));
     (font.math, font.base, font.jstf) = (math, base, jstf);
     if let Some(pfed) = pfed {
         crate::pfed::read(&pfed, &mut font);
@@ -290,6 +320,16 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     let gsub_count = layout.iter().filter(|l| !l.is_gpos()).count();
     layout.splice(gsub_count..gsub_count, aat.gsub);
     layout.extend(aat.gpos);
+    // FLOrder (parsettf.c orders everything, just in case): features,
+    // their scripts and each script's languages by tag value.
+    let tag = |t: &str| crate::lookups::tag_value(t);
+    layout.iter_mut().for_each(|l| {
+        l.features.iter_mut().for_each(|(_, scripts)| {
+            scripts.iter_mut().for_each(|(_, langs)| langs.sort_by_key(|t| tag(t)));
+            scripts.sort_by_key(|(t, _)| tag(t));
+        });
+        l.features.sort_by_key(|(t, _)| tag(t));
+    });
     // GSUB and GPOS as FontForge's lookups, so generating keeps them.
     if !layout.is_empty() {
         // Pairs kept as rules are not also kerning.

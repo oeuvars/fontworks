@@ -53,6 +53,10 @@ pub struct Subtable {
     /// An Apple state machine (`morx_*` and `kern_statemachine` lookups),
     /// which has no feature-file form.
     pub state_machine: Option<StateMachine>,
+    /// When each rule was made while reading an AAT table, in the order
+    /// FontForge attaches them to their glyphs (parsettfatt.c prepends each
+    /// to the glyph's list); empty for other subtables.
+    pub created: Vec<u32>,
 }
 
 /// An Apple state machine as FontForge keeps it (`ASM`): glyph classes
@@ -124,6 +128,11 @@ impl Lookup {
     pub fn is_gpos(&self) -> bool {
         self.gpos || self.kind.starts_with("gpos") || self.kind.starts_with("kern")
     }
+}
+
+/// A tag as FontForge's 32-bit value (`CHR`), space padded, for ordering.
+pub fn tag_value(t: &str) -> u32 {
+    format!("{t:<4}").bytes().take(4).fold(0u32, |a, b| (a << 8) | u32::from(b))
 }
 
 /// The lookup and subtable index of a subtable name.
@@ -1047,6 +1056,7 @@ pub fn from_plist(v: &plist::Value) -> Vec<Lookup> {
                                     vertical: e.get("vertical").and_then(plist::Value::as_boolean).unwrap_or(false),
                                     kerning: e.get("kerning").and_then(plist::Value::as_boolean).unwrap_or(false),
                                     state_machine,
+                                    created: Vec::new(),
                                 })
                             })
                             .collect()

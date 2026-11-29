@@ -264,6 +264,8 @@ struct Lk {
     kern_class: Option<KernClass>,
     kerning: bool,
     vertical: bool,
+    /// The reader's count when each rule was added.
+    created: Vec<u32>,
 }
 
 /// A lookup: in GPOS or GSUB, and its place in that list.
@@ -315,6 +317,9 @@ pub(crate) struct Aat {
     /// The `kern` table's pairs (left, right, value, vertical), when
     /// FontForge reads that table.
     pub kern_pairs: Option<Vec<(String, String, i32, bool)>>,
+    /// The horizontal baselines a `bsln` table gives, when the font has
+    /// no `BASE` table (readttfbsln).
+    pub base: Option<crate::tables::BaseAxis>,
 }
 
 struct Reader<'a> {
@@ -325,6 +330,8 @@ struct Reader<'a> {
     feats: Vec<MacFeat>,
     ot: &'a [Lookup],
     has_gsub: bool,
+    /// Rules made so far.
+    made: u32,
     lists: [Vec<Lk>; 2],
     bases: [usize; 2],
     bad: Vec<i64>,
@@ -353,6 +360,15 @@ impl Reader<'_> {
     fn new_mac_lookup(&mut self, gpos: bool) -> Handle {
         let feature = if gpos { Feat { tag: tag_u32("kern"), mac: false, scripts: Vec::new() } } else { Feat { tag: (u32::from(self.mort_feat) << 16) | u32::from(self.mort_setting), mac: true, scripts: Vec::new() } };
         self.append(gpos, Lk { kind: if gpos { "kern_statemachine" } else { "morx_context" }, features: vec![feature], ..Default::default() })
+    }
+
+    /// Adds a rule, numbered in the order rules are made.
+    fn push_rule(&mut self, h: Handle, rule: Rule) {
+        let n = self.made;
+        self.made += 1;
+        let lk = self.lk(h);
+        lk.rules.push(rule);
+        lk.created.push(n);
     }
 
     /// `NewMacSubsLookup`: the `index`th lookup a state machine nests.
@@ -422,7 +438,7 @@ impl Reader<'_> {
         }
         self.tag_script(h, sc);
         let rule = Rule::Single { glyph: self.glyph_name(sc), by: ssc.map_or_else(|| DELETED.to_string(), |g| self.glyph_name(g)) };
-        self.lk(h).rules.push(rule);
+        self.push_rule(h, rule);
     }
 
     /// `readttf_applelookup`: the file is at the lookup table.
@@ -559,7 +575,7 @@ impl Reader<'_> {
             }
             r.tag_script(h, g as usize);
             let rule = Rule::Single { glyph: r.names[g as usize].clone(), by: r.names[other as usize].clone() };
-            r.lk(h).rules.push(rule);
+            r.push_rule(h, rule);
         };
         self.apple_lookup(false, true, &mut |r, a| match a {
             Apply::Values(first, last) => (first..=last).for_each(|i| {
@@ -573,6 +589,65 @@ impl Reader<'_> {
             Apply::Default(first, last) => (first..=last).for_each(|i| set(r, i, def)),
         });
         self.name(h);
+    }
+
+    /// `readttfbsln`: Apple's baselines as OpenType ones, the scripts in
+    /// the order FontForge lists them.
+    fn bsln(&mut self, start: i64) -> Option<crate::tables::BaseAxis> {
+        self.c.seek(start);
+        if self.c.u32() != 0x0001_0000 {
+            return None;
+        }
+        let format = self.c.u16();
+        let def = self.c.u16();
+        let offsets: Vec<i64> = match format {
+            0 | 1 => (0..32).map(|_| self.c.u16() as u16 as i16 as i64).collect(),
+            // Formats 2 and 3 give the baselines as points of a standard
+            // glyph; FontForge returns once it finds the first one (and
+            // reads unset positions when it does not), so it never keeps them.
+            _ => return None,
+        };
+        let mut values = vec![0i64; self.n];
+        if format & 1 != 0 {
+            self.apple_lookup(false, true, &mut |r, a| match a {
+                Apply::Values(first, last) => (first..=last).for_each(|i| {
+                    let v = r.c.u16();
+                    values[i as usize] = v;
+                }),
+                Apply::Value(first, last) => {
+                    let v = r.c.u16();
+                    (first..=last).for_each(|i| values[i as usize] = v);
+                }
+                Apply::Default(first, last) => (first..=last).for_each(|i| values[i as usize] = def),
+            });
+        }
+        let mut mapping = [3usize; 32];
+        let ideo = offsets[1] != offsets[2];
+        let tags: Vec<String> = if ideo { ["hang", "ideo", "math", "romn"] } else { ["hang", "math", "romn", ""] }.iter().filter(|t| !t.is_empty()).map(|t| t.to_string()).collect();
+        if ideo {
+            (mapping[3], mapping[2], mapping[4], mapping[0]) = (0, 1, 2, 3);
+        } else {
+            (mapping[3], mapping[4], mapping[0]) = (0, 1, 2);
+        }
+        let mut scripts: Vec<(String, String, Vec<i32>)> = Vec::new();
+        let mut i = 0;
+        while i < self.n {
+            let script = self.scripts[i];
+            if script != "DFLT" && !scripts.iter().any(|s| s.0 == script) {
+                let ap_def = if format & 1 != 0 { values[i] } else { def } as usize;
+                let mut pos = vec![0i32; tags.len().max(5)];
+                [0usize, 2, 3, 4].iter().for_each(|&k| pos[mapping[k]] = (offsets[k] - offsets.get(ap_def).copied().unwrap_or(0)) as i32);
+                pos.truncate(tags.len());
+                let dflt = tags.get(mapping.get(ap_def).copied().unwrap_or(3)).cloned().unwrap_or_default();
+                // Prepended, as FontForge links them.
+                scripts.insert(0, (script.to_string(), dflt, pos));
+                // The position loop reuses the glyph counter, so the scan
+                // goes on from glyph 6.
+                i = 5;
+            }
+            i += 1;
+        }
+        Some(crate::tables::BaseAxis { tags, scripts })
     }
 
     /// `readttflcar`: format 0 carets (distances).
@@ -629,11 +704,11 @@ impl Reader<'_> {
             let name = r.names[g as usize].clone();
             if l != 0 {
                 r.tag_script(left, g as usize);
-                r.lk(left).rules.push(Rule::Position { glyph: name.clone(), value: [l as i32, 0, l as i32, 0] });
+                r.push_rule(left, Rule::Position { glyph: name.clone(), value: [l as i32, 0, l as i32, 0] });
             }
             if rt != 0 {
                 r.tag_script(right, g as usize);
-                r.lk(right).rules.push(Rule::Position { glyph: name, value: [0, 0, -rt as i32, 0] });
+                r.push_rule(right, Rule::Position { glyph: name, value: [0, 0, -rt as i32, 0] });
             }
         };
         let bounds = |r: &mut Self, at: i64| {
@@ -731,8 +806,6 @@ impl Reader<'_> {
                             rules.push(Rule::Pair { glyph: l, other: r, first: if vertical { [0, 0, 0, value.into()] } else { [0, 0, value.into(), 0] }, second: [0; 4] });
                         }
                     }
-                    // FontForge lists a glyph's kerning newest first.
-                    rules.reverse();
                     let lk = self.lk(h);
                     lk.rules = rules;
                     lk.kerning = true;
@@ -1000,7 +1073,7 @@ impl Reader<'_> {
         let Some(h) = self.cur else { return };
         self.tag_script(h, lig as usize);
         let rule = Rule::Ligature { glyph: self.names[lig as usize].clone(), parts: comps.iter().map(|g| self.names[*g].clone()).collect() };
-        self.lk(h).rules.push(rule);
+        self.push_rule(h, rule);
     }
 
     /// `mort_figure_ligatures`.
@@ -1440,7 +1513,7 @@ impl Reader<'_> {
                 flags: Vec::new(),
                 features,
                 store_in_afm,
-                subtables: vec![Subtable { name: lk.subtable, rules: lk.rules, kern_class: lk.kern_class, vertical: lk.vertical, kerning: lk.kerning, state_machine: lk.state_machine, ..Default::default() }],
+                subtables: vec![Subtable { name: lk.subtable, rules: lk.rules, kern_class: lk.kern_class, vertical: lk.vertical, kerning: lk.kerning, state_machine: lk.state_machine, created: lk.created, ..Default::default() }],
                 gpos: lk.gpos && !lk.kind.starts_with("gpos") && !lk.kind.starts_with("kern"),
             }
         };
@@ -1528,7 +1601,7 @@ pub(crate) fn read(data: &[u8], names: &[String], unicodes: &[Option<u32>], ot: 
     let tables = table_directory(data);
     let at = |t: &[u8; 4]| tables.get(t).map(|t| t.0).filter(|o| *o != 0);
     let has = |t: &[u8; 4]| at(t).is_some();
-    if !has(b"feat") && !has(b"morx") && !has(b"mort") && !has(b"prop") && !has(b"lcar") && !has(b"opbd") && !has(b"kern") {
+    if !has(b"feat") && !has(b"morx") && !has(b"mort") && !has(b"prop") && !has(b"lcar") && !has(b"opbd") && !has(b"kern") && !has(b"bsln") {
         return Aat::default();
     }
     let mut c = Cur { d: data, pos: 0, eof: false };
@@ -1543,6 +1616,7 @@ pub(crate) fn read(data: &[u8], names: &[String], unicodes: &[Option<u32>], ot: 
         feats,
         ot,
         has_gsub: has(b"GSUB"),
+        made: 0,
         lists: [Vec::new(), Vec::new()],
         bases: [ot.iter().filter(|l| !l.is_gpos()).count(), ot.iter().filter(|l| l.is_gpos()).count()],
         bad: Vec::new(),
@@ -1559,6 +1633,9 @@ pub(crate) fn read(data: &[u8], names: &[String], unicodes: &[Option<u32>], ot: 
         if let Some(lcar) = at(b"lcar") {
             r.lcar(lcar);
         }
+    }
+    if let Some(bsln) = at(b"bsln").filter(|_| !has(b"BASE")) {
+        r.out.base = r.bsln(bsln);
     }
     if let Some(kern) = at(b"kern").filter(|_| !gpos_has("kern")) {
         r.kern(kern, tuples);

@@ -197,21 +197,8 @@ fn chain_rules(sub: &ChainedSequenceContext, names: &[String], lookup_names: &[S
 /// FontForge's subtable names (NameOTLookup) and its AFM flag for
 /// ligature lookups under `liga` or `rlig`.
 fn name_subtables(lk: &mut Lookup) {
-    // A rule an earlier one with the same input shadows never applies;
-    // feature code rejects it, so keep the first, as shapers do.
-    if lk.kind.starts_with("gsub_") {
-        let mut seen = std::collections::HashSet::new();
-        lk.subtables.iter_mut().for_each(|s| {
-            s.rules.retain(|r| {
-                let key = match r {
-                    Rule::Ligature { parts, .. } => parts.join(" "),
-                    Rule::Single { glyph, .. } | Rule::Multiple { glyph, .. } | Rule::Alternate { glyph, .. } => glyph.clone(),
-                    _ => return true,
-                };
-                seen.insert(key)
-            })
-        });
-    }
+    // Rules an earlier one shadows stay, as FontForge reads them; the
+    // feature code written for compiling leaves them out (lookup_body).
     let (name, only) = (lk.name.clone(), lk.subtables.len() == 1);
     lk.subtables.iter_mut().enumerate().for_each(|(i, s)| {
         s.name = if only {
@@ -587,4 +574,88 @@ pub fn merge_feature(font: &mut Font, fea: &str, ignore_invalid: bool) -> Result
     }
     crate::lookups::sync(font);
     Ok(())
+}
+
+/// The glyphs a face of a TrueType collection uses, which are all
+/// FontForge reads of it (readttfglyphs without of_all_glyphs_in_ttc):
+/// every glyph a cmap maps or a variation sequence names, every glyph of
+/// a GSUB single, multiple, alternate or ligature rule, the replacements
+/// of reverse chaining rules, and MATH variants and parts. AAT outputs and
+/// references are added by the caller.
+pub fn ttc_glyphs_in_use(font: &FontRef, count: usize) -> Vec<bool> {
+    let mut used = vec![false; count];
+    let mut mark = |g: u32| {
+        if let Some(u) = used.get_mut(g as usize) {
+            *u = true;
+        }
+    };
+    if let Ok(cmap) = font.cmap() {
+        cmap.encoding_records().iter().filter_map(|r| r.subtable(cmap.offset_data()).ok()).for_each(|t| match &t {
+            read_fonts::tables::cmap::CmapSubtable::Format14(f) => f.var_selector().iter().for_each(|vs| {
+                if let Some(Ok(n)) = vs.non_default_uvs(f.offset_data()) {
+                    n.uvs_mapping().iter().for_each(|m| mark(u32::from(m.glyph_id())));
+                }
+            }),
+            // Format 4's closing 0xFFFF segment is passed over.
+            read_fonts::tables::cmap::CmapSubtable::Format4(_) => t.iter().filter(|(c, _)| *c != 0xffff).for_each(|(_, g)| mark(g.to_u32())),
+            _ => t.iter().for_each(|(_, g)| mark(g.to_u32())),
+        });
+    }
+    if let Ok(list) = font.gsub().and_then(|g| g.lookup_list()) {
+        list.lookups().iter().flatten().for_each(|l| match l.subtables() {
+            Ok(SubstitutionSubtables::Single(s)) => s.iter().flatten().for_each(|t| match t {
+                SingleSubst::Format1(f) => f.coverage().iter().flat_map(|c| c.iter()).for_each(|g| {
+                    mark(g.to_u32());
+                    mark((g.to_u32() as i32 + f.delta_glyph_id() as i32).rem_euclid(65536) as u32);
+                }),
+                SingleSubst::Format2(f) => {
+                    f.coverage().iter().flat_map(|c| c.iter()).for_each(|g| mark(g.to_u32()));
+                    f.substitute_glyph_ids().iter().for_each(|g| mark(g.get().to_u32()));
+                }
+                // The 24-bit glyph id forms FontForge does not read.
+                _ => {}
+            }),
+            Ok(SubstitutionSubtables::Multiple(s)) => s.iter().flatten().for_each(|t| {
+                let MultipleSubst::Format1(t) = t else { return };
+                t.coverage().iter().flat_map(|c| c.iter()).zip(t.sequences().iter()).for_each(|(g, seq)| {
+                    mark(g.to_u32());
+                    seq.iter().flat_map(|q| q.substitute_glyph_ids().iter()).for_each(|b| mark(b.get().to_u32()));
+                });
+            }),
+            Ok(SubstitutionSubtables::Alternate(s)) => s.iter().flatten().for_each(|t| {
+                let AlternateSubst::Format1(t) = t else { return };
+                t.coverage().iter().flat_map(|c| c.iter()).zip(t.alternate_sets().iter()).for_each(|(g, set)| {
+                    mark(g.to_u32());
+                    set.iter().flat_map(|q| q.alternate_glyph_ids().iter()).for_each(|b| mark(b.get().to_u32()));
+                });
+            }),
+            Ok(SubstitutionSubtables::Ligature(s)) => s.iter().flatten().for_each(|t| {
+                let LigatureSubst::Format1(t) = t else { return };
+                t.coverage().iter().flat_map(|c| c.iter()).zip(t.ligature_sets().iter()).for_each(|(first, set)| {
+                    set.iter().flat_map(|q| q.ligatures().iter().flatten()).for_each(|lig| {
+                        mark(lig.ligature_glyph().to_u32());
+                        mark(first.to_u32());
+                        lig.component_glyph_ids().iter().for_each(|g| mark(g.get().to_u32()));
+                    })
+                });
+            }),
+            Ok(SubstitutionSubtables::Reverse(s)) => s.iter().flatten().for_each(|t| {
+                let ReverseChainSingleSubst::Format1(t) = t else { return };
+                t.substitute_glyph_ids().iter().for_each(|g| mark(g.get().to_u32()));
+            }),
+            _ => {}
+        });
+    }
+    if let Ok(math) = font.math() {
+        if let Ok(v) = math.math_variants() {
+            let constructions = v.vert_glyph_constructions().iter().chain(v.horiz_glyph_constructions().iter());
+            constructions.flatten().for_each(|c| {
+                c.math_glyph_variant_records().iter().for_each(|r| mark(r.variant_glyph().to_u32()));
+                if let Some(Ok(a)) = c.glyph_assembly() {
+                    a.part_records().iter().for_each(|p| mark(p.glyph_id().to_u32()));
+                }
+            });
+        }
+    }
+    used
 }

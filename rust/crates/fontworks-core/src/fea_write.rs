@@ -90,7 +90,8 @@ struct W<'a> {
     marks: Vec<(String, Vec<String>)>,
     sets: Vec<(String, Vec<String>)>,
     cid: bool,
-    /// A binary font's GDEF glyph classes by glyph index (0 for none).
+    /// A binary font's glyph classes by glyph index, FontForge's
+    /// `glyph_class` (0 for automatic, 1 for none, then GDEF's plus one).
     binary_classes: Option<Vec<u16>>,
 }
 
@@ -1176,7 +1177,7 @@ impl<'a> W<'a> {
             Some("component") => 5,
             // FontForge gives a binary font's glyphs their GDEF class, else
             // no class (parsettf.c, readttfgdef).
-            _ => self.binary_classes.as_ref().map_or(0, |c| c.get(gi).map_or(1, |k| *k as usize + 1)),
+            _ => self.binary_classes.as_ref().map_or(0, |c| c.get(gi).map_or(0, |k| *k as usize)),
         }
     }
 
@@ -1502,7 +1503,6 @@ impl<'a> W<'a> {
 /// The GDEF glyph classes of the binary a font was read from.
 fn binary_classes(data: &[u8], font: &Font) -> Vec<u16> {
     use read_fonts::TableProvider;
-    let mut classes = vec![0u16; font.glyphs.len()];
     let file = match &font.collection {
         Some((_, i)) => read_fonts::FileRef::new(data).ok().and_then(|f| match f {
             read_fonts::FileRef::Font(f) => Some(f),
@@ -1510,14 +1510,27 @@ fn binary_classes(data: &[u8], font: &Font) -> Vec<u16> {
         }),
         None => read_fonts::FontRef::new(data).ok(),
     };
+    let count = file.as_ref().and_then(|f| f.maxp().ok()).map_or(font.glyphs.len(), |m| m.num_glyphs() as usize);
+    let mut by_gid = vec![0u16; count];
     if let Some(cd) = file.as_ref().and_then(|f| f.gdef().ok()).and_then(|g| g.glyph_class_def()).and_then(|c| c.ok()) {
         cd.iter().for_each(|(g, c)| {
-            if let Some(k) = classes.get_mut(g.to_u32() as usize) {
+            if let Some(k) = by_gid.get_mut(g.to_u32() as usize) {
                 *k = c as u16;
             }
         });
     }
-    classes
+    // Every glyph read takes class 1 (none) before GDEF gives its own
+    // (parsettf.c); glyphs made later, as the placeholders for glyph ids
+    // past the font, keep 0 and get gdefclass's.
+    let orig = format!("{}orig", crate::ufo::ATTR_PREFIX);
+    font.glyphs
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let gid = g.lib.get(&orig).and_then(plist::Value::as_signed_integer).map_or(i, |o| o as usize);
+            by_gid.get(gid).map_or(0, |k| k + 1)
+        })
+        .collect()
 }
 
 /// The font's lookups as FontForge's `FeatDumpFontLookups` writes them.

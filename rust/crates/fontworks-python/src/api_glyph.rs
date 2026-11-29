@@ -875,7 +875,10 @@ impl PyGlyph {
     }
     fn getPosSub(&self, py: Python<'_>, subtable: String) -> PyResult<Py<PyAny>> {
         let s = self.f.lock().unwrap();
-        let items: Vec<(bool, String, Rule)> = s
+        // (kerning-backed, subtable, rule, when made): rules read from an
+        // AAT table carry when they were made; the rest go in list order
+        // before them.
+        let items: Vec<(bool, String, Rule, (u32, u32))> = s
             .font
             .lookups
             .iter()
@@ -885,19 +888,22 @@ impl PyGlyph {
             .flat_map(|(l, i, st)| {
                 // Kerning-backed subtables report the font's kerning.
                 let rules = if st.kerning { lookups::kerning_rules(&s.font, l, i) } else { st.rules.clone() };
-                rules.into_iter().filter(|r| r.glyph() == self.name).map(move |r| (st.kerning, st.name.clone(), r))
+                let made = (st.created.len() == rules.len()).then(|| st.created.clone());
+                rules.into_iter().enumerate().filter(|(_, r)| r.glyph() == self.name).map(move |(k, r)| (st.kerning, st.name.clone(), r, made.as_ref().map_or((0, 0), |m| (1, m[k])))).collect::<Vec<_>>()
             })
             .collect();
         // FontForge lists a glyph's own entries, then its kerning pairs. A
         // binary font's entries come newest first: parsettfatt.c prepends.
-        let (mut own, kerns): (Vec<_>, Vec<_>) = items.into_iter().partition(|(k, _, _)| !k);
+        let (mut own, mut kerns): (Vec<_>, Vec<_>) = items.into_iter().partition(|(k, _, _, _)| !k);
         if matches!(s.font.source, fontworks_core::Source::Binary { .. }) {
+            own.sort_by_key(|o| o.3);
             own.reverse();
+            kerns.reverse();
         }
         let items: Vec<Py<PyAny>> = own
             .into_iter()
             .chain(kerns)
-            .map(|(_, n, r)| crate::api_font::pos_sub_py(py, &n, &r))
+            .map(|(_, n, r, _)| crate::api_font::pos_sub_py(py, &n, &r))
             .collect::<PyResult<_>>()?;
         obj(py, PyTuple::new(py, items)?)
     }
