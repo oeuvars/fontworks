@@ -602,6 +602,16 @@ pub fn load_data(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
             gl.lib.insert(slot_key.clone(), plist::Value::Integer(slot.into()));
         }
     });
+    // Slots past a glyph's first that the encoding also gives it.
+    let dups: Vec<plist::Value> = (0..256)
+        .filter_map(|i| {
+            let k = fd.encoding[i].as_deref().and_then(|n| glyphs.iter().position(|g| g.name == n))?;
+            (backmap[k] != Some(i as i64)).then(|| plist::Value::Array(vec![plist::Value::Integer((i as i64).into()), plist::Value::Integer((k as i64).into())]))
+        })
+        .collect();
+    if !dups.is_empty() {
+        font.extra.lib.insert(format!("{}dupenc", crate::ufo::ATTR_PREFIX), plist::Value::Array(dups));
+    }
     font.glyphs = glyphs;
     font.reindex();
     font.path = path.to_path_buf();
