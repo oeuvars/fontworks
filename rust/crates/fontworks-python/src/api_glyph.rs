@@ -360,10 +360,12 @@ impl PyGlyph {
             }
             "codepoint" => g.unicode().map_or_else(|| Ok(py.None()), |c| obj(py, format!("U+{:04X}", c as u32)))?,
             "altuni" => {
-                if g.unicodes.len() < 2 {
+                let noprimary = g.lib.get(&format!("{}noprimary", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_boolean) == Some(true);
+                let alts = if noprimary { &g.unicodes[..] } else { g.unicodes.get(1..).unwrap_or(&[]) };
+                if alts.is_empty() {
                     py.None()
                 } else {
-                    obj(py, PyTuple::new(py, g.unicodes[1..].iter().map(|c| (*c as i64, -1i64, 0i64)))?)?
+                    obj(py, PyTuple::new(py, alts.iter().map(|c| (*c as i64, -1i64, 0i64)))?)?
                 }
             }
             "layers" => Py::new(py, PyLayerArray { f: self.f.clone(), name: self.name.clone() })?.into_any(),

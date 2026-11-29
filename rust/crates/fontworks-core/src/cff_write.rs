@@ -929,10 +929,31 @@ fn hmtx(built: &Built, font: &Font) -> (Vec<u8>, u16) {
 pub fn otf_font(font: &Font) -> Result<Vec<u8>, String> {
     // Features naming a glyph FontForge leaves out fail to compile; then
     // every glyph goes in.
-    otf_with(font, false).or_else(|e| otf_with(font, true).map_err(|_| e))
+    // FontForge drops the lookups naming a glyph it leaves out; here the
+    // feature statements naming one go.
+    otf_with(font, false, false).or_else(|e| otf_with(font, false, true).map_err(|e2| format!("{e}; without those statements: {e2}")))
 }
 
-fn otf_with(font: &Font, keep_all: bool) -> Result<Vec<u8>, String> {
+/// The feature text without the statements (between semicolons) naming
+/// any of `gone`.
+fn features_without(fea: &str, gone: &std::collections::HashSet<String>) -> String {
+    let named = |stmt: &str| stmt.split(|c: char| c.is_whitespace() || "[](){}'\",;<>".contains(c)).any(|t| gone.contains(t));
+    let mut out = String::new();
+    let mut rest = fea;
+    while let Some(i) = rest.find(';') {
+        let stmt = &rest[..=i];
+        // Keep block openings that share the statement's text.
+        let head = stmt.rfind(['{', '}']).map_or(0, |k| k + 1);
+        out += &stmt[..head];
+        if !named(&stmt[head..]) {
+            out += &stmt[head..];
+        }
+        rest = &rest[i + 1..];
+    }
+    out + rest
+}
+
+fn otf_with(font: &Font, keep_all: bool, prune: bool) -> Result<Vec<u8>, String> {
     let cid = font.cid.is_some();
     let built = build(font, cid, false, false, keep_all);
     // The UFO fontc compiles: the output glyphs only, in output order.
@@ -950,8 +971,19 @@ fn otf_with(font: &Font, keep_all: bool) -> Result<Vec<u8>, String> {
     let dir = std::env::temp_dir().join(format!("fontworks-otf-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let ufo = dir.join("font.ufo");
-    let compiled = crate::save_ufo(&subset, &ufo).map_err(|e| e.to_string()).and_then(|_| crate::export::compile(&ufo));
-    let _ = std::fs::remove_dir_all(&dir);
+    let saved = crate::save_ufo(&subset, &ufo).map_err(|e| e.to_string());
+    if prune && saved.is_ok() {
+        let kept: std::collections::HashSet<&str> = subset.glyphs.iter().map(|g| g.name.as_str()).collect();
+        let gone: std::collections::HashSet<String> = font.glyphs.iter().map(|g| g.name.clone()).filter(|n| !kept.contains(n.as_str())).collect();
+        let fea = ufo.join("features.fea");
+        if let Ok(text) = std::fs::read_to_string(&fea) {
+            let _ = std::fs::write(&fea, features_without(&text, &gone));
+        }
+    }
+    let compiled = saved.and_then(|_| crate::export::compile(&ufo));
+    if std::env::var_os("FW_KEEP_OTF_UFO").is_none() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     let ttf = compiled?;
     let src = FontRef::new(&ttf).map_err(|e| e.to_string())?;
     let count = src.maxp().map_err(|e| e.to_string())?.num_glyphs() as usize;

@@ -921,7 +921,7 @@ mod tests {
         font.glyphs[3].layers.insert("Sketch".into(), sketch.clone());
         font.extra.lib.insert(attr("guide"), contours_to_plist(&[Contour { points: vec![pt(0., -1000., Move), pt(0., 2000., Line)] }]));
 
-        let all = Flags { comments: true, colors: true, lookups: true, guides: true, background: true, layers: true };
+        let all = Flags { no_fftm: false, comments: true, colors: true, lookups: true, guides: true, background: true, layers: true };
         assert!(table(&font, &Flags::default()).is_none());
         let data = table(&font, &all).unwrap();
         assert_eq!(data.len() % 4, 0);

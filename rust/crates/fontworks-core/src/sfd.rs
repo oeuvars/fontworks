@@ -480,19 +480,29 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                     }
                     raw.orig = v.get(2).map(|o| *o as usize);
                 }
-                "AltUni2" => {
+                "AltUni2" | "AltUni" => {
                     // Triples: unicode, variation selector, flags.
                     // Hex triples unicode.selector.fid; FontForge lists them
                     // newest first, so they are kept in reverse file order.
-                    let alts: Vec<char> = l[8..]
+                    let old_form = key == "AltUni";
+                    let alts: Vec<char> = l[key.len() + 1..]
                         .split_whitespace()
                         .filter_map(|t| {
+                            // The old form lists decimal code points.
+                            if old_form {
+                                return t.parse::<u32>().ok().and_then(char::from_u32);
+                            }
                             let p: Vec<&str> = t.split('.').collect();
                             let u = u32::from_str_radix(p.first()?, 16).ok()?;
                             let vs = p.get(1).map_or(Some(u32::MAX), |v| u32::from_str_radix(v, 16).ok())?;
                             (vs == u32::MAX).then(|| char::from_u32(u)).flatten()
                         })
                         .collect();
+                    // A glyph with alternates but no code point of its own
+                    // keeps them all as alternates (unicodeenc -1).
+                    if raw.glyph.unicodes.is_empty() && !alts.is_empty() {
+                        raw.glyph.lib.insert(format!("{}noprimary", crate::ufo::ATTR_PREFIX), plist::Value::Boolean(true));
+                    }
                     let at = raw.glyph.unicodes.len().min(1);
                     alts.into_iter().for_each(|u| raw.glyph.unicodes.insert(at, u));
                 }
@@ -1588,7 +1598,15 @@ pub fn write(font: &Font) -> String {
         let gattr = |k: &str| g.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
         // The glyph's slot in the font's encoding (EncMap), as written.
         let slot = slots.get(gid).copied().unwrap_or(gid as i64);
-        o += &format!("\nStartChar: {}\nEncoding: {slot} {uni} {gid}\nWidth: {}\n", g.name, fmt(g.advance));
+        let noprimary = gattr("noprimary").and_then(plist::Value::as_boolean) == Some(true);
+        let uni = if noprimary { -1 } else { uni };
+        o += &format!("\nStartChar: {}\nEncoding: {slot} {uni} {gid}\n", g.name);
+        // Alternate code points in FontForge's list order (SFD AltUni2).
+        let alts = if noprimary { &g.unicodes[..] } else { g.unicodes.get(1..).unwrap_or(&[]) };
+        if !alts.is_empty() {
+            o += &format!("AltUni2:{}\n", alts.iter().map(|u| format!(" {:06x}.{:06x}.0", *u as u32, u32::MAX)).collect::<String>());
+        }
+        o += &format!("Width: {}\n", fmt(g.advance));
         if let Some(m) = &font.math {
             if let Some(v) = m.italics.get(&g.name) {
                 o += &format!("ItalicCorrection: {v}\n");

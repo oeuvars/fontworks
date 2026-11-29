@@ -801,7 +801,8 @@ impl PyGlyph {
     }
     #[getter]
     fn unicode(&self) -> PyResult<i64> {
-        self.with(|f, i| f.glyphs[i].unicode().map_or(-1, |c| c as i64))
+        // A glyph holding only alternates has no code point of its own.
+        self.with(|f, i| if f.glyphs[i].lib.get(&format!("{}noprimary", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_boolean) == Some(true) { -1 } else { f.glyphs[i].unicode().map_or(-1, |c| c as i64) })
     }
     #[setter]
     fn set_unicode(&self, u: i64) -> PyResult<()> {
