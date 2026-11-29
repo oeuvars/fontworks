@@ -27,9 +27,11 @@ fn widen(v: f32) -> f64 {
     if v.fract() == 0.0 { v as f64 } else { v.to_string().parse().unwrap_or(v as f64) }
 }
 
+/// _BpTransform: the point moves, then is trimmed to 1/1024 (rint).
 fn apply(t: &[f64; 6], x: f32, y: f32) -> (f32, f32) {
     let (x, y) = (widen(x), widen(y));
-    ((t[0] * x + t[2] * y + t[4]) as f32, (t[1] * x + t[3] * y + t[5]) as f32)
+    let trim = |v: f64| ((1024.0 * v).round_ties_even() / 1024.0) as f32;
+    (trim(t[0] * x + t[2] * y + t[4]), trim(t[1] * x + t[3] * y + t[5]))
 }
 
 fn trans_contours(cs: &mut [crate::outline::Contour], t: &[f64; 6]) {

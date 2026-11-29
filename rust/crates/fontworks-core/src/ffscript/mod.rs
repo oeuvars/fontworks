@@ -48,10 +48,24 @@ impl Value {
     pub fn text(&self) -> String {
         match self {
             Value::Int(i) => i.to_string(),
-            Value::Real(r) => format!("{r}"),
-            Value::Unicode(u) => format!("0u{u:x}"),
+            // Script reals are floats, printed with "%g" (PrintVal).
+            Value::Real(r) => format_g(*r as f32 as f64),
+            Value::Unicode(u) => format!("0u{u:04X}"),
             Value::Str(s) => s.clone(),
-            Value::Arr(a) => format!("[{}]", a.iter().map(Value::text).collect::<Vec<_>>().join(",")),
+            // An element after an array starts a new line.
+            Value::Arr(a) => {
+                let mut out = String::from("[");
+                a.iter().enumerate().for_each(|(k, v)| {
+                    if k > 0 {
+                        out.push(',');
+                        if matches!(a[k - 1], Value::Arr(_)) {
+                            out.push('\n');
+                        }
+                    }
+                    out += &v.text();
+                });
+                out + "]"
+            }
             Value::Void => "<void>".into(),
         }
     }
@@ -767,5 +781,29 @@ pub fn cli(args: &[String]) -> Option<i32> {
                 Some(1)
             }
         },
+    }
+}
+
+/// C's "%g": six significant digits, trailing zeros dropped, exponent form
+/// below 1e-4 or from 1e6.
+pub fn format_g(v: f64) -> String {
+    if v == 0.0 {
+        return if v.is_sign_negative() { "-0".into() } else { "0".into() };
+    }
+    if !v.is_finite() {
+        return if v.is_nan() { "nan".into() } else if v > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    let exp = v.abs().log10().floor() as i32;
+    // Rounding to six digits can carry into the next power of ten.
+    let e = format!("{:.5e}", v);
+    let exp = e.split('e').nth(1).and_then(|x| x.parse::<i32>().ok()).unwrap_or(exp);
+    let trim = |s: String| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+    if exp < -4 || exp >= 6 {
+        let (m, x) = e.split_once('e').unwrap();
+        let m = trim(m.to_string());
+        let x: i32 = x.parse().unwrap_or(0);
+        format!("{m}e{}{:02}", if x < 0 { '-' } else { '+' }, x.abs())
+    } else {
+        trim(format!("{:.*}", (5 - exp).max(0) as usize, v))
     }
 }

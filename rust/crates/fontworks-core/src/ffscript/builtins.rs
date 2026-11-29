@@ -218,7 +218,8 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
     match name {
         // ---- the language ----
         "Print" => {
-            let line = a.iter().map(s).collect::<Vec<_>>().join(" ");
+            // PrintVal on each argument, with nothing between them.
+            let line = a.iter().map(s).collect::<Vec<_>>().join("");
             if session.echo {
                 println!("{line}");
             }
@@ -1145,41 +1146,52 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
 
         // ---- transforms and outlines ----
-        "Transform" => {
-            let t: Vec<f32> = (0..6).map(|k| n(arg(k), 0.0) as f32 / if k < 4 { 100.0 } else { 1.0 }).collect();
-            each(session, move |_, g, _| {
-                crate::ops::transform(g, [t[0], t[1], t[2], t[3], t[4], t[5]]);
-                Ok(())
-            })
-        }
-        "HFlip" | "VFlip" | "Rotate" | "Scale" | "Skew" | "Move" => {
-            let args = a.clone();
-            each(session, move |_, g, _| {
-                let num = |k: usize, d: f64| args.get(k).and_then(Value::as_f64).unwrap_or(d) as f32;
-                let (cx, cy) = match name {
-                    "HFlip" | "VFlip" => (num(0, g.advance as f64 / 2.0), num(1, 0.0)),
-                    "Rotate" | "Skew" => (num(1, g.advance as f64 / 2.0), num(2, 0.0)),
-                    _ => (num(2, 0.0), num(3, 0.0)),
-                };
-                let around = |m: [f32; 4]| [m[0], m[1], m[2], m[3], cx - m[0] * cx - m[2] * cy, cy - m[1] * cx - m[3] * cy];
-                let t = match name {
-                    "HFlip" => around([-1.0, 0.0, 0.0, 1.0]),
-                    "VFlip" => around([1.0, 0.0, 0.0, -1.0]),
-                    "Rotate" => {
-                        let r = num(0, 0.0).to_radians();
-                        around([r.cos(), r.sin(), -r.sin(), r.cos()])
+        // The transforms of scripting.cpp, all through FVTransFunc on every
+        // layer; otype 1 (no origin given) works about each glyph's centre.
+        "Transform" | "HFlip" | "VFlip" | "Rotate" | "Scale" | "Skew" | "Move" => {
+            let nums: Vec<f64> = a.iter().map(|v| v.as_f64().ok_or_else(|| format!("Bad argument type in {name}"))).collect::<Result<_, _>>()?;
+            let wrong = || Err::<Value, String>("Wrong number of arguments".into());
+            let around = |m: [f64; 4], ox: f64, oy: f64| [m[0], m[1], m[2], m[3], ox - (m[0] * ox + m[2] * oy), oy - (m[1] * ox + m[3] * oy)];
+            let (t, centre): ([f64; 6], bool) = match (name, nums.len()) {
+                ("Transform", 6) => ([nums[0] / 100.0, nums[1] / 100.0, nums[2] / 100.0, nums[3] / 100.0, nums[4] / 100.0, nums[5] / 100.0], false),
+                ("HFlip", 0) => ([-1.0, 0.0, 0.0, 1.0, 0.0, 0.0], true),
+                ("HFlip", 1) => ([-1.0, 0.0, 0.0, 1.0, 2.0 * nums[0], 0.0], false),
+                ("VFlip", 0) => ([1.0, 0.0, 0.0, -1.0, 0.0, 0.0], true),
+                ("VFlip", 1) => ([1.0, 0.0, 0.0, -1.0, 0.0, 2.0 * nums[0]], false),
+                ("Rotate", 1 | 3) => {
+                    let mut ang = nums[0] % 360.0;
+                    if ang < 0.0 {
+                        ang += 360.0;
                     }
-                    "Skew" => around([1.0, 0.0, num(0, 0.0).to_radians().tan(), 1.0]),
-                    "Scale" => {
-                        let sx = num(0, 100.0) / 100.0;
-                        let sy = args.get(1).and_then(Value::as_f64).map_or(sx, |v| v as f32 / 100.0);
-                        around([sx, 0.0, 0.0, sy])
+                    let r = ang * std::f64::consts::PI / 180.0;
+                    let m = [r.cos(), r.sin(), -r.sin(), r.cos()];
+                    if nums.len() == 3 { (around(m, nums[1], nums[2]), false) } else { ([m[0], m[1], m[2], m[3], 0.0, 0.0], true) }
+                }
+                ("Scale", 1..=4) => {
+                    // An even argument count gives both factors.
+                    let (xf, yf, at) = if nums.len() % 2 == 0 { (nums[0] / 100.0, nums[1] / 100.0, 2) } else { (nums[0] / 100.0, nums[0] / 100.0, 1) };
+                    if nums.len() > at { ([xf, 0.0, 0.0, yf, nums[at] - xf * nums[at], nums[at + 1] - yf * nums[at + 1]], false) } else { ([xf, 0.0, 0.0, yf, 0.0, 0.0], true) }
+                }
+                ("Skew", 1..=4) => {
+                    let mut ang = if nums.len() == 2 || nums.len() == 4 { nums[0] / nums[1] } else { nums[0] } % 360.0;
+                    if ang < 0.0 {
+                        ang += 360.0;
                     }
-                    _ => [1.0, 0.0, 0.0, 1.0, num(0, 0.0), num(1, 0.0)],
-                };
-                crate::ops::transform(g, t);
-                Ok(())
-            })
+                    let m = [1.0, 0.0, (ang * std::f64::consts::PI / 180.0).tan(), 1.0];
+                    match nums.len() {
+                        3 => (around(m, nums[1], nums[2]), false),
+                        4 => (around(m, nums[2], nums[3]), false),
+                        _ => ([m[0], m[1], m[2], m[3], 0.0, 0.0], true),
+                    }
+                }
+                ("Move", 2) => ([1.0, 0.0, 0.0, 1.0, nums[0], nums[1]], true),
+                _ => return wrong(),
+            };
+            let open = session.font()?;
+            let sel = open.selected.clone();
+            crate::fvtrans::trans_font(&mut open.font, &sel, t, centre, crate::fvtrans::Flags { all_layers: true, ..Default::default() });
+            open.changed = true;
+            Ok(Value::Void)
         }
         "ScaleToEm" => {
             let want = if a.len() >= 2 { n(arg(0), 800.0) + n(arg(1), 200.0) } else { n(arg(0), 1000.0) };
