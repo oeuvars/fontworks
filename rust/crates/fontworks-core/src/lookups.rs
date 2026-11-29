@@ -40,6 +40,13 @@ pub struct Subtable {
     pub anchor_classes: Vec<String>,
     pub context: Option<Context>,
     pub vertical: bool,
+    /// Pair positioning kept in the font's kerning (`Font::kerning`, or
+    /// `vkerning` when vertical), which fontc compiles: the subtable is
+    /// left out of the generated feature code, and its pairs and class
+    /// offsets are read from the kerning ([`kerning_rules`],
+    /// [`kerning_class`]). `rules` and `kern_class` record which pairs and
+    /// classes it holds.
+    pub kerning: bool,
 }
 
 /// A class kerning table: `offsets[i * second.len() + j]` kerns class i
@@ -111,18 +118,88 @@ pub fn fea_name(name: &str) -> String {
     out
 }
 
-/// A contextual rule as fea statements.
-fn context_fea(gpos: bool, sub: &Subtable, c: &Context, out: &mut String) {
+/// A lookup's label in feature code, made the way FontForge's feature
+/// file writer makes it (`lookupname` in featurefile.c): letters, `_`,
+/// `.` and digits after the first character, at most 63 of them.
+pub fn lookup_label(name: &str) -> String {
+    let label: String = name.chars().enumerate().filter(|(i, c)| c.is_ascii_alphabetic() || *c == '_' || *c == '.' || (*i > 0 && c.is_ascii_digit())).map(|(_, c)| c).take(63).collect();
+    if label.is_empty() { fea_name(name) } else { label }
+}
+
+/// A glyph name in feature code, escaped so that names spelled like
+/// keywords still read as glyphs.
+fn glyph_ref(name: &str) -> String {
+    format!("\\{name}")
+}
+
+/// The tokens of a contextual rule: coverage tables `[a b]` and lookup
+/// calls `@<name>` (lookup names may hold spaces) stay whole.
+fn rule_tokens(s: &str) -> Vec<String> {
+    let mut v = Vec::new();
+    let mut cur = String::new();
+    let mut close: Option<char> = None;
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match (close, ch) {
+            (Some(end), c) => {
+                cur.push(c);
+                if c == end {
+                    close = None;
+                }
+            }
+            (None, '[') => {
+                cur.push(ch);
+                close = Some(']');
+            }
+            (None, '@') if chars.peek() == Some(&'<') => {
+                if !cur.is_empty() {
+                    v.push(std::mem::take(&mut cur));
+                }
+                cur.push(ch);
+                close = Some('>');
+            }
+            (None, c) if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    v.push(std::mem::take(&mut cur));
+                }
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        v.push(cur);
+    }
+    v
+}
+
+/// A contextual rule as fea statements, rules whose glyphs or classes the
+/// font lacks dropped, as are calls to lookups `written` rejects. The
+/// lookups called go to `called`.
+fn context_fea(gpos: bool, sub: &Subtable, c: &Context, known: &dyn Fn(&str) -> bool, written: &dyn Fn(&str, bool) -> bool, called: &mut Vec<String>) -> String {
     let kw = if gpos { "pos" } else { "sub" };
     let class_name = |side: &str, i: usize| format!("@{}_{side}{i}", fea_name(&sub.name));
-    [("b", &c.back), ("m", &c.classes), ("f", &c.ahead)].iter().for_each(|(side, classes)| {
-        classes.iter().enumerate().filter(|(_, g)| !g.is_empty()).for_each(|(i, g)| out.push_str(&format!("    {} = [{}];\n", class_name(side, i), g.join(" "))))
-    });
-    for rule in c.rule.split(';').map(str::trim).filter(|r| !r.is_empty()) {
+    let defined = |side: &str, i: usize| {
+        let list = match side {
+            "b" => &c.back,
+            "f" => &c.ahead,
+            _ => &c.classes,
+        };
+        list.get(i).is_some_and(|g| g.iter().any(|n| known(n)))
+    };
+    let mut rules = String::new();
+    'rule: for rule in c.rule.split(';').map(str::trim).filter(|r| !r.is_empty()) {
         // "back | match @<lookup> ... | ahead"; a reverse rule ends "=> replacement".
         let (rule, replace) = match rule.split_once("=>") {
-            Some((r, rep)) => (r.trim(), Some(rep.trim())),
-            None => (rule, None),
+            Some((r, rep)) => {
+                // The replacement sits after the match; the lookahead follows it.
+                let rep = rep.trim();
+                let (rep, rest) = match rep.find(']') {
+                    Some(e) if rep.starts_with('[') => (&rep[..=e], &rep[e + 1..]),
+                    _ => rep.split_once(' ').unwrap_or((rep, "")),
+                };
+                (format!("{} {}", r.trim(), rest.trim()), Some(rep.to_string()))
+            }
+            None => (rule.to_string(), None),
         };
         let parts: Vec<&str> = rule.split('|').collect();
         let (back, mid, ahead) = match parts.as_slice() {
@@ -131,152 +208,226 @@ fn context_fea(gpos: bool, sub: &Subtable, c: &Context, out: &mut String) {
             [b, m, a, ..] => (*b, *m, *a),
             [] => continue,
         };
-        let item = |tok: &str, side: &str| -> String {
+        // A glyph, a class number or a coverage table, as fea.
+        let item = |tok: &str, side: &str| -> Option<String> {
+            if let Some(inner) = tok.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+                let names: Vec<String> = inner.split_whitespace().filter(|n| known(n)).map(glyph_ref).collect();
+                return (!names.is_empty() && names.len() == inner.split_whitespace().count()).then(|| format!("[{}]", names.join(" ")));
+            }
             match c.format.as_str() {
-                "class" => tok.parse::<usize>().map_or(tok.to_string(), |i| class_name(side, i)),
-                _ => tok.to_string(),
+                "class" => tok.parse::<usize>().ok().filter(|i| defined(side, *i)).map(|i| class_name(side, i)),
+                _ => known(tok).then(|| glyph_ref(tok)),
             }
-        };
-        let tokens = |s: &str| -> Vec<String> {
-            // Coverage tables are written as [a b] groups; keep groups whole.
-            let mut v = Vec::new();
-            let mut cur = String::new();
-            let mut depth = 0;
-            s.chars().for_each(|ch| match ch {
-                '[' => {
-                    depth += 1;
-                    cur.push(ch);
-                }
-                ']' => {
-                    depth -= 1;
-                    cur.push(ch);
-                }
-                c if c.is_whitespace() && depth == 0 => {
-                    if !cur.is_empty() {
-                        v.push(std::mem::take(&mut cur));
-                    }
-                }
-                c => cur.push(c),
-            });
-            if !cur.is_empty() {
-                v.push(cur);
-            }
-            v
         };
         let mut text = String::new();
-        tokens(back).iter().for_each(|t| text += &format!("{} ", item(t, "b")));
-        let mid = tokens(mid);
+        for t in rule_tokens(back) {
+            let Some(it) = item(&t, "b") else { continue 'rule };
+            text += &format!("{it} ");
+        }
+        let mid = rule_tokens(mid);
         let mut k = 0;
+        let mut calls = 0;
         while k < mid.len() {
-            text += &format!("{}'", item(&mid[k], "m"));
+            let Some(it) = item(&mid[k], "m") else { continue 'rule };
+            text += &format!("{it}'");
             while let Some(lk) = mid.get(k + 1).and_then(|t| t.strip_prefix("@<")).and_then(|t| t.strip_suffix('>')) {
-                text += &format!(" lookup {}", fea_name(lk));
+                // Only lookups of the same table can be called.
+                if written(lk, gpos) {
+                    text += &format!(" lookup {}", lookup_label(lk));
+                    called.push(lk.to_string());
+                    calls += 1;
+                }
                 k += 1;
             }
             text.push(' ');
             k += 1;
         }
-        tokens(ahead).iter().for_each(|t| text += &format!("{} ", item(t, "f")));
+        for t in rule_tokens(ahead) {
+            let Some(it) = item(&t, "f") else { continue 'rule };
+            text += &format!("{it} ");
+        }
         match replace {
-            Some(r) => out.push_str(&format!("    rsub {}by {r};\n", text)),
-            None => out.push_str(&format!("    {kw} {};\n", text.trim_end())),
+            Some(r) => {
+                let names: Vec<&str> = r.trim_start_matches('[').trim_end_matches(']').split_whitespace().collect();
+                if names.is_empty() || !names.iter().all(|n| known(n)) {
+                    continue;
+                }
+                let r = if r.starts_with('[') { format!("[{}]", names.iter().map(|n| glyph_ref(n)).collect::<Vec<_>>().join(" ")) } else { glyph_ref(names[0]) };
+                rules.push_str(&format!("    rsub {}by {r};\n", text));
+            }
+            // A rule that calls no lookup does nothing; feature code has no form for it.
+            None if calls == 0 => {}
+            None => rules.push_str(&format!("    {kw} {};\n", text.trim_end())),
         }
     }
+    if rules.is_empty() {
+        return rules;
+    }
+    let mut out = String::new();
+    [("b", &c.back), ("m", &c.classes), ("f", &c.ahead)].iter().for_each(|(side, classes)| {
+        classes.iter().enumerate().for_each(|(i, g)| {
+            let g: Vec<String> = g.iter().filter(|n| known(n)).map(|n| glyph_ref(n)).collect();
+            if !g.is_empty() {
+                out.push_str(&format!("    {} = [{}];\n", class_name(side, i), g.join(" ")));
+            }
+        })
+    });
+    out.push_str(&rules);
+    out
 }
 
-/// The lookups as feature code: mark classes, lookups, then feature blocks.
-pub fn to_fea(lookups: &[Lookup], mark_classes: &[(String, Vec<String>)]) -> String {
+/// Whether every glyph a rule names is in the font.
+fn rule_known(r: &Rule, known: &dyn Fn(&str) -> bool) -> bool {
+    let all = |v: &[String]| !v.is_empty() && v.iter().all(|n| known(n));
+    known(r.glyph())
+        && match r {
+            Rule::Single { by, .. } => known(by),
+            Rule::Multiple { by, .. } => all(by),
+            Rule::Alternate { alternates, .. } => all(alternates),
+            Rule::Ligature { parts, .. } => all(parts),
+            Rule::Position { .. } => true,
+            Rule::Pair { other, .. } => known(other),
+        }
+}
+
+/// One lookup's statements, contextual rules calling only lookups
+/// `written` accepts; the lookups called go to `called`.
+fn lookup_body(lk: &Lookup, known: &dyn Fn(&str) -> bool, written: &dyn Fn(&str, bool) -> bool, called: &mut Vec<String>) -> String {
+    let gpos = lk.is_gpos();
+    let mut body = String::new();
+    // A substitution whose input an earlier rule of the lookup takes is
+    // never reached; feature code rejects it.
+    let mut inputs: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
+    let mut first_input = |r: &Rule| match r {
+        Rule::Ligature { parts, .. } => inputs.insert(parts.clone()),
+        Rule::Single { glyph, .. } | Rule::Multiple { glyph, .. } | Rule::Alternate { glyph, .. } => inputs.insert(vec![glyph.clone()]),
+        _ => true,
+    };
+    // Kerning-backed subtables are compiled from the font's kerning.
+    for sub in lk.subtables.iter().filter(|s| !s.kerning) {
+        let mut s = String::new();
+        sub.rules.iter().filter(|r| rule_known(r, known)).filter(|r| first_input(r)).for_each(|r| {
+            let g = glyph_ref;
+            s += &match r {
+                Rule::Single { glyph, by } => format!("    sub {} by {};\n", g(glyph), g(by)),
+                Rule::Multiple { glyph, by } => format!("    sub {} by {};\n", g(glyph), by.iter().map(|n| g(n)).collect::<Vec<_>>().join(" ")),
+                Rule::Alternate { glyph, alternates } => format!("    sub {} from [{}];\n", g(glyph), alternates.iter().map(|n| g(n)).collect::<Vec<_>>().join(" ")),
+                Rule::Ligature { glyph, parts } => format!("    sub {} by {};\n", parts.iter().map(|n| g(n)).collect::<Vec<_>>().join(" "), g(glyph)),
+                Rule::Position { glyph, value } => format!("    pos {} {};\n", g(glyph), value_record(value)),
+                Rule::Pair { glyph, other, first, second } if *second == [0; 4] => format!("    pos {} {} {};\n", g(glyph), g(other), value_record(first)),
+                Rule::Pair { glyph, other, first, second } => format!("    pos {} {} {} {};\n", g(glyph), value_record(first), g(other), value_record(second)),
+            }
+        });
+        if let Some(kc) = &sub.kern_class {
+            let class = |side: &str, i: usize| format!("@{}_{side}{i}", fea_name(&sub.name));
+            let members = |g: &[String]| g.iter().filter(|n| known(n)).map(|n| glyph_ref(n)).collect::<Vec<_>>();
+            kc.first.iter().enumerate().filter(|(_, g)| !members(g).is_empty()).for_each(|(i, g)| s += &format!("    {} = [{}];\n", class("l", i), members(g).join(" ")));
+            kc.second.iter().enumerate().filter(|(_, g)| !members(g).is_empty()).for_each(|(j, g)| s += &format!("    {} = [{}];\n", class("r", j), members(g).join(" ")));
+            let cols = kc.second.len().max(1);
+            kc.offsets.iter().enumerate().filter(|(_, v)| **v != 0).for_each(|(k, v)| {
+                let (i, j) = (k / cols, k % cols);
+                if kc.first.get(i).is_some_and(|g| !members(g).is_empty()) && kc.second.get(j).is_some_and(|g| !members(g).is_empty()) {
+                    let v = if sub.vertical { format!("<0 0 0 {v}>") } else { v.to_string() };
+                    s += &format!("    pos {} {} {v};\n", class("l", i), class("r", j));
+                }
+            });
+        }
+        if let Some(c) = &sub.context {
+            s += &context_fea(gpos, sub, c, known, written, called);
+        }
+        if s.is_empty() {
+            continue;
+        }
+        if !body.is_empty() {
+            body.push_str("    subtable;\n");
+        }
+        body.push_str(&s);
+    }
+    body
+}
+
+/// The lookups as feature code: mark classes and sets, lookups (each
+/// after the lookups its contextual rules call), then feature blocks.
+/// Rules naming glyphs `known` rejects are left out.
+pub fn to_fea(lookups: &[Lookup], mark_classes: &[(String, Vec<String>)], mark_sets: &[(String, Vec<String>)], known: &dyn Fn(&str) -> bool) -> String {
     let mut out = String::new();
-    mark_classes.iter().filter(|(_, g)| !g.is_empty()).for_each(|(n, g)| out.push_str(&format!("@{} = [{}];\n", fea_name(n), g.join(" "))));
-    let mut written = Vec::new();
+    let members = |g: &[String]| g.iter().filter(|n| known(n)).map(|n| glyph_ref(n)).collect::<Vec<_>>();
+    mark_classes.iter().chain(mark_sets).filter(|(_, g)| !members(g).is_empty()).for_each(|(n, g)| out.push_str(&format!("@{} = [{}];\n", fea_name(n), members(g).join(" "))));
     // `aalt` takes its rules inline and comes before every other feature.
     let is_aalt = |lk: &Lookup| lk.features.iter().any(|(t, _)| t.trim() == "aalt");
     let aalt: String = lookups
         .iter()
         .filter(|lk| is_aalt(lk))
         .flat_map(|lk| lk.subtables.iter().flat_map(|s| s.rules.iter()))
+        .filter(|r| rule_known(r, known))
         .filter_map(|r| match r {
-            Rule::Single { glyph, by } => Some(format!("    sub {glyph} by {by};\n")),
-            Rule::Alternate { glyph, alternates } => Some(format!("    sub {glyph} from [{}];\n", alternates.join(" "))),
+            Rule::Single { glyph, by } => Some(format!("    sub {} by {};\n", glyph_ref(glyph), glyph_ref(by))),
+            Rule::Alternate { glyph, alternates } => Some(format!("    sub {} from [{}];\n", glyph_ref(glyph), alternates.iter().map(|n| glyph_ref(n)).collect::<Vec<_>>().join(" "))),
             _ => None,
         })
         .collect();
-    let mut features_out = String::new();
-    if !aalt.is_empty() {
-        features_out.push_str(&format!("feature aalt {{\n{aalt}}} aalt;\n"));
+    // Which lookups have statements: those with rules, then contextual
+    // ones calling them, until nothing changes.
+    let mut has: Vec<bool> = vec![false; lookups.len()];
+    loop {
+        let names: std::collections::HashSet<&str> = lookups.iter().zip(&has).filter(|(_, h)| **h).map(|(l, _)| l.name.as_str()).collect();
+        let next: Vec<bool> = lookups.iter().map(|lk| !is_aalt(lk) && !lookup_body(lk, known, &|n, g| names.contains(n) && lookups.iter().any(|l| l.name == n && l.is_gpos() == g), &mut Vec::new()).is_empty()).collect();
+        if next == has {
+            break;
+        }
+        has = next;
     }
-    for lk in lookups.iter().filter(|lk| !is_aalt(lk)) {
-        let gpos = lk.is_gpos();
-        let mut body = String::new();
-        let first_kept = body.len();
-        for (i, sub) in lk.subtables.iter().enumerate() {
-            let mut s = String::new();
-            sub.rules.iter().for_each(|r| {
-                s += &match r {
-                    Rule::Single { glyph, by } => format!("    sub {glyph} by {by};\n"),
-                    Rule::Multiple { glyph, by } => format!("    sub {glyph} by {};\n", by.join(" ")),
-                    Rule::Alternate { glyph, alternates } => format!("    sub {glyph} from [{}];\n", alternates.join(" ")),
-                    Rule::Ligature { glyph, parts } => format!("    sub {} by {glyph};\n", parts.join(" ")),
-                    Rule::Position { glyph, value } => format!("    pos {glyph} {};\n", value_record(value)),
-                    Rule::Pair { glyph, other, first, second } if *second == [0; 4] => format!("    pos {glyph} {other} {};\n", value_record(first)),
-                    Rule::Pair { glyph, other, first, second } => format!("    pos {glyph} {other} {} {};\n", value_record(first), value_record(second)),
-                }
-            });
-            if let Some(kc) = &sub.kern_class {
-                let class = |side: &str, i: usize| format!("@{}_{side}{i}", fea_name(&sub.name));
-                kc.first.iter().enumerate().filter(|(_, g)| !g.is_empty()).for_each(|(i, g)| s += &format!("    {} = [{}];\n", class("l", i), g.join(" ")));
-                kc.second.iter().enumerate().filter(|(_, g)| !g.is_empty()).for_each(|(j, g)| s += &format!("    {} = [{}];\n", class("r", j), g.join(" ")));
-                let cols = kc.second.len().max(1);
-                kc.offsets.iter().enumerate().filter(|(_, v)| **v != 0).for_each(|(k, v)| {
-                    let (i, j) = (k / cols, k % cols);
-                    if kc.first.get(i).is_some_and(|g| !g.is_empty()) && kc.second.get(j).is_some_and(|g| !g.is_empty()) {
-                        let v = if sub.vertical { format!("<0 0 0 {v}>") } else { v.to_string() };
-                        s += &format!("    pos {} {} {v};\n", class("l", i), class("r", j));
-                    }
-                });
-            }
-            if let Some(c) = &sub.context {
-                context_fea(gpos, sub, c, &mut s);
-            }
-            if s.is_empty() {
-                continue;
-            }
-            if body.len() > first_kept && i > 0 {
-                body.push_str("    subtable;\n");
-            }
-            body.push_str(&s);
+    let names: std::collections::HashSet<&str> = lookups.iter().zip(&has).filter(|(_, h)| **h).map(|(l, _)| l.name.as_str()).collect();
+    let written_ok = |n: &str, g: bool| names.contains(n) && lookups.iter().any(|l| l.name == n && l.is_gpos() == g);
+    // Each lookup after the lookups it calls.
+    let mut order: Vec<usize> = Vec::new();
+    let mut seen = vec![false; lookups.len()];
+    fn visit(i: usize, lookups: &[Lookup], has: &[bool], seen: &mut Vec<bool>, order: &mut Vec<usize>, known: &dyn Fn(&str) -> bool, written: &dyn Fn(&str, bool) -> bool) {
+        if seen[i] || !has[i] {
+            return;
         }
-        if body.is_empty() {
-            continue;
-        }
-        let name = fea_name(&lk.name);
+        seen[i] = true;
+        let mut called = Vec::new();
+        lookup_body(&lookups[i], known, written, &mut called);
+        called.iter().filter_map(|n| lookups.iter().position(|l| l.name == *n)).for_each(|j| visit(j, lookups, has, seen, order, known, written));
+        order.push(i);
+    }
+    (0..lookups.len()).for_each(|i| visit(i, lookups, &has, &mut seen, &mut order, known, &written_ok));
+    let defined = |n: &str| mark_classes.iter().chain(mark_sets).any(|(m, g)| m == n && !members(g).is_empty());
+    for &i in &order {
+        let lk = &lookups[i];
+        let name = lookup_label(&lk.name);
         out.push_str(&format!("lookup {name} {{\n"));
         let flags: Vec<String> = lk
             .flags
             .iter()
-            .map(|f| match f.as_str() {
-                "right_to_left" => "RightToLeft".to_string(),
-                "ignore_bases" => "IgnoreBaseGlyphs".to_string(),
-                "ignore_ligatures" => "IgnoreLigatures".to_string(),
-                "ignore_marks" => "IgnoreMarks".to_string(),
-                class => format!("MarkAttachmentType @{}", fea_name(class)),
+            .filter_map(|f| match f.as_str() {
+                "right_to_left" => Some("RightToLeft".to_string()),
+                "ignore_bases" => Some("IgnoreBaseGlyphs".to_string()),
+                "ignore_ligatures" => Some("IgnoreLigatures".to_string()),
+                "ignore_marks" => Some("IgnoreMarks".to_string()),
+                set if mark_sets.iter().any(|(m, _)| m == set) => defined(set).then(|| format!("UseMarkFilteringSet @{}", fea_name(set))),
+                class => defined(class).then(|| format!("MarkAttachmentType @{}", fea_name(class))),
             })
             .collect();
         if !flags.is_empty() {
             out.push_str(&format!("    lookupflag {};\n", flags.join(" ")));
         }
-        out.push_str(&body);
+        out.push_str(&lookup_body(lk, known, &written_ok, &mut Vec::new()));
         out.push_str(&format!("}} {name};\n"));
-        written.push(lk);
     }
+    let written: Vec<&Lookup> = lookups.iter().zip(&has).filter(|(_, h)| **h).map(|(l, _)| l).collect();
     // Feature blocks: per tag, per script and language, the lookups in order.
+    // Apple feature/setting pairs (`<1,2>`) have no feature-file form.
     let mut tags: Vec<&str> = Vec::new();
-    written.iter().flat_map(|lk| lk.features.iter()).for_each(|(t, _)| {
+    written.iter().flat_map(|lk| lk.features.iter()).filter(|(t, _)| t.chars().count() == 4).for_each(|(t, _)| {
         if !tags.contains(&t.as_str()) {
             tags.push(t);
         }
     });
-    out.push_str(&features_out);
+    if !aalt.is_empty() {
+        out.push_str(&format!("feature aalt {{\n{aalt}}} aalt;\n"));
+    }
     for tag in tags.into_iter().filter(|t| t.trim() != "aalt") {
         let tag_fea = tag.trim();
         out.push_str(&format!("feature {tag_fea} {{\n"));
@@ -294,7 +445,7 @@ pub fn to_fea(lookups: &[Lookup], mark_classes: &[(String, Vec<String>)]) -> Str
             written
                 .iter()
                 .filter(|lk| lk.features.iter().any(|(t, s)| t == tag && s.iter().any(|(sc, ls)| sc.trim() == script && ls.iter().any(|l| l.trim() == lang))))
-                .for_each(|lk| out.push_str(&format!("    lookup {};\n", fea_name(&lk.name))));
+                .for_each(|lk| out.push_str(&format!("    lookup {};\n", lookup_label(&lk.name))));
         }
         out.push_str(&format!("}} {tag_fea};\n"));
     }
@@ -312,8 +463,9 @@ pub fn strip(features: &str) -> String {
 /// Rewrites the generated section of `font.features` from the model.
 pub fn sync(font: &mut Font) {
     let rest = strip(&font.features);
-    let marks = mark_classes(font);
-    let text = to_fea(&font.lookups, &marks) + size_feature(font).as_str() + style_set_names(font).as_str();
+    let (marks, sets) = (mark_classes(font), mark_sets(font));
+    let glyphs: std::collections::HashSet<&str> = font.glyphs.iter().map(|g| g.name.as_str()).collect();
+    let text = to_fea(&font.lookups, &marks, &sets, &|n| glyphs.contains(n)) + size_feature(font).as_str() + style_set_names(font).as_str();
     font.features = if text.is_empty() {
         rest
     } else {
@@ -393,9 +545,18 @@ fn style_set_names(font: &Font) -> String {
 
 /// Mark classes as `font.markClasses` sets them (font lib).
 pub fn mark_classes(font: &Font) -> Vec<(String, Vec<String>)> {
+    named_lists(font, "markClasses")
+}
+
+/// Mark filtering sets as `font.markSets` sets them (font lib).
+pub fn mark_sets(font: &Font) -> Vec<(String, Vec<String>)> {
+    named_lists(font, "markSets")
+}
+
+fn named_lists(font: &Font, key: &str) -> Vec<(String, Vec<String>)> {
     font.extra
         .lib
-        .get(&format!("{}markClasses", crate::ufo::ATTR_PREFIX))
+        .get(&format!("{}{key}", crate::ufo::ATTR_PREFIX))
         .and_then(plist::Value::as_array)
         .map_or_else(Vec::new, |a| {
             a.iter()
@@ -405,6 +566,235 @@ pub fn mark_classes(font: &Font) -> Vec<(String, Vec<String>)> {
                 })
                 .collect()
         })
+}
+
+// ------------------------------------------------------------ names
+
+/// FontForge's `ScriptFromUnicode`: the OpenType script of a code point,
+/// `DFLT` when it has none.
+pub fn script_of(u: u32) -> &'static str {
+    crate::ot_names::SCRIPTS.iter().find(|(_, ranges)| ranges.iter().any(|(a, b)| (*a..=*b).contains(&u))).map_or("DFLT", |(t, _)| t)
+}
+
+/// FontForge's `SCScriptFromUnicode`: a glyph's script from its code
+/// point, else from the name before its first `.` or `_`, else from a
+/// `uniXXXX` name.
+pub fn glyph_script(name: &str, unicode: Option<u32>) -> &'static str {
+    if let Some(u) = unicode.filter(|u| !(0xe000..0xf8ff).contains(u) && !(0xf0000..0x10ffff).contains(u)) {
+        return script_of(u);
+    }
+    if let Some(cut) = name.char_indices().skip(1).find(|(_, c)| *c == '_' || *c == '.').map(|(i, _)| i) {
+        if let Some(c) = crate::agl::unicode(&name[..cut]) {
+            return script_of(c as u32);
+        }
+    }
+    if let Some(u) = name.strip_prefix("uni").and_then(|h| h.get(..4)).and_then(|h| u32::from_str_radix(h, 16).ok()) {
+        return script_of(u);
+    }
+    unicode.map_or("DFLT", script_of)
+}
+
+/// FontForge's name for a feature tag (`friendlies` in lookups.c).
+pub fn feature_name(tag: &str) -> Option<&'static str> {
+    let tag = if tag == "nutf" { "afrc" } else { tag };
+    crate::ot_names::FEATURES.iter().find(|(t, _)| *t == tag).map(|(_, n)| *n)
+}
+
+/// FontForge's name for a script tag (`localscripts` in lookups.c).
+pub fn script_name(tag: &str) -> Option<&'static str> {
+    crate::ot_names::SCRIPT_NAMES.iter().find(|(t, _)| *t == tag).map(|(_, n)| *n)
+}
+
+/// FontForge's name for a lookup type (`lookup_type_names`).
+pub fn kind_name(kind: &str) -> &'static str {
+    match kind {
+        "gsub_single" => "Single Substitution",
+        "gsub_multiple" => "Multiple Substitution",
+        "gsub_alternate" => "Alternate Substitution",
+        "gsub_ligature" => "Ligature Substitution",
+        "gsub_context" => "Contextual Substitution",
+        "gsub_contextchain" => "Contextual Chaining Substitution",
+        "gsub_reversecchain" => "Reverse Contextual Chaining Substitution",
+        "gpos_single" => "Single Positioning",
+        "gpos_pair" => "Pairwise Positioning (kerning)",
+        "gpos_cursive" => "Cursive attachment",
+        "gpos_mark2base" => "Mark to base attachment",
+        "gpos_mark2ligature" => "Mark to Ligature attachment",
+        "gpos_mark2mark" => "Mark to Mark attachment",
+        "gpos_context" => "Contextual Positioning",
+        "gpos_contextchain" => "Contextual Chaining Positioning",
+        k if k.starts_with("morx") || k == "kern_statemachine" => "State Machine",
+        _ => "Unknown",
+    }
+}
+
+/// The name FontForge gives a lookup it makes (`NameOTLookup`): the
+/// feature's name (preferring a feature with a default language), the
+/// script when one stands out, and the lookup's index in its table, as
+/// in "'kern' Horizontal Kerning in Latin lookup 0".
+pub fn lookup_name(kind: &str, features: &[(String, Vec<(String, Vec<String>)>)], index: usize) -> String {
+    let has_dflt = |langs: &[String]| langs.iter().any(|l| l == "dflt");
+    let mac = |t: &str| t.starts_with('<');
+    let mut chosen = None;
+    'search: for k in 0..2 {
+        for (i, (tag, scripts)) in features.iter().enumerate() {
+            if k == 1 || scripts.iter().any(|(s, l)| s != "DFLT" && has_dflt(l)) {
+                if let Some(n) = feature_name(tag).filter(|_| !mac(tag)) {
+                    chosen = Some((i, format!("'{tag}' {n}")));
+                    break 'search;
+                }
+            }
+        }
+    }
+    let (fl, friendly) = match chosen {
+        Some((i, n)) => (Some(i), n),
+        None => {
+            let fl = features.iter().position(|(t, _)| !mac(t));
+            (fl, fl.map_or_else(|| kind_name(kind).to_string(), |i| format!("{} '{}'", kind_name(kind), features[i].0)))
+        }
+    };
+    let script = fl.or((!features.is_empty()).then_some(0)).and_then(|i| {
+        let scripts = &features[i].1;
+        // The one script with a default language, else the one without.
+        let (mut found, mut other, mut others) = (None, None, 0);
+        for (s, langs) in scripts {
+            if s == "DFLT" {
+                continue;
+            }
+            if has_dflt(langs) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(s);
+            } else {
+                others += 1;
+                other = other.or(Some(s));
+            }
+        }
+        let found = found.or(other.filter(|_| others == 1))?;
+        // An unnamed script shows the list's first tag, as FontForge does.
+        Some(script_name(found).map_or_else(|| format!("'{}'", scripts[0].0), str::to_string))
+    });
+    match script {
+        Some(s) => format!("{friendly} in {s} lookup {index}"),
+        None => format!("{friendly} lookup {index}"),
+    }
+}
+
+// ------------------------------------------------------------ kerning-backed subtables
+
+/// The kerning group class `i` of a kerning-backed class subtable is kept
+/// in: side 1 for the first classes, 2 for the second.
+pub fn kern_group(side: u8, subtable: &str, i: usize) -> String {
+    format!("public.kern{side}.{}_{i}", fea_name(subtable))
+}
+
+fn subtable_kerning<'a>(font: &'a Font, lookup: usize, sub: usize) -> (&'a Subtable, bool, &'a crate::kerning::Kerning) {
+    let st = &font.lookups[lookup].subtables[sub];
+    let vertical = st.vertical || font.lookups[lookup].features.iter().any(|(t, _)| t == "vkrn");
+    (st, vertical, if vertical { &font.vkerning } else { &font.kerning })
+}
+
+/// A kerning-backed subtable's glyph pairs as they stand in the font's
+/// kerning: its own pairs still there, with their current values, and for
+/// the first per-glyph kerning subtable of its direction every glyph pair
+/// no kerning subtable holds.
+pub fn kerning_rules(font: &Font, lookup: usize, sub: usize) -> Vec<Rule> {
+    let (st, vertical, k) = subtable_kerning(font, lookup, sub);
+    let is_group = |n: &str| n.starts_with("public.kern");
+    let same_side = |l: usize, s: usize| subtable_kerning(font, l, s).1 == vertical;
+    let backed: Vec<(usize, usize)> = font.lookups.iter().enumerate().flat_map(|(l, lk)| lk.subtables.iter().enumerate().filter(|(_, s)| s.kerning && s.kern_class.is_none()).map(move |(s, _)| (l, s))).filter(|(l, s)| same_side(*l, *s)).collect();
+    let pair_of = |r: &Rule| match r {
+        Rule::Pair { glyph, other, .. } => Some((glyph.clone(), other.clone())),
+        _ => None,
+    };
+    let claimed: std::collections::HashSet<(String, String)> = backed.iter().flat_map(|(l, s)| font.lookups[*l].subtables[*s].rules.iter().filter_map(pair_of)).collect();
+    let mut keys: Vec<(String, String)> = st.rules.iter().filter_map(pair_of).filter(|p| k.get(&p.0, &p.1).is_some()).collect();
+    if backed.first() == Some(&(lookup, sub)) {
+        keys.extend(k.pairs().keys().filter(|(l, r)| !is_group(l) && !is_group(r) && !claimed.contains(&(l.clone(), r.clone()))).cloned());
+    }
+    keys.into_iter()
+        .map(|(glyph, other)| {
+            let v = k.get(&glyph, &other).unwrap_or(0.0).round() as i32;
+            Rule::Pair { first: if vertical { [0, 0, 0, v] } else { [0, 0, v, 0] }, glyph, other, second: [0; 4] }
+        })
+        .collect()
+}
+
+/// A kerning-backed class subtable's classes with the offsets the font's
+/// kerning holds between their groups ([`kern_group`]).
+pub fn kerning_class(font: &Font, lookup: usize, sub: usize) -> Option<KernClass> {
+    let (st, _, k) = subtable_kerning(font, lookup, sub);
+    let mut kc = st.kern_class.clone()?;
+    let cols = kc.second.len().max(1);
+    kc.offsets.iter_mut().enumerate().for_each(|(at, v)| {
+        let (g1, g2) = (kern_group(1, &st.name, at / cols), kern_group(2, &st.name, at % cols));
+        if k.groups().contains_key(&g1) && k.groups().contains_key(&g2) {
+            *v = k.get(&g1, &g2).unwrap_or(0.0).round() as i32;
+        }
+    });
+    Some(kc)
+}
+
+/// Replaces a kerning-backed class subtable's classes and offsets in the
+/// font's kerning: its groups and their pairs are rewritten.
+pub fn set_kerning_class(font: &mut Font, lookup: usize, sub: usize, kc: KernClass) {
+    let (name, vertical) = {
+        let (st, v, _) = subtable_kerning(font, lookup, sub);
+        (st.name.clone(), v)
+    };
+    let k = if vertical { &mut font.vkerning } else { &mut font.kerning };
+    let prefix = |side: u8| kern_group(side, &name, 0).trim_end_matches('0').to_string();
+    let (p1, p2) = (prefix(1), prefix(2));
+    let mut pairs = k.pairs().clone();
+    pairs.retain(|(l, r), _| !l.starts_with(&p1) && !r.starts_with(&p2));
+    let mut groups = k.groups().clone();
+    groups.retain(|g, _| !g.starts_with(&p1) && !g.starts_with(&p2));
+    *k = crate::kerning::Kerning::new(pairs, groups);
+    kc.first.iter().enumerate().skip(1).filter(|(_, m)| !m.is_empty()).for_each(|(i, m)| k.set_group(&kern_group(1, &name, i), m.clone()));
+    kc.second.iter().enumerate().skip(1).filter(|(_, m)| !m.is_empty()).for_each(|(j, m)| k.set_group(&kern_group(2, &name, j), m.clone()));
+    let cols = kc.second.len().max(1);
+    kc.offsets.iter().enumerate().filter(|(_, v)| **v != 0).for_each(|(at, v)| {
+        let (g1, g2) = (kern_group(1, &name, at / cols), kern_group(2, &name, at % cols));
+        if k.groups().contains_key(&g1) && k.groups().contains_key(&g2) {
+            k.set(&g1, &g2, Some(*v as f32));
+        }
+    });
+    font.lookups[lookup].subtables[sub].kern_class = Some(kc);
+}
+
+/// FontForge's `FVVKernFromHKern`: vertical kerning made from the
+/// horizontal, each glyph and class member replaced by its vertical form
+/// (its `vert` or `vrt2` single substitution); pairs and members without
+/// one are left out. A font without vertical metrics gets none.
+pub fn vkern_from_hkern(font: &Font) -> crate::kerning::Kerning {
+    if font.info.vhea.is_none() && font.glyphs.iter().all(|g| g.height.is_none()) {
+        return Default::default();
+    }
+    let mut vert: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    font.lookups
+        .iter()
+        .filter(|l| l.kind == "gsub_single" && l.features.iter().any(|(t, _)| t == "vert" || t == "vrt2"))
+        .flat_map(|l| l.subtables.iter().flat_map(|s| s.rules.iter()))
+        .for_each(|r| {
+            if let Rule::Single { glyph, by } = r {
+                if font.index_of(by).is_some() {
+                    vert.entry(glyph.as_str()).or_insert(by.as_str());
+                }
+            }
+        });
+    let k = &font.kerning;
+    let groups: std::collections::BTreeMap<String, Vec<String>> = k
+        .groups()
+        .iter()
+        .filter_map(|(g, m)| {
+            let m: Vec<String> = m.iter().filter_map(|n| vert.get(n.as_str()).map(|v| v.to_string())).collect();
+            (!m.is_empty()).then(|| (g.clone(), m))
+        })
+        .collect();
+    let side = |n: &str| if k.groups().contains_key(n) { groups.contains_key(n).then(|| n.to_string()) } else { vert.get(n).map(|v| v.to_string()) };
+    let pairs = k.pairs().iter().filter_map(|((l, r), v)| Some(((side(l)?, side(r)?), *v))).collect();
+    crate::kerning::Kerning::new(pairs, groups)
 }
 
 // ------------------------------------------------------------- the lib form
@@ -462,6 +852,9 @@ pub fn to_plist(lookups: &[Lookup]) -> plist::Value {
                                 let mut e = Dictionary::new();
                                 e.insert("name".into(), s(&st.name));
                                 e.insert("vertical".into(), Value::Boolean(st.vertical));
+                                if st.kerning {
+                                    e.insert("kerning".into(), Value::Boolean(true));
+                                }
                                 e.insert("anchorClasses".into(), strs(&st.anchor_classes));
                                 e.insert(
                                     "rules".into(),
@@ -552,6 +945,7 @@ pub fn from_plist(v: &plist::Value) -> Vec<Lookup> {
                                     anchor_classes: get_strs(e.get("anchorClasses")),
                                     context,
                                     vertical: e.get("vertical").and_then(plist::Value::as_boolean).unwrap_or(false),
+                                    kerning: e.get("kerning").and_then(plist::Value::as_boolean).unwrap_or(false),
                                 })
                             })
                             .collect()
@@ -617,10 +1011,10 @@ mod tests {
             ..Default::default()
         };
         let all = vec![lk, kern, ctx];
-        let fea = to_fea(&all, &[]);
-        assert!(fea.contains("lookupflag IgnoreMarks;") && fea.contains("sub f i by f_i;"), "{fea}");
-        assert!(fea.contains("@k1_l1 = [A];") && fea.contains("pos @k1_l1 @k1_r1 -80;"), "{fea}");
-        assert!(fea.contains("sub a b' lookup ligs c;"), "{fea}");
+        let fea = to_fea(&all, &[], &[], &|_| true);
+        assert!(fea.contains("lookupflag IgnoreMarks;") && fea.contains("sub \\f \\i by \\f_i;"), "{fea}");
+        assert!(fea.contains("@k1_l1 = [\\A];") && fea.contains("pos @k1_l1 @k1_r1 -80;"), "{fea}");
+        assert!(fea.contains("sub \\a \\b' lookup ligs \\c;"), "{fea}");
         assert!(fea.contains("feature liga {\n    script latn;\n    language dflt;\n    lookup ligs;\n} liga;"), "{fea}");
         // fea-rs accepts it.
         let glyphs = ["a", "b", "c", "f", "i", "f_i", "A", "V", "W"];

@@ -1,7 +1,7 @@
 //! SVG fonts (the `<font>` element of SVG 1.1), read and written as
 //! FontForge's svg.cpp does: font-face metrics, one `<glyph>` per glyph
 //! with its outline as path data in font units (y up), `<missing-glyph>`
-//! for `.notdef`, and `<hkern>` pairs. Imported fonts save as UFO.
+//! for `.notdef`, and `<hkern>` and `<vkern>` pairs. Imported fonts save as UFO.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -183,13 +183,17 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
         }
         out
     };
-    font_el.children().filter(|n| n.has_tag_name("hkern")).for_each(|n| {
+    let mut vpairs = BTreeMap::new();
+    font_el.children().filter(|n| n.has_tag_name("hkern") || n.has_tag_name("vkern")).for_each(|n| {
         let k = num(n, "k").unwrap_or(0.0);
+        let into = if n.has_tag_name("vkern") { &mut vpairs } else { &mut pairs };
         side(n, "u1", "g1").iter().for_each(|l| side(n, "u2", "g2").iter().for_each(|r| {
-            pairs.insert((l.clone(), r.clone()), -k);
+            into.insert((l.clone(), r.clone()), -k);
         }));
     });
-    Ok(Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::new(pairs, BTreeMap::new())))
+    let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::new(pairs, BTreeMap::new()));
+    font.vkerning = Kerning::new(vpairs, BTreeMap::new());
+    Ok(font)
 }
 
 fn fmt(v: f32) -> String {
@@ -251,12 +255,14 @@ pub fn save(font: &Font) -> String {
         let d = path_data(&font.outline(i));
         out += &format!("  <glyph glyph-name=\"{}\"{unicode} horiz-adv-x=\"{}\"{} />\n", esc(&g.name), fmt(g.advance), if d.is_empty() { String::new() } else { format!(" d=\"{d}\"") });
     });
-    // Kerning, with groups expanded to their glyphs.
-    let groups = font.kerning.groups();
-    let members = |n: &str| groups.get(n).cloned().unwrap_or_else(|| vec![n.to_string()]);
-    font.kerning.pairs().iter().for_each(|((l, r), v)| {
-        out += &format!("  <hkern g1=\"{}\" g2=\"{}\" k=\"{}\" />\n", esc(&members(l).join(",")), esc(&members(r).join(",")), fmt(-v));
-    });
+    // Kerning, horizontal and vertical, with groups expanded to their glyphs.
+    for (tag, k) in [("hkern", &font.kerning), ("vkern", &font.vkerning)] {
+        let groups = k.groups();
+        let members = |n: &str| groups.get(n).cloned().unwrap_or_else(|| vec![n.to_string()]);
+        k.pairs().iter().for_each(|((l, r), v)| {
+            out += &format!("  <{tag} g1=\"{}\" g2=\"{}\" k=\"{}\" />\n", esc(&members(l).join(",")), esc(&members(r).join(",")), fmt(-v));
+        });
+    }
     out += "</font>\n</defs>\n</svg>\n";
     out
 }

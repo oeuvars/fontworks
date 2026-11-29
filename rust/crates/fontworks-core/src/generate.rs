@@ -91,6 +91,14 @@ pub fn generate_with(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crat
     std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
+/// [`generate_with`], then the metrics files `metrics` asks for beside
+/// the output (`<stem>.afm`, `.pfm`, `.tfm`, `.ofm`, `.amfm`, `.g2n`), as
+/// FontForge's GenerateScript does.
+pub fn generate_all(font: &Font, path: &Path, bitmap_sizes: &[u16], pfed: &crate::pfed::Flags, metrics: &crate::metricsfiles::MetricsFlags) -> Result<(), String> {
+    generate_with(font, path, bitmap_sizes, pfed)?;
+    crate::metricsfiles::write_beside(font, path, metrics)
+}
+
 mod tempdir {
     /// Removes a scratch folder when dropped.
     pub struct Guard(pub std::path::PathBuf);

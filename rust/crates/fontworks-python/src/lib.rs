@@ -1569,6 +1569,8 @@ impl PyFont {
                 .collect::<PyResult<_>>()?,
         };
         let mut pfed = fontworks_core::pfed::Flags::default();
+        // FontForge's fm_flags; no flags at all means its defaults (-1).
+        let fm: i64 = if flags.as_ref().is_none_or(|f| f.is_none()) { -1 } else { names.iter().filter_map(|n| fontworks_core::metricsfiles::MetricsFlags::fm_flag(n)).fold(0, |a, b| a | b) };
         names.iter().try_for_each(|n| {
             match n.as_str() {
                 "PfEd-comments" => pfed.comments = true,
@@ -1599,7 +1601,8 @@ impl PyFont {
         } else {
             file
         };
-        fontworks_core::generate::generate_with(&s.font, &file, &sizes, &pfed).map_err(err)?;
+        let metrics = fontworks_core::metricsfiles::MetricsFlags::from_fm_flags(fm, &file);
+        fontworks_core::generate::generate_all(&s.font, &file, &sizes, &pfed, &metrics).map_err(err)?;
         // bitmap_type "bdf" also writes each strike beside the font, as <name>-<pixels>.bdf.
         if bitmap_type.as_deref() == Some("bdf") && file.extension().is_some_and(|e| e != "bdf") {
             let stem = file.with_extension("");
@@ -1647,9 +1650,11 @@ impl PyFont {
         std::fs::write(file, self.f.lock().unwrap().font.features.clone()).map_err(err)
     }
     fn mergeKern(&self, file: PathBuf) -> PyResult<()> {
-        let other = fontworks_core::open(&file).map_err(err)?;
-        let mut s = self.f.lock().unwrap();
-        other.kerning.pairs().iter().for_each(|((l, r), v)| s.font.kerning.set(l, r, Some(*v)));
+        // An AFM, AMFM, TFM, OFM, PFM, feature or Mac resource file, as
+        // FontForge's LoadKerningDataFromMetricsFile reads them.
+        if !fontworks_core::metricsfiles::merge_kern(&mut self.f.lock().unwrap().font, &file) {
+            return Err(pyo3::exceptions::PyEnvironmentError::new_err("No metrics data found"));
+        }
         Ok(())
     }
     #[pyo3(signature = (matrix, *args))]
@@ -1779,7 +1784,8 @@ impl PySelection {
 #[pyo3(signature = (path, flags = None))]
 fn open(py: Python<'_>, path: PathBuf, flags: Option<i64>) -> PyResult<PyFont> {
     let _ = flags;
-    let font = PyFont { f: shared(fontworks_core::open(&path).map_err(err)?) };
+    // FontForge reports a file it cannot open as an OSError.
+    let font = PyFont { f: shared(fontworks_core::open(&path).map_err(|e| pyo3::exceptions::PyOSError::new_err(e.to_string()))?) };
     font.load_persistent(py);
     api_module::call_hook("loadFontHook", &font.f);
     Ok(font)

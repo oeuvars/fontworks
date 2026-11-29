@@ -917,22 +917,10 @@ impl PyFont {
     }
     #[pyo3(signature = (script, lang = None, *args))]
     fn randomText(&self, script: String, lang: Option<String>, args: &Bound<'_, PyTuple>) -> String {
-        let _ = (lang, args);
+        // FontForge's frequency tables (langfreq.c), else the font's letters.
+        let _ = args;
         let s = self.f.lock().unwrap();
-        let want = script.trim().to_lowercase();
-        let chars: Vec<char> = s.font.glyphs.iter().filter_map(|g| g.unicode()).filter(|c| crate::api_module::script_tag(*c) == want && c.is_alphabetic()).collect();
-        if chars.is_empty() {
-            return String::new();
-        }
-        // FontForge's random words: 2 to 9 letters, 12 words; seeded by time.
-        let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        let mut next = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        (0..12).map(|_| (0..2 + next() % 8).map(|_| chars[(next() % chars.len() as u64) as usize]).collect::<String>()).collect::<Vec<_>>().join(" ")
+        fontworks_core::langfreq::paragraph(&script, lang.as_deref(), Some(&s.font))
     }
     #[pyo3(signature = (sizes = None))]
     fn regenBitmaps(&self, sizes: Option<Vec<u16>>) {
@@ -1118,6 +1106,14 @@ impl PyFont {
         if offsets.len() != first.len() * second.len() {
             return Err(PyValueError::new_err("there must be one offset for each pair of classes"));
         }
+        {
+            let mut s = self.f.lock().unwrap();
+            if let Some((l, st)) = lookups::find_subtable(&s.font.lookups, &subtable).filter(|(l, st)| s.font.lookups[*l].subtables[*st].kerning) {
+                lookups::set_kerning_class(&mut s.font, l, st, KernClass { first, second, offsets });
+                lookups::sync(&mut s.font);
+                return Ok(());
+            }
+        }
         self.subtable(&subtable, |lk, s| {
             lk.subtables[s].kern_class = Some(KernClass { first, second, offsets });
             Ok(())
@@ -1126,7 +1122,8 @@ impl PyFont {
     fn getKerningClass(&self, py: Python<'_>, subtable: String) -> PyResult<Py<PyAny>> {
         let s = self.f.lock().unwrap();
         let (l, st) = lookups::find_subtable(&s.font.lookups, &subtable).ok_or_else(|| PyKeyError::new_err(format!("no subtable named {subtable}")))?;
-        let kc = s.font.lookups[l].subtables[st].kern_class.clone().ok_or_else(|| PyTypeError::new_err(format!("{subtable} is not a kerning class subtable")))?;
+        let kc = if s.font.lookups[l].subtables[st].kerning { lookups::kerning_class(&s.font, l, st) } else { s.font.lookups[l].subtables[st].kern_class.clone() };
+        let kc = kc.ok_or_else(|| PyTypeError::new_err(format!("{subtable} is not a kerning class subtable")))?;
         tuple_of(py, [classes_py(py, &kc.first)?.into_bound(py), classes_py(py, &kc.second)?.into_bound(py), PyTuple::new(py, kc.offsets)?.into_any()])
     }
     fn isKerningClass(&self, subtable: String) -> PyResult<bool> {

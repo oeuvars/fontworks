@@ -273,7 +273,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             }
             None => Err(format!("{name} needs an argument")),
         },
-        "LoadPrefs" | "SavePrefs" | "DefaultOtherSubrs" | "ReadOtherSubrsFile" | "PreloadCidmap" | "PrintSetup" | "DefaultUseMyMetrics" | "DefaultRoundToGrid" | "ControlAfmLigatureOutput" => Ok(Value::Void),
+        "LoadPrefs" | "SavePrefs" | "PreloadCidmap" | "PrintSetup" | "DefaultUseMyMetrics" | "DefaultRoundToGrid" | "ControlAfmLigatureOutput" => Ok(Value::Void),
         "ClearSpecialData" => {
             let open = session.font()?;
             open.font.extra.tables.clear();
@@ -301,6 +301,11 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             }
             Ok(Value::Void)
         }
+        "DefaultOtherSubrs" => {
+            crate::ps_write::default_other_subrs();
+            Ok(Value::Void)
+        }
+        "ReadOtherSubrsFile" => crate::ps_write::read_other_subrs_file(std::path::Path::new(&arg(0).map(s).unwrap_or_default())).map(|_| Value::Void),
         "GetEnv" => Ok(Value::Str(std::env::var(arg(0).map(s).unwrap_or_default()).unwrap_or_default())),
         "HasSpiro" => Ok(Value::Int(0)),
         "SpiroVersion" => Ok(Value::Str(String::new())),
@@ -427,7 +432,13 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                 Some(Value::Arr(v)) => v.iter().filter_map(|x| x.as_i64().map(|p| p as u16)).collect(),
                 _ => Vec::new(),
             };
-            crate::generate::generate(&session.font()?.font, std::path::Path::new(&path), &sizes)?;
+            // The third argument is FontForge's fm_flags (-1, the defaults, when absent).
+            let fm = arg(2).and_then(|v| v.as_i64()).unwrap_or(-1);
+            let path = std::path::Path::new(&path);
+            let metrics = crate::metricsfiles::MetricsFlags::from_fm_flags(fm, path);
+            let has = |b: i64| fm != -1 && fm & b != 0;
+            let pfed = crate::pfed::Flags { comments: has(0x20), colors: has(0x40), lookups: has(0x800000), guides: has(0x1000000), background: has(0x2000000), layers: has(0x2000000) };
+            crate::generate::generate_all(&session.font()?.font, path, &sizes, &pfed, &metrics)?;
             Ok(Value::Void)
         }
         "GenerateFamily" => {
@@ -445,13 +456,9 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "WritePfm" => {
-            // Kerning pairs and widths as an AFM-style text beside the PFM name.
-            let path = arg(0).map(s).ok_or("WritePfm needs a file name")?;
-            let font = &session.font()?.font;
-            let mut t = format!("StartFontMetrics 2.0\nFontName {}\nStartCharMetrics {}\n", font.info.postscript_name, font.glyphs.len());
-            font.glyphs.iter().for_each(|g| t += &format!("C {} ; WX {} ; N {} ;\n", g.unicode().map_or(-1, |c| c as i64), g.advance.round(), g.name));
-            t += "EndCharMetrics\nEndFontMetrics\n";
-            std::fs::write(path, t).map_err(|e| e.to_string())?;
+            // WritePfmFile: the PFM beside the name, its extension replaced.
+            let path = std::path::PathBuf::from(arg(0).map(s).ok_or("WritePfm needs a file name")?).with_extension("pfm");
+            std::fs::write(path, crate::metricsfiles::pfm(&session.font()?.font)).map_err(|_| "Save failed".to_string())?;
             Ok(Value::Void)
         }
         "Import" => {
@@ -502,10 +509,13 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "MergeKern" => {
-            // Kerning from another font file (AFM is read as a font too).
-            let other = crate::open(arg(0).map(s).ok_or("MergeKern needs a file name")?).map_err(|e| e.to_string())?;
+            // An AFM, AMFM, TFM, OFM, PFM, feature or Mac resource file
+            // (LoadKerningDataFromMetricsFile).
+            let path = arg(0).map(s).ok_or("MergeKern needs a file name")?;
             let open = session.font()?;
-            other.kerning.pairs().iter().for_each(|((l, r), v)| open.font.kerning.set(l, r, Some(*v)));
+            if !crate::metricsfiles::merge_kern(&mut open.font, std::path::Path::new(&path)) {
+                return Err("Failed to find kern info in file".into());
+            }
             open.changed = true;
             Ok(Value::Void)
         }
@@ -1828,7 +1838,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
         "VKernFromHKern" => {
             let open = session.font()?;
-            open.font.vkerning = open.font.kerning.clone();
+            open.font.vkerning = crate::lookups::vkern_from_hkern(&open.font);
             Ok(Value::Void)
         }
 

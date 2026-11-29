@@ -2,6 +2,9 @@
 
 mod binary;
 mod agl;
+mod ot_names;
+mod sfd_lookups;
+mod ot_read;
 pub mod autohint;
 pub mod autotrace;
 pub mod bitfonts;
@@ -28,7 +31,9 @@ pub mod lookups;
 pub mod prefs;
 pub mod uninames;
 pub mod namelist;
+pub mod langfreq;
 pub mod mm;
+pub mod metricsfiles;
 pub mod geometry;
 pub mod fontinfo;
 pub mod mac;

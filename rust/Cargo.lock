@@ -2132,6 +2132,7 @@ dependencies = [
  "roxmltree",
  "skrifa 0.50.0",
  "ttf2woff2",
+ "unicode-script",
  "write-fonts 0.56.0",
 ]
 

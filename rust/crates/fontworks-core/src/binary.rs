@@ -171,6 +171,7 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
         bitmap_font.info = Info { units_per_em: bitmap_font.info.units_per_em, ..info };
         return Ok(bitmap_font);
     }
+    let layout = crate::ot_read::lookups(&font, &names);
     let pfed = font.table_data(read_fonts::types::Tag::new(b"PfEd")).map(|d| d.as_bytes().to_vec());
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), format, Source::Binary { data }, kerning);
     embedded.into_iter().for_each(|s| {
@@ -186,6 +187,20 @@ pub(crate) fn load(path: &Path, data: Vec<u8>) -> Result<Font, LoadError> {
     (font.math, font.base, font.jstf) = (math, base, jstf);
     if let Some(pfed) = pfed {
         crate::pfed::read(&pfed, &mut font);
+    }
+    // GSUB and GPOS as FontForge's lookups, so generating keeps them.
+    if !layout.is_empty() {
+        // Pairs kept as rules are not also kerning.
+        layout.iter().filter(|l| l.kind == "gpos_pair" && l.features.iter().any(|(t, _)| t == "kern" || t == "vkrn")).flat_map(|l| &l.subtables).filter(|s| !s.kerning).for_each(|s| {
+            s.rules.iter().for_each(|r| {
+                if let crate::lookups::Rule::Pair { glyph, other, .. } = r {
+                    let k = if s.vertical { &mut font.vkerning } else { &mut font.kerning };
+                    k.set(glyph, other, None);
+                }
+            })
+        });
+        font.lookups = layout;
+        crate::lookups::sync(&mut font);
     }
     Ok(font)
 }

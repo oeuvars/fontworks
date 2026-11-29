@@ -27,6 +27,10 @@ struct Raw {
     /// (target index, is-orig-pos, value)
     kerns: Vec<(usize, bool, f32)>,
     vkerns: Vec<(usize, bool, f32)>,
+    /// PST, `Script:` and kerning lines, for the lookups.
+    ot: Vec<String>,
+    /// Anchor points: class and FontForge type.
+    anchor_types: Vec<(String, String)>,
 }
 
 fn nums(s: &str) -> Vec<f32> {
@@ -157,11 +161,13 @@ fn sub_parts<'a>(text: &'a str, marker: &str) -> Option<(Vec<&'a str>, Vec<Strin
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.iter().position(|l| l.starts_with(marker))?;
     let mut parts = Vec::new();
-    let mut current = vec!["SplineFontDB: 3.0"];
+    // Each subfont keeps the file's version, which decides how its lookups read.
+    let version = lines.first().copied().filter(|l| l.starts_with("SplineFontDB:")).unwrap_or("SplineFontDB: 3.0");
+    let mut current = vec![version];
     lines[start + 1..].iter().take_while(|l| **l != "EndSubFonts").for_each(|l| {
         if *l == "EndSplineFont" {
             parts.push(current.join("\n"));
-            current = vec!["SplineFontDB: 3.0"];
+            current = vec![version];
         } else {
             current.push(l);
         }
@@ -342,6 +348,9 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         let mut layer = 1;
         block.iter().for_each(|l| {
             let key = l.split(':').next().unwrap_or("");
+            if crate::sfd_lookups::is_glyph_line(key) && l.contains(':') {
+                raw.ot.push(l.to_string());
+            }
             match key {
                 "ItalicCorrection" | "TopAccentHorizontal" | "IsExtendedShape" | "GlyphVariantsVertical" | "GlyphVariantsHorizontal" | "GlyphCompositionVertical" | "GlyphCompositionHorizontal" | "GlyphCompositionVerticalIC" | "GlyphCompositionHorizontalIC" => {
                     math_lines.push((raw.glyph.name.clone(), key.to_string(), l[key.len() + 1..].trim().to_string()));
@@ -369,6 +378,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                     if let Some((name, tail)) = rest.strip_prefix('"').and_then(|r| r.split_once('"')) {
                         let t: Vec<&str> = tail.split_whitespace().collect();
                         if let (Some(x), Some(y)) = (t.first().and_then(|v| v.parse::<f32>().ok()), t.get(1).and_then(|v| v.parse::<f32>().ok())) {
+                            raw.anchor_types.push((name.to_string(), t.get(2).unwrap_or(&"").to_string()));
                             let mark = t.get(2).is_some_and(|k| *k == "mark");
                             raw.glyph.anchors.push(crate::font::Anchor { name: if mark { format!("_{name}") } else { name.to_string() }, x, y });
                         }
@@ -478,6 +488,15 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         if orig || has_orig { by_orig.get(&t).cloned() } else { by_enc.get(&(t as i64)).cloned() }
     };
     let has_orig = raws.iter().any(|r| r.orig.is_some());
+    // OpenType lookups, from the glyphs in file order.
+    let glyph_ins: Vec<crate::sfd_lookups::GlyphIn> = raws
+        .iter()
+        .enumerate()
+        .map(|(i, r)| crate::sfd_lookups::GlyphIn { name: r.glyph.name.clone(), unicode: r.glyph.unicode().map(|c| c as u32), lines: r.ot.iter().map(String::as_str).collect(), anchors: r.anchor_types.clone(), orig: r.orig.unwrap_or(i) })
+        .collect();
+    let head: Vec<&str> = lines.iter().take_while(|l| !l.starts_with("BeginChars:")).copied().collect();
+    let ot = crate::sfd_lookups::read(&head, &glyph_ins, &|t, orig| resolve(t, orig, false)).map_err(|e| LoadError::Io(std::io::Error::other(e)))?;
+    drop(glyph_ins);
     let mut pairs: BTreeMap<(String, String), f32> = BTreeMap::new();
     let mut vpairs: BTreeMap<(String, String), f32> = BTreeMap::new();
     raws.iter_mut().for_each(|r| {
@@ -499,16 +518,34 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
             }
         });
     });
+    let raw_types: HashMap<String, Vec<(String, String)>> = raws.iter().filter(|r| r.anchor_types.iter().any(|(_, t)| t == "baselig")).map(|r| (r.glyph.name.clone(), r.anchor_types.clone())).collect();
     raws.sort_by_key(|r| r.orig.unwrap_or(usize::MAX));
     let glyphs: Vec<Glyph> = raws.into_iter().map(|r| r.glyph).collect();
     // Class kerning (KernClass, KernClass2, VKernClass…) as kerning groups.
     let (mut groups, mut vgroups) = (BTreeMap::new(), BTreeMap::new());
     let mut pairs = pairs;
     let mut vpairs = vpairs;
-    kern_classes(&lines, &mut pairs, &mut groups, &mut vpairs, &mut vgroups);
+    kern_classes(&ot.kern_tables, &mut pairs, &mut groups, &mut vpairs, &mut vgroups);
     let mut font = Font::new(info, String::new(), glyphs, path.to_path_buf(), Format::Sfd, Source::Imported, Kerning::new(pairs, groups));
     font.vkerning = Kerning::new(vpairs, vgroups);
     font.layers = layer_names.values().cloned().collect();
+    // Anchor classes FontForge splits for ligatures: ligature anchors move
+    // to the twin, marks are copied into it.
+    ot.ligature_classes.iter().for_each(|(class, twin)| {
+        font.glyphs.iter_mut().for_each(|g| {
+            let marks: Vec<crate::font::Anchor> = g.anchors.iter().filter(|a| a.name == format!("_{class}")).map(|a| crate::font::Anchor { name: format!("_{twin}"), ..a.clone() }).collect();
+            let ligature = raw_types.get(&g.name).is_some_and(|t| t.iter().any(|(c, ty)| c == class && ty == "baselig"));
+            g.anchors.iter_mut().filter(|a| ligature && a.name == *class).for_each(|a| a.name = twin.clone());
+            g.anchors.extend(marks);
+        })
+    });
+    font.lookups = ot.lookups;
+    for (key, list) in [("markClasses", &ot.mark_classes), ("markSets", &ot.mark_sets)] {
+        if !list.is_empty() {
+            let v = list.iter().map(|(n, g)| plist::Value::Array(vec![plist::Value::String(n.clone()), plist::Value::Array(g.iter().cloned().map(plist::Value::String).collect())])).collect();
+            font.extra.lib.insert(format!("{}{key}", crate::ufo::ATTR_PREFIX), plist::Value::Array(v));
+        }
+    }
     lines.iter().take_while(|l| !l.starts_with("BeginChars:")).filter_map(|l| l.strip_prefix("Layer: ")).for_each(|l| {
         let t: Vec<&str> = l.split_whitespace().collect();
         if let (Some(idx), Some(name)) = (t.first().and_then(|v| v.parse::<i64>().ok()), l.split('"').nth(1)) {
@@ -618,12 +655,14 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     info.x_height = x.unwrap_or(info.x_height);
     info.cap_height = h.unwrap_or(info.cap_height);
     font.set_info(info);
+    crate::lookups::sync(&mut font);
     Ok(font)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lookups::Rule;
 
     const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fonts/");
 
@@ -710,6 +749,75 @@ mod tests {
     }
 
     #[test]
+    fn modern_sfd_lookups_round_trip() {
+        let glyph = |name: &str, gid: usize, uni: i64, extra: &str| format!("StartChar: {name}\nEncoding: {gid} {uni} {gid}\nWidth: 500\n{extra}EndChar\n");
+        let text = [
+            "SplineFontDB: 3.0\nFontName: T\nFamilyName: T\nAscent: 800\nDescent: 200\n".to_string(),
+            "Lookup: 4 0 1 \"ligs\" { \"ligs-1\" } ['liga' ('latn' <'dflt' > ) ]\n".into(),
+            "Lookup: 1 0 0 \"smcp\" { \"smcp-1\" } ['smcp' ('DFLT' <'dflt' > 'latn' <'dflt' 'TRK ' > ) ]\n".into(),
+            "Lookup: 6 8 0 \"ctx\" { \"ctx-1\" } ['calt' ('latn' <'dflt' > ) ]\n".into(),
+            "Lookup: 258 0 0 \"kern\" { \"kern-pairs\" \"kern-classes\" } ['kern' ('latn' <'dflt' > ) ]\n".into(),
+            "Lookup: 260 256 0 \"marks\" { \"marks-1\" } ['mark' ('latn' <'dflt' > ) ]\n".into(),
+            "MarkAttachClasses: 2\n\"top\" 5 acute\n".into(),
+            "KernClass2: 2 2 \"kern-classes\"\n 1 A\n 3 V W\n 0 {} 0 {} 0 {} -80 {}\n".into(),
+            "ChainSub2: glyph \"ctx-1\" 0 0 0 1\n String: 1 b\n BString: 1 a\n FString: 1 c\n 1\n  SeqLookup: 0 \"smcp\"\nEndFPST\n".into(),
+            "AnchorClass2: \"top\" \"marks-1\" \n".into(),
+            "BeginChars: 9 9\n".into(),
+            glyph("A", 0, 65, "AnchorPoint: \"top\" 250 700 basechar 0\nKerns2: 1 -40 \"kern-pairs\" \n"),
+            glyph("V", 1, 86, ""),
+            glyph("W", 2, 87, ""),
+            glyph("a", 3, 97, "Substitution2: \"smcp-1\" a.sc\n"),
+            glyph("b", 4, 98, ""),
+            glyph("c", 5, 99, ""),
+            glyph("f_i", 6, -1, "Ligature2: \"ligs-1\" f i\n"),
+            glyph("f", 7, 102, ""),
+            glyph("i", 8, 105, ""),
+            glyph("a.sc", 9, -1, ""),
+            glyph("acute", 10, 180, "AnchorPoint: \"top\" 0 500 mark 0\n"),
+            "EndChars\nEndSplineFont\n".into(),
+        ]
+        .concat();
+        let dir = std::env::temp_dir().join(format!("fontworks-test-{}-sfdlk", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("L.sfd");
+        std::fs::write(&file, &text).unwrap();
+        let font = load(&file).unwrap();
+        let names: Vec<&str> = font.lookups.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["ligs", "smcp", "ctx", "kern", "marks"]);
+        let ctx = &font.lookups[2];
+        assert_eq!((ctx.kind.as_str(), ctx.flags.clone()), ("gsub_contextchain", vec!["ignore_marks".to_string()]));
+        assert_eq!(ctx.subtables[0].context.as_ref().unwrap().rule, "a | b @<smcp> | c");
+        assert_eq!(font.lookups[1].features[0].1[1], ("latn".to_string(), vec!["dflt".to_string(), "TRK ".to_string()]));
+        assert_eq!(font.lookups[0].subtables[0].rules, vec![Rule::Ligature { glyph: "f_i".into(), parts: vec!["f".into(), "i".into()] }]);
+        assert!(font.lookups[0].store_in_afm);
+        assert_eq!((font.lookups[4].flags.clone(), font.lookups[4].subtables[0].anchor_classes.clone()), (vec!["top".to_string()], vec!["top".to_string()]));
+        // Kerning stays in the font's kerning; its subtables say so and
+        // stay out of the feature code.
+        let kern = &font.lookups[3];
+        assert!(kern.subtables.iter().all(|s| s.kerning));
+        assert_eq!(font.kerning.value("A", "V"), -40.0);
+        assert_eq!(font.kerning.value("A", "W"), -80.0);
+        assert_eq!(crate::lookups::kerning_class(&font, 3, 1).unwrap().offsets, vec![0, 0, 0, -80]);
+        assert!(font.features.contains("sub \\a' lookup smcp \\b") || font.features.contains("sub \\a \\b' lookup smcp \\c;"), "{}", font.features);
+        assert!(!font.features.contains("lookup kern {"), "{}", font.features);
+        let compiled = crate::layout::compile(&font);
+        assert!(compiled.problems.iter().all(|p| !p.error), "{:?}\n{}", compiled.problems, font.features);
+        // Written and read back, the lookups are the same.
+        let again = dir.join("L2.sfd");
+        std::fs::write(&again, write(&font)).unwrap();
+        let back = load(&again).unwrap();
+        assert_eq!(back.lookups, font.lookups);
+        assert_eq!(back.kerning.value("A", "V"), -40.0);
+        assert_eq!(back.kerning.value("A", "W"), -80.0);
+        assert_eq!(crate::lookups::mark_classes(&back), crate::lookups::mark_classes(&font));
+        // Old files get FontForge's lookup names.
+        let cal = load(&Path::new(DIR).join("Caliban.sfd")).unwrap();
+        assert!(cal.lookups.iter().any(|l| l.name == "'kern' Horizontal Kerning in Latin lookup 1" && l.subtables[0].kerning), "{:?}", cal.lookups.iter().map(|l| &l.name).collect::<Vec<_>>());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn multiple_master_files_open_as_a_family() {
         let path = Path::new(DIR).join("CaslonMM.sfd");
         let (family, fonts) = load_mm(&path).unwrap().expect("CaslonMM is a Multiple Master");
@@ -747,6 +855,8 @@ mod tests {
     #[test]
     fn vertical_kerning_reaches_the_ufo_and_the_binary() {
         let vk = load(&Path::new(DIR).join("VKern.sfd")).unwrap();
+        let compiled = crate::layout::compile(&vk);
+        assert!(compiled.problems.iter().all(|p| !p.error), "{:?}\n{}", compiled.problems, vk.features);
         assert_eq!(vk.kerning.value("A", "V"), -246.0);
         assert_eq!(vk.vkerning.value("A.vert", "V.vert"), -246.0);
         assert!(vk.vkerning.pairs().values().all(|v| *v < 0.0));
@@ -779,9 +889,9 @@ use crate::outline::PathEl;
 
 /// Writes a FontForge `.sfd` (version 3): font names and metrics, every
 /// glyph with its outline (`m l c` splines, Order2 for quadratic fonts),
-/// references, stem hints, anchors and background layer, and kerning as
-/// `Kerns2` pairs (kerning classes expanded). The reader above reads it
-/// back.
+/// references, stem hints, anchors and background layer, and the
+/// OpenType lookups with their glyph entries, kerning pairs (`Kerns2`) and
+/// kerning classes (`KernClass2`). The reader above reads it back.
 pub fn write(font: &Font) -> String {
     let i = &font.info;
     let quadratic = font.glyphs.iter().any(crate::edit::is_quadratic);
@@ -851,13 +961,10 @@ pub fn write(font: &Font) -> String {
         });
         s
     };
-    // Kerning pairs by left glyph, groups expanded.
-    let groups = font.kerning.groups();
-    let members = |n: &str| groups.get(n).cloned().unwrap_or_else(|| vec![n.to_string()]);
-    let mut kerns: HashMap<String, Vec<(String, f32)>> = HashMap::new();
-    font.kerning.pairs().iter().for_each(|((l, r), v)| {
-        members(l).iter().for_each(|l| members(r).iter().for_each(|r| kerns.entry(l.clone()).or_default().push((r.clone(), *v))));
-    });
+    // Lookups, kerning classes, contextual and anchor classes; each glyph's
+    // entries and kerning pairs go in its block.
+    let ot = crate::sfd_lookups::write(font);
+    o += &ot.header;
     o += &format!("BeginChars: {} {}\n", font.glyphs.len(), font.glyphs.len());
     font.glyphs.iter().enumerate().for_each(|(gid, g)| {
         let uni = g.unicode().map_or(-1, |c| c as i64);
@@ -930,11 +1037,8 @@ pub fn write(font: &Font) -> String {
                 o += &format!("Refer: {t} {} N {} {} {} {} {} {} 2\n", font.glyphs[t].unicode().map_or(-1, |u| u as i64), fmt(a), fmt(b), fmt(cc), fmt(d), fmt(e), fmt(f));
             }
         });
-        if let Some(list) = kerns.get(&g.name) {
-            let pairs: Vec<String> = list.iter().filter_map(|(r, v)| font.index_of(r).map(|t| format!("{t} {} \"kern\"", fmt(*v)))).collect();
-            if !pairs.is_empty() {
-                o += &format!("Kerns2: {}\n", pairs.join(" "));
-            }
+        if let Some(lines) = ot.glyph_lines.get(&g.name) {
+            o += lines;
         }
         o += "EndChar\n";
     });
@@ -953,7 +1057,7 @@ fn read_text(path: &Path) -> std::io::Result<String> {
 
 /// A string as FontForge's SFD writes it: quoted, with characters past
 /// ASCII (and +) in UTF-7 runs of base64 UTF-16.
-fn utf7_quoted(text: &str) -> String {
+pub(crate) fn utf7_quoted(text: &str) -> String {
     const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::from("\"");
     let mut pending: Vec<u16> = Vec::new();
@@ -988,7 +1092,7 @@ fn utf7_quoted(text: &str) -> String {
 }
 
 /// Reads [`utf7_quoted`]'s form back (and plain quoted text).
-fn utf7_unquote(text: &str) -> String {
+pub(crate) fn utf7_unquote(text: &str) -> String {
     let inner = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
     let val = |c: u8| -> Option<u32> {
         Some(match c {
@@ -1237,68 +1341,31 @@ fn quoted_strings(text: &str) -> Vec<String> {
 type Pairs = BTreeMap<(String, String), f32>;
 type Groups = BTreeMap<String, Vec<String>>;
 
-/// SFD kerning classes: `KernClass[2]: first second …` (V for vertical),
-/// then the first glyph classes (class 0 is everything else), the second
-/// ones, each `length names`, and first × second offsets.
-fn kern_classes(lines: &[&str], pairs: &mut Pairs, groups: &mut Groups, vpairs: &mut Pairs, vgroups: &mut Groups) {
-    let mut k = 0;
-    let mut table = 0;
-    while k < lines.len() {
-        let l = lines[k];
-        let vertical = l.starts_with("VKernClass");
-        let Some(rest) = ["KernClass2: ", "KernClass: ", "VKernClass2: ", "VKernClass: "].iter().find_map(|p| l.strip_prefix(p)) else {
-            k += 1;
-            continue;
-        };
-        let nums: Vec<i64> = rest.split_whitespace().filter_map(|t| t.parse().ok()).collect();
-        let (first, second) = (nums.first().copied().unwrap_or(0).unsigned_abs() as usize, nums.get(1).copied().unwrap_or(0) as usize);
-        // A negative first count means class 0 is listed too.
-        let explicit0 = nums.first().is_some_and(|n| *n < 0);
-        k += 1;
-        let mut class = |k: &mut usize| -> Vec<String> {
-            let line = lines.get(*k).copied().unwrap_or("");
-            *k += 1;
-            let t = line.trim_start();
-            let (len, names) = t.split_once(' ').unwrap_or((t, ""));
-            let len: usize = len.parse().unwrap_or(0);
-            names.get(..len.min(names.len())).unwrap_or(names).split_whitespace().map(str::to_string).collect()
-        };
-        let mut firsts = vec![Vec::new()];
-        if explicit0 {
-            firsts[0] = class(&mut k);
-        }
-        (1..first).for_each(|_| firsts.push(class(&mut k)));
-        let mut seconds = vec![Vec::new()];
-        (1..second).for_each(|_| seconds.push(class(&mut k)));
-        // Offsets, possibly across lines, each maybe followed by a {device table}.
-        let mut offsets = Vec::new();
-        while offsets.len() < first * second && k < lines.len() {
-            let mut depth = 0;
-            lines[k].split_whitespace().for_each(|t| {
-                if t.starts_with('{') {
-                    depth += 1;
-                }
-                if depth == 0 {
-                    if let Ok(v) = t.parse::<f32>() {
-                        offsets.push(v);
-                    }
-                }
-                if t.ends_with('}') {
-                    depth -= 1;
+/// Kerning class tables (`KernClass2:`, old `KernClass:`, vertical too)
+/// as kerning groups named after their subtables
+/// ([`crate::lookups::kern_group`]), with their nonzero offsets as group
+/// pairs. A UFO puts a glyph in one group a side, so a glyph a later table
+/// classes again stays in the group of the first.
+fn kern_classes(tables: &[crate::sfd_lookups::KernTable], pairs: &mut Pairs, groups: &mut Groups, vpairs: &mut Pairs, vgroups: &mut Groups) {
+    let mut taken: [std::collections::HashSet<String>; 4] = Default::default();
+    for t in tables {
+        let (p, g) = if t.vertical { (&mut *vpairs, &mut *vgroups) } else { (&mut *pairs, &mut *groups) };
+        let base = if t.vertical { 2 } else { 0 };
+        for (side, classes) in [(1u8, &t.first), (2, &t.second)] {
+            let taken = &mut taken[base + side as usize - 1];
+            classes.iter().enumerate().skip(1).for_each(|(i, m)| {
+                let kept: Vec<String> = m.iter().filter(|x| taken.insert((*x).clone())).cloned().collect();
+                if !kept.is_empty() {
+                    g.insert(crate::lookups::kern_group(side, &t.subtable, i), kept);
                 }
             });
-            k += 1;
         }
-        let (p, g) = if vertical { (&mut *vpairs, &mut *vgroups) } else { (&mut *pairs, &mut *groups) };
-        let name = |side: &str, i: usize| format!("public.kern{side}.sfd{table}_{i}");
-        firsts.iter().enumerate().skip(1).filter(|(_, m)| !m.is_empty()).for_each(|(i, m)| drop(g.insert(name("1", i), m.clone())));
-        seconds.iter().enumerate().skip(1).filter(|(_, m)| !m.is_empty()).for_each(|(j, m)| drop(g.insert(name("2", j), m.clone())));
-        offsets.iter().enumerate().filter(|(_, v)| **v != 0.0).for_each(|(at, v)| {
-            let (i, j) = (at / second.max(1), at % second.max(1));
-            if i > 0 && j > 0 && !firsts[i].is_empty() && !seconds[j].is_empty() {
-                p.entry((name("1", i), name("2", j))).or_insert(*v);
+        let cols = t.second.len().max(1);
+        t.offsets.iter().enumerate().filter(|(_, v)| **v != 0.0).for_each(|(at, v)| {
+            let (g1, g2) = (crate::lookups::kern_group(1, &t.subtable, at / cols), crate::lookups::kern_group(2, &t.subtable, at % cols));
+            if at / cols > 0 && at % cols > 0 && g.contains_key(&g1) && g.contains_key(&g2) {
+                p.entry((g1, g2)).or_insert(*v);
             }
         });
-        table += 1;
     }
 }

@@ -494,10 +494,22 @@ pub fn loadNamelistDir(dir: PathBuf) {
 }
 
 
+#[pyfunction]
+pub fn defaultOtherSubrs() {
+    fontworks_core::ps_write::default_other_subrs();
+}
+
+#[pyfunction]
+pub fn readOtherSubrsFile(file: PathBuf) -> PyResult<()> {
+    fontworks_core::ps_write::read_other_subrs_file(&file).map_err(err)
+}
+
 pub fn add_to(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("hooks", PyDict::new(m.py()))?;
     m.add_function(wrap_pyfunction!(loadNamelist, m)?)?;
     m.add_function(wrap_pyfunction!(loadNamelistDir, m)?)?;
+    m.add_function(wrap_pyfunction!(defaultOtherSubrs, m)?)?;
+    m.add_function(wrap_pyfunction!(readOtherSubrsFile, m)?)?;
     m.add("unspecifiedMathValue", 0x7fff)?;
     m.add("__version__", "20230101 git:fontworks")?;
     m.add("__date__", "2023-01-01")?;

@@ -814,8 +814,19 @@ impl PyGlyph {
                 }
                 other => return Err(PyTypeError::new_err(format!("{other} lookups do not take glyph entries"))),
             };
-            lk.subtables[st].rules.push(rule);
-            Ok(())
+            lk.subtables[st].rules.push(rule.clone());
+            Ok((lk.subtables[st].kerning, lk.subtables[st].vertical || lk.features.iter().any(|(t, _)| t == "vkrn"), rule))
+        })
+        .map(|(kerning, vertical, rule)| {
+            // A kerning-backed subtable keeps its values in the font's kerning.
+            if let (true, Rule::Pair { glyph, other, first, second }) = (kerning, rule) {
+                let mut s = self.f.lock().unwrap();
+                let (v, rest) = if vertical { (first[3], [first[0], first[1], first[2]]) } else { (first[2], [first[0], first[1], first[3]]) };
+                if rest == [0; 3] && second == [0; 4] {
+                    let k = if vertical { &mut s.font.vkerning } else { &mut s.font.kerning };
+                    k.set(&glyph, &other, Some(v as f32));
+                }
+            }
         })
     }
     fn getPosSub(&self, py: Python<'_>, subtable: String) -> PyResult<Py<PyAny>> {
@@ -824,10 +835,15 @@ impl PyGlyph {
             .font
             .lookups
             .iter()
-            .flat_map(|l| l.subtables.iter())
-            .filter(|st| subtable == "*" || st.name == subtable)
-            .flat_map(|st| st.rules.iter().filter(|r| r.glyph() == self.name).map(move |r| (st.name.clone(), r)))
-            .map(|(n, r)| crate::api_font::pos_sub_py(py, &n, r))
+            .enumerate()
+            .flat_map(|(l, lk)| lk.subtables.iter().enumerate().map(move |(st, sub)| (l, st, sub)))
+            .filter(|(_, _, st)| subtable == "*" || st.name == subtable)
+            .flat_map(|(l, i, st)| {
+                // Kerning-backed subtables report the font's kerning.
+                let rules = if st.kerning { lookups::kerning_rules(&s.font, l, i) } else { st.rules.clone() };
+                rules.into_iter().filter(|r| r.glyph() == self.name).map(move |r| (st.name.clone(), r))
+            })
+            .map(|(n, r)| crate::api_font::pos_sub_py(py, &n, &r))
             .collect::<PyResult<_>>()?;
         obj(py, PyTuple::new(py, items)?)
     }
@@ -836,6 +852,12 @@ impl PyGlyph {
         let other: Option<String> = args.get_item(0).ok().and_then(|a| a.extract().ok());
         let mut s = self.f.lock().unwrap();
         let me = self.name.clone();
+        let kerned: Vec<bool> = s.font.lookups.iter().flat_map(|l| l.subtables.iter().filter(|st| st.kerning && (subtable == "*" || st.name == subtable)).map(|st| st.vertical || l.features.iter().any(|(t, _)| t == "vkrn"))).collect();
+        for vertical in [false, true].into_iter().filter(|v| kerned.contains(v)) {
+            let k = if vertical { &mut s.font.vkerning } else { &mut s.font.kerning };
+            let gone: Vec<(String, String)> = k.pairs().keys().filter(|(l, r)| *l == me && other.as_ref().is_none_or(|o| o == r)).cloned().collect();
+            gone.iter().for_each(|(l, r)| k.set(l, r, None));
+        }
         s.font.lookups.iter_mut().flat_map(|l| l.subtables.iter_mut()).filter(|st| subtable == "*" || st.name == subtable).for_each(|st| {
             st.rules.retain(|r| r.glyph() != me || other.as_ref().is_some_and(|o| !matches!(r, Rule::Pair { other: x, .. } if x == o)))
         });

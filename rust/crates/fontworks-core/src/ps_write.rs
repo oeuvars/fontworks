@@ -621,10 +621,20 @@ pub fn multiple_master(mm: &MultipleMaster, binary: bool) -> Result<Vec<u8>, Str
     );
     // OtherSubrs 14-18 blend 1, 2, 3, 4 or 6 values, as FontForge writes them.
     let mut others = String::from("/OtherSubrs\n");
-    others += ps_procs::OTHERSUBRS_COPYRIGHT;
-    others += "[ {}\n {}\n {}\n";
-    others += ps_procs::OTHERSUBRS3;
-    (4..=13).for_each(|_| others += " {}\n");
+    match OTHER_SUBRS.lock().unwrap().as_ref() {
+        // A set read by ReadOtherSubrsFile stands in for Adobe's 0-13.
+        Some((copyright, subrs)) => {
+            others += copyright;
+            others += "[ ";
+            subrs.iter().for_each(|s| others += &format!("{s}\n"));
+        }
+        None => {
+            others += ps_procs::OTHERSUBRS_COPYRIGHT;
+            others += "[ {}\n {}\n {}\n";
+            others += ps_procs::OTHERSUBRS3;
+            (4..=13).for_each(|_| others += " {}\n");
+        }
+    }
     others += &format!("{{ {n} 1 roll $Blend }} bind\n");
     let roll = |k: usize| -> String {
         let mut s = String::from("{ ");
@@ -815,4 +825,37 @@ mod tests {
         let other = ends(ms[1], name);
         assert!(q.0.iter().zip(want.iter().zip(&other)).all(|(a, (b, c))| (a.0 - (b.0 + c.0) / 2.0).abs() < 0.6 && (a.1 - (b.1 + c.1) / 2.0).abs() < 0.6));
     }
+}
+
+/// OtherSubrs 0-13 and their copyright from ReadOtherSubrsFile; `None`
+/// for FontForge's defaults (DefaultOtherSubrs).
+static OTHER_SUBRS: std::sync::Mutex<Option<(String, Vec<String>)>> = std::sync::Mutex::new(None);
+
+/// Reads an OtherSubrs file: a copyright block, then up to 14 routines,
+/// each section ended by a `%%%%` line (FontForge's ReadOtherSubrsFile).
+pub fn read_other_subrs_file(path: &std::path::Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("Failed to read OtherSubrs from {}: {e}", path.display()))?;
+    let mut sections: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for line in text.lines() {
+        if line.starts_with("%%%%") {
+            sections.push(std::mem::take(&mut cur));
+        } else {
+            cur += line;
+            cur.push('\n');
+        }
+    }
+    if sections.len() <= 1 {
+        return Err(format!("Failed to read OtherSubrs from {}", path.display()));
+    }
+    let copyright = sections.remove(0);
+    let mut subrs: Vec<String> = sections.into_iter().take(14).map(|s| s.trim_end().to_string()).collect();
+    subrs.resize(14, "{}".to_string());
+    *OTHER_SUBRS.lock().unwrap() = Some((copyright, subrs));
+    Ok(())
+}
+
+/// Back to FontForge's built-in OtherSubrs.
+pub fn default_other_subrs() {
+    *OTHER_SUBRS.lock().unwrap() = None;
 }
