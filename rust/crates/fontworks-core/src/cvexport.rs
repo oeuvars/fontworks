@@ -79,6 +79,9 @@ pub fn export_image(filename: &str, font: &Font, index: usize, layer: Layer, for
             None => glyphs.anti_alias(font, index, pixelsize, 1 << (bits / 2)),
         }
     };
+    if std::env::var("FONTWORKS_EXPORT_DEBUG").is_ok() {
+        eprintln!("EXPORT {} x {}..{} y {}..{} bpl {} byte {}", g.name, bdfc.xmin, bdfc.xmax, bdfc.ymin, bdfc.ymax, bdfc.bytes_per_line, bdfc.byte_data as i32);
+    }
     bdfc.regularize(if bdfc.byte_data { 8 } else { 1 });
     let asc = crate::pfminfo::ascent(font) as f64;
     let top = rint(asc * pixelsize as f64 / emsize) as i32;

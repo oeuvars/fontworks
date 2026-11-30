@@ -316,6 +316,11 @@ fn build(font: &Font, keep: Vec<bool>) -> Option<Context> {
     }
     let quadratic = crate::order2::is_quadratic_font(font);
     let (data, glyph_index) = if quadratic { truetype(font, &keep) } else { cff(font, &keep) };
+    // FONTWORKS_DUMPTEMP=<path>: the temporary font, as FontForge's
+    // freetype.c writes it (for comparing with an instrumented oracle).
+    if let Ok(p) = std::env::var("FONTWORKS_DUMPTEMP") {
+        let _ = std::fs::write(&p, &data);
+    }
     let l = lib.lock().unwrap();
     let mut face = std::ptr::null_mut();
     if unsafe { (l.new_memory_face)(l.library, data.as_ptr(), data.len() as c_long, 0, &mut face) } != 0 {
@@ -344,7 +349,12 @@ fn cff(font: &Font, keep: &[bool]) -> (Vec<u8>, Vec<Option<u32>>) {
             index[picked[*g]] = Some(gid as u32);
         }
     });
-    (built.bytes, index)
+    // _WriteTTFFont pads the bare CFF to four bytes.
+    let mut bytes = built.bytes;
+    while bytes.len() % 4 != 0 {
+        bytes.push(0);
+    }
+    (bytes, index)
 }
 
 /// A TrueType font of the kept glyphs with the tables FreeType reads:

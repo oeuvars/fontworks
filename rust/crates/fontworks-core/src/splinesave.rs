@@ -706,6 +706,7 @@ pub(crate) fn build(font: &Font) -> Vec<Sc> {
     // Points keep the flex flags the last output left (FontForge writes
     // charstrings before it looks for flexes again).
     scs.iter_mut().for_each(load_flex);
+    scs.iter_mut().for_each(load_masks);
     scs
 }
 
@@ -1824,6 +1825,7 @@ pub(crate) fn type2(scs: &mut Vec<Sc>, glyphs: &[(Option<usize>, usize)], widths
             out
         })
         .collect();
+    scs.iter().for_each(store_masks);
     Type2 { chars, subrs, gsubrs }
 }
 
@@ -1913,6 +1915,37 @@ fn store_flex(sc: &Sc) {
     let key = flex_key(sc);
     let flags = sc.splines.iter().map(|s| s.pts.iter().map(|p| (p.flexx, p.flexy)).collect()).collect();
     FLEX_STATE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, (sc.anyflexes, flags));
+}
+
+/// Hint masks FontForge figured during an output stay on its points and
+/// RefChars, and counter masks on the glyph: the next output (and a
+/// save) finds them there. Per font and glyph: point masks of the
+/// glyph's own splines and of each reference's copy, and counter masks.
+type MaskState = (Vec<Vec<Option<HintMask>>>, Vec<Vec<Vec<Option<HintMask>>>>, Vec<HintMask>);
+static MASK_STATE: std::sync::Mutex<Option<HashMap<(String, String), MaskState>>> = std::sync::Mutex::new(None);
+
+fn store_masks(sc: &Sc) {
+    let own = sc.splines.iter().map(|s| s.pts.iter().map(|p| p.hintmask).collect()).collect();
+    let refs = sc.refs.iter().map(|r| r.splines.iter().map(|s| s.pts.iter().map(|p| p.hintmask).collect()).collect()).collect();
+    MASK_STATE.lock().unwrap().get_or_insert_with(HashMap::new).insert(flex_key(sc), (own, refs, sc.countermasks.clone()));
+}
+
+fn load_masks(sc: &mut Sc) {
+    // Masks the glyph carries from its source stay.
+    if sc.splines.iter().flat_map(|s| &s.pts).any(|p| p.hintmask.is_some()) {
+        return;
+    }
+    let state = MASK_STATE.lock().unwrap();
+    let Some((own, refs, counters)) = state.as_ref().and_then(|m| m.get(&flex_key(sc))) else { return };
+    let fits = |a: &Vec<Vec<Option<HintMask>>>, b: &[Ss]| a.len() == b.len() && a.iter().zip(b).all(|(m, s)| m.len() == s.pts.len());
+    if !fits(own, &sc.splines) || refs.len() != sc.refs.len() || refs.iter().zip(&sc.refs).any(|(m, r)| !fits(m, &r.splines)) {
+        return;
+    }
+    sc.splines.iter_mut().zip(own).for_each(|(s, m)| s.pts.iter_mut().zip(m).for_each(|(p, &h)| p.hintmask = h));
+    sc.refs.iter_mut().zip(refs).for_each(|(r, rm)| r.splines.iter_mut().zip(rm).for_each(|(s, m)| s.pts.iter_mut().zip(m).for_each(|(p, &h)| p.hintmask = h)));
+    if sc.countermasks.is_empty() {
+        sc.countermasks = counters.clone();
+    }
 }
 
 fn char_is_flexible(sc: &mut Sc, blueshift: i32) -> i32 {
@@ -2957,7 +2990,7 @@ pub(crate) fn type1(scs: &mut Vec<Sc>, glyphs: &[Option<usize>], subrs: &mut Vec
         subrs[p.idx as usize] = d;
     });
     // SetupType1Chrs.
-    gi.glyph_bits
+    let chars: Vec<Vec<u8>> = gi.glyph_bits
         .iter()
         .zip(wasseac)
         .map(|(bits, seac)| {
@@ -2986,7 +3019,9 @@ pub(crate) fn type1(scs: &mut Vec<Sc>, glyphs: &[Option<usize>], subrs: &mut Vec
             }
             out
         })
-        .collect()
+        .collect();
+    scs.iter().for_each(store_masks);
+    chars
 }
 
 /// FontForge's standard Subrs 0 to 4: flex, hint replacement.
