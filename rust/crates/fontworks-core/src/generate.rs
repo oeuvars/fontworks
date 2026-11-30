@@ -145,6 +145,12 @@ fn finish_sfnt(font: &Font, bytes: Vec<u8>, ext: &str, name: &str, pfed: &crate:
     let bytes = if !name.ends_with(".strikes.ttf") { crate::sfnt::with_revision(&bytes, crate::fontinfo::head_revision(font))? } else { bytes };
     // Preserved tables go into every sfnt FontForge would put them in.
     let bytes = if font.extra.tables.is_empty() { bytes } else { crate::sfnt::with_tables(&bytes, &font.extra.tables)? };
+    // GX variations (`ttf_dumpvariations`): only a glyf-outline sfnt can
+    // carry `gvar`, so not an `otf` CFF font.
+    let bytes = match (ext, font.mm.as_deref()) {
+        ("ttf" | "gai", Some(mm)) if mm.apple => crate::sfnt::with_tables(&bytes, &crate::ttfvar::tables(font, mm, &bytes))?,
+        _ => bytes,
+    };
     let bytes = match ["ttf", "otf"].contains(&ext).then(|| crate::pfed::table_for_sfnt(font, &bytes, pfed)).flatten() {
         Some(t) => crate::sfnt::with_tables(&bytes, &std::collections::BTreeMap::from([("PfEd".to_string(), t)]))?,
         None => bytes,

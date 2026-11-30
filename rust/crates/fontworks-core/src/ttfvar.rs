@@ -97,7 +97,16 @@ fn vary_glyph(g: &mut Glyph, points: &[i64], xdeltas: &[i32], ydeltas: &[i32]) {
                 }
             });
         }
-        let i = point_count(g) as i64;
+        // `VaryGlyph`'s spline branch counts `i` by walking SplinePoints,
+        // incrementing it for a real `ttfindex`, again for a real
+        // `nextcpindex`, and again (from the `for` loop itself) for every
+        // point but the last: for ordinary quadratic contours `i` ends up
+        // well past the glyph's real point count, so the phantom checks
+        // below (`points[j]==i..i+3`) essentially never match a sparse
+        // point list's own (correctly low) phantom indices. Matched here
+        // by never finding the composite's phantoms in that case; the
+        // reference branch's `i` is the plain reference count, uninflated.
+        let i = if g.components.is_empty() { i64::MAX / 2 } else { g.components.len() as i64 };
         if j < points.len() && points[j] == i {
             shift_all_by(g, -f64::from(xdeltas[j]), 0.0);
             j += 1;
@@ -509,6 +518,343 @@ fn read_cvar(c: &mut Cur, cvar: i64, base_cvt: &[i16], axis_count: usize, tuple_
         }
         offset += tuple_data_size;
     }
+}
+
+/// `AxisNameToTag`.
+fn axis_tag_from_name(name: &str) -> [u8; 4] {
+    match name {
+        "Weight" => *b"wght",
+        "Width" => *b"wdth",
+        "OpticalSize" => *b"opsz",
+        "Slant" => *b"slnt",
+        n => {
+            let mut buf = [0u8; 4];
+            n.bytes().take(4).enumerate().for_each(|(i, c)| buf[i] = c);
+            buf
+        }
+    }
+}
+
+/// `positions`: each master's blend coordinate on every axis, in
+/// `mm.family.axes` order (`mm->positions`).
+fn positions(mm: &Mm) -> Vec<Vec<f64>> {
+    mm.family.masters.iter().map(|m| mm.family.axes.iter().map(|a| m.location.get(&a.name).copied().unwrap_or(0.0)).collect()).collect()
+}
+
+/// `dumpdeltas`: a zero-run (`0x80`) or a run of raw shorts (`0x40`);
+/// FontForge's own `gvar` writer never packs deltas as bytes.
+fn dump_deltas(deltas: &[i16]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let n = deltas.len();
+    let mut j = 0usize;
+    while j < n {
+        let mut rj = j;
+        while rj < n && rj < j + 0x40 && deltas[rj] == 0 {
+            rj += 1;
+        }
+        if rj != j {
+            out.push(((rj - j - 1) as u8) | 0x80);
+            j = rj;
+            continue;
+        }
+        let mut rj = j + 1;
+        while rj < j + 0x40 && rj < n {
+            rj += 1;
+        }
+        out.push(((rj - j - 1) as u8) | 0x40);
+        (j..rj).for_each(|k| out.extend(deltas[k].to_be_bytes()));
+        j = rj;
+    }
+    out
+}
+
+/// The point-number packing `ttf_dumpcvar` uses (bytes when every gap in
+/// the run is under `0x80`, else shorts).
+fn pack_points(pts: &[u16]) -> Vec<u8> {
+    let n = pts.len();
+    let mut out = Vec::new();
+    if n > 0x7f {
+        out.push(0x80 | ((n >> 8) as u8));
+        out.push((n & 0xff) as u8);
+    } else {
+        out.push(n as u8);
+    }
+    let mut j = 0usize;
+    while j < n {
+        let mut big = pts[j] >= 0x80;
+        let mut rj = j + 1;
+        while rj < j + 0x80 && rj < n && !big {
+            if pts[rj] - pts[rj - 1] >= 0x80 {
+                big = true;
+            }
+            rj += 1;
+        }
+        out.push(((rj - j - 1) as u8) | if big { 0x80 } else { 0 });
+        if big {
+            out.extend(pts[j].to_be_bytes());
+            (j + 1..rj).for_each(|k| out.extend((pts[k] - pts[k - 1]).to_be_bytes()));
+        } else {
+            out.push(pts[j] as u8);
+            (j + 1..rj).for_each(|k| out.push((pts[k] - pts[k - 1]) as u8));
+        }
+        j = rj;
+    }
+    out
+}
+
+/// `SCFindDeltas`' corner decomposition: subtracts each lower-order
+/// tuple's deltas from every tuple whose active axes agree with it, so a
+/// tuple only carries the part of the delta its own region contributes.
+fn decompose(deltas: &mut [Vec<i32>], positions: &[Vec<f64>]) {
+    let axis_count = positions.first().map_or(0, Vec::len);
+    let n = deltas.len();
+    for j in 1..axis_count {
+        for i in 0..n {
+            if (0..axis_count).filter(|&k| positions[i][k] != 0.0).count() != j {
+                continue;
+            }
+            let di = deltas[i].clone();
+            (0..n).filter(|&l| l != i).filter(|&l| (0..axis_count).all(|k| positions[i][k] == 0.0 || positions[l][k] == positions[i][k])).for_each(|l| {
+                deltas[l].iter_mut().zip(&di).for_each(|(d, s)| *d -= s);
+            });
+        }
+    }
+}
+
+/// `SCFindDeltas`: `(xdeltas, ydeltas)` per master, corner-decomposed, or
+/// `None` when the masters' structure doesn't match the normal glyph's
+/// (`ContourPtNumMatch` failing) or every master is identical to it.
+fn glyph_deltas(font: &Font, normal: &Glyph, mm: &Mm, pos: &[Vec<f64>]) -> Option<Vec<(Vec<i16>, Vec<i16>)>> {
+    let n = mm.masters.len();
+    let masters: Vec<&Glyph> = mm.masters.iter().map(|m| m.glyph(&normal.name)).collect::<Option<_>>()?;
+    let mut xd: Vec<Vec<i32>>;
+    let mut yd: Vec<Vec<i32>>;
+    if normal.components.is_empty() {
+        if masters.iter().any(|g| !g.components.is_empty()) {
+            return None;
+        }
+        let base: Vec<(f64, f64)> = crate::order2::tt_contours(font, normal).into_iter().flatten().map(|(x, y, _)| (x, y)).collect();
+        let others: Vec<Vec<(f64, f64)>> = mm.masters.iter().zip(&masters).map(|(mf, g)| crate::order2::tt_contours(mf, g).into_iter().flatten().map(|(x, y, _)| (x, y)).collect()).collect();
+        if others.iter().any(|o| o.len() != base.len()) {
+            return None;
+        }
+        xd = others.iter().map(|o| base.iter().zip(o).map(|((bx, _), (ox, _))| (ox.round() - bx.round()) as i32).collect()).collect();
+        yd = others.iter().map(|o| base.iter().zip(o).map(|((_, by), (_, oy))| (oy.round() - by.round()) as i32).collect()).collect();
+    } else {
+        let count = normal.components.len();
+        if masters.iter().any(|g| g.components.len() != count) {
+            return None;
+        }
+        xd = masters.iter().map(|g| (0..count).map(|i| (g.components[i].transform[4] - normal.components[i].transform[4]).round() as i32).collect()).collect();
+        yd = masters.iter().map(|g| (0..count).map(|i| (g.components[i].transform[5] - normal.components[i].transform[5]).round() as i32).collect()).collect();
+    }
+    xd.iter_mut().zip(yd.iter_mut()).zip(&masters).for_each(|((x, y), g)| {
+        x.extend([0, (g.advance - normal.advance).round() as i32, 0, 0]);
+        y.extend([0, 0, 0, (g.height.unwrap_or(0.0) - normal.height.unwrap_or(0.0)).round() as i32]);
+    });
+    decompose(&mut xd, pos);
+    decompose(&mut yd, pos);
+    if (0..n).all(|i| xd[i].iter().all(|v| *v == 0) && yd[i].iter().all(|v| *v == 0)) {
+        return None;
+    }
+    Some((0..n).map(|i| (xd[i].iter().map(|v| *v as i16).collect(), yd[i].iter().map(|v| *v as i16).collect())).collect())
+}
+
+/// `ttf_dumpfvar`: axis and named-instance records. Mac name string IDs
+/// are not ported (written as 0: the names stay only in `mm.axis_names`/
+/// `mm.named_instances`, for SFD round trips rather than the sfnt itself).
+fn dump_fvar(mm: &Mm) -> Vec<u8> {
+    let axis_count = mm.family.axes.len() as u32;
+    let mut out = Vec::new();
+    out.extend(0x0001_0000u32.to_be_bytes());
+    out.extend(16u16.to_be_bytes());
+    out.extend(2u16.to_be_bytes());
+    out.extend((axis_count as u16).to_be_bytes());
+    out.extend(20u16.to_be_bytes());
+    out.extend((mm.named_instances.len() as u16).to_be_bytes());
+    out.extend((4 + 4 * axis_count as u16).to_be_bytes());
+    mm.family.axes.iter().for_each(|a| {
+        out.extend(axis_tag_from_name(&a.name));
+        out.extend(((a.minimum * 65536.0).round() as i32).to_be_bytes());
+        out.extend(((a.default * 65536.0).round() as i32).to_be_bytes());
+        out.extend(((a.maximum * 65536.0).round() as i32).to_be_bytes());
+        out.extend(0u16.to_be_bytes());
+        out.extend(0u16.to_be_bytes());
+    });
+    mm.named_instances.iter().for_each(|ni| {
+        out.extend(0u16.to_be_bytes());
+        out.extend(0u16.to_be_bytes());
+        ni.coords.iter().for_each(|c| out.extend(((c * 65536.0).round() as i32).to_be_bytes()));
+    });
+    out
+}
+
+/// `ttf_dumpavar`: only when some axis has more than the plain
+/// three-point map (never true of a font this port read as GX, since
+/// `avar`'s own pairs never take effect on read either).
+fn dump_avar(mm: &Mm) -> Option<Vec<u8>> {
+    if !mm.family.axes.iter().any(|a| a.map.len() > 3) {
+        return None;
+    }
+    let mut out = Vec::new();
+    out.extend(0x0001_0000u32.to_be_bytes());
+    out.extend((mm.family.axes.len() as u32).to_be_bytes());
+    mm.family.axes.iter().for_each(|a| {
+        out.extend((a.map.len() as u16).to_be_bytes());
+        a.map.iter().for_each(|&(design, blend)| {
+            let from = if design < a.default { (design - a.default) * 16384.0 / (a.default - a.minimum) } else { (design - a.default) * 16384.0 / (a.maximum - a.default) };
+            out.extend((from.round() as i16).to_be_bytes());
+            out.extend(((blend * 16384.0).round() as i16).to_be_bytes());
+        });
+    });
+    if out.len() % 4 == 2 {
+        out.extend(0u16.to_be_bytes());
+    }
+    Some(out)
+}
+
+/// `ttf_dumpgvar`: one global tuple per master, `fvar`'s axis order and
+/// `mm.masters`' positions; `font` is the font fontc already compiled
+/// (`glyph_order` is its glyph names, by final glyph id, `None` for a gap
+/// `loca` leaves empty).
+fn dump_gvar(font: &Font, mm: &Mm, glyph_order: &[Option<String>]) -> Option<Vec<u8>> {
+    let axis_count = mm.family.axes.len();
+    let n = mm.masters.len();
+    let pos = positions(mm);
+    let mut out = Vec::new();
+    out.extend(0x0001_0000u32.to_be_bytes());
+    out.extend((axis_count as u16).to_be_bytes());
+    out.extend((n as u16).to_be_bytes());
+    let gcoordoff = out.len();
+    out.extend(0u32.to_be_bytes());
+    out.extend((glyph_order.len() as u16).to_be_bytes());
+    out.extend(1u16.to_be_bytes());
+    out.extend((out.len() as u32 + 4 + (glyph_order.len() as u32 + 1) * 4).to_be_bytes());
+    let glyphoffs = out.len();
+    out.resize(out.len() + (glyph_order.len() + 1) * 4, 0u8);
+    let start = out.len();
+    let mut last: i64 = -1;
+    let mut any = false;
+    for (gid, name) in glyph_order.iter().enumerate() {
+        let Some(deltas) = name.as_ref().and_then(|n| font.glyph(n)).and_then(|g| glyph_deltas(font, g, mm, &pos)) else { continue };
+        any = true;
+        let here = out.len() as i64;
+        for g in last + 1..=gid as i64 {
+            out[glyphoffs + 4 * g as usize..glyphoffs + 4 * g as usize + 4].copy_from_slice(&((here - start as i64) as u32).to_be_bytes());
+        }
+        last = gid as i64;
+        out.extend((n as u16).to_be_bytes());
+        out.extend((4 + 4 * n as u16).to_be_bytes());
+        let tuple_header_at = out.len();
+        (0..n).for_each(|j| {
+            out.extend(0u16.to_be_bytes());
+            out.extend((0x2000 | j as u16).to_be_bytes());
+        });
+        (0..n).for_each(|j| {
+            let tuple_start = out.len();
+            out.push(0); // point list: all points
+            out.extend(dump_deltas(&deltas[j].0));
+            out.extend(dump_deltas(&deltas[j].1));
+            let size = (out.len() - tuple_start) as u16;
+            out[tuple_header_at + 4 * j..tuple_header_at + 4 * j + 2].copy_from_slice(&size.to_be_bytes());
+        });
+    }
+    if !any {
+        return None;
+    }
+    let here = out.len() as i64;
+    for g in last + 1..=glyph_order.len() as i64 {
+        out[glyphoffs + 4 * g as usize..glyphoffs + 4 * g as usize + 4].copy_from_slice(&((here - start as i64) as u32).to_be_bytes());
+    }
+    let here = out.len() as u32;
+    out[gcoordoff..gcoordoff + 4].copy_from_slice(&here.to_be_bytes());
+    pos.iter().for_each(|p| p.iter().for_each(|v| out.extend(((v * 16384.0).round() as i16).to_be_bytes())));
+    if out.len() % 2 == 1 {
+        out.push(0);
+    }
+    if out.len() % 4 == 2 {
+        out.extend(0u16.to_be_bytes());
+    }
+    Some(out)
+}
+
+/// `CvtFindDeltas`/`VaryCvt`, then `ttf_dumpcvar`.
+fn dump_cvar(font: &Font, mm: &Mm) -> Option<Vec<u8>> {
+    let base = &font.programs.as_ref()?.cvt;
+    if base.is_empty() {
+        return None;
+    }
+    let pos = positions(mm);
+    let mut deltas: Vec<Vec<i32>> = mm
+        .masters
+        .iter()
+        .map(|m| {
+            let cvt = &m.programs.as_ref().map_or(&[][..], |p| &p.cvt[..]);
+            (0..base.len()).map(|i| i32::from(cvt.get(i).copied().unwrap_or(base[i])) - i32::from(base[i])).collect()
+        })
+        .collect();
+    decompose(&mut deltas, &pos);
+    let active: Vec<usize> = (0..mm.masters.len()).filter(|&i| deltas[i].iter().any(|v| *v != 0)).collect();
+    if active.is_empty() {
+        return None;
+    }
+    let tuple_size = 4 + 2 * mm.family.axes.len();
+    let mut out = Vec::new();
+    out.extend(0x0001_0000u32.to_be_bytes());
+    out.extend((active.len() as u16).to_be_bytes());
+    out.extend(((8 + active.len() * tuple_size) as u16).to_be_bytes());
+    active.iter().for_each(|&i| {
+        out.extend(0u16.to_be_bytes());
+        out.extend(0xa000u16.to_be_bytes());
+        pos[i].iter().for_each(|v| out.extend(((v * 16384.0).round() as i16).to_be_bytes()));
+    });
+    active.iter().enumerate().for_each(|(k, &i)| {
+        let start = out.len();
+        let pts: Vec<u16> = (0..base.len()).filter(|&j| deltas[i][j] != 0).map(|j| j as u16).collect();
+        out.extend(pack_points(&pts));
+        let d: Vec<i16> = pts.iter().map(|&j| deltas[i][j as usize] as i16).collect();
+        let mut j = 0usize;
+        while j < d.len() {
+            let rj = (j + 0x40).min(d.len());
+            out.push(((rj - j - 1) as u8) | 0x40);
+            (j..rj).for_each(|k| out.extend(d[k].to_be_bytes()));
+            j = rj;
+        }
+        let size = (out.len() - start) as u16;
+        let at = 8 + k * tuple_size;
+        out[at..at + 2].copy_from_slice(&size.to_be_bytes());
+    });
+    if out.len() % 2 == 1 {
+        out.push(0);
+    }
+    if out.len() % 4 == 2 {
+        out.extend(0u16.to_be_bytes());
+    }
+    Some(out)
+}
+
+/// `ttf_dumpvariations`: the GX tables for a compiled sfnt whose glyph
+/// order is `compiled`'s own (`post`), built from `font`'s Apple `mm`.
+pub(crate) fn tables(font: &Font, mm: &Mm, compiled: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    out.insert("fvar".to_string(), dump_fvar(mm));
+    if let Some(avar) = dump_avar(mm) {
+        out.insert("avar".to_string(), avar);
+    }
+    if let Some(cvar) = dump_cvar(font, mm) {
+        out.insert("cvar".to_string(), cvar);
+    }
+    let glyph_order: Vec<Option<String>> = (|| {
+        let src = read_fonts::FontRef::new(compiled).ok()?;
+        let post = src.post().ok()?;
+        let count = src.maxp().ok()?.num_glyphs();
+        Some((0..count).map(|g| post.glyph_name(read_fonts::types::GlyphId16::new(g)).map(|n| n.to_string())).collect())
+    })()
+    .unwrap_or_default();
+    if let Some(gvar) = dump_gvar(font, mm, &glyph_order) {
+        out.insert("gvar".to_string(), gvar);
+    }
+    out
 }
 
 #[cfg(test)]

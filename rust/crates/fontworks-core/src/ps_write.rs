@@ -546,7 +546,7 @@ pub fn multiple_master(mm: &MultipleMaster, binary: bool) -> Result<Vec<u8>, Str
             ops.push((op, v));
         };
         ops.push((13, vec![0.0, font.glyphs[i].advance]));
-        font.outline(i).iter().for_each(|e| match *e {
+        font.ps_outline(i).iter().for_each(|e| match *e {
             PathEl::MoveTo(a, b) => rel(&mut pen, &[(a, b)], 21, &mut ops),
             PathEl::LineTo(a, b) => rel(&mut pen, &[(a, b)], 5, &mut ops),
             PathEl::QuadTo(qx, qy, a, b) => {
@@ -835,10 +835,10 @@ mod tests {
         }
         let mut p = Pts(Vec::new());
         inst.evaluate_charstring(gid, &mut p).unwrap();
-        // The MM writer still draws the model's order (step 9 ports
-        // splinesave.c's MM charstrings, reversed like plain Type 1).
+        // The MM writer draws through `ps_outline`, reversed like plain
+        // Type 1 (splinesave.c).
         let model_ends = |f: &Font| -> Vec<(f64, f64)> {
-            f.outline(f.index_of(name).unwrap())
+            f.ps_outline(f.index_of(name).unwrap())
                 .iter()
                 .filter_map(|e| match *e {
                     PathEl::MoveTo(x, y) | PathEl::LineTo(x, y) | PathEl::QuadTo(_, _, x, y) | PathEl::CubicTo(_, _, _, _, x, y) => Some((x, y)),
