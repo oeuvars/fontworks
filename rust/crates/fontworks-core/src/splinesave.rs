@@ -651,6 +651,7 @@ fn autohint_into(font: &mut Font, which: crate::splineutil::stemdb::Which) {
 }
 
 pub(crate) fn build(font: &Font) -> Vec<Sc> {
+    FONT_KEY.with(|k| *k.borrow_mut() = format!("{}|{}", font.path.display(), font.info.postscript_name));
     let order2 = crate::order2::is_quadratic_font(font);
     let mut scs: Vec<Sc> = font
         .glyphs
@@ -702,6 +703,9 @@ pub(crate) fn build(font: &Font) -> Vec<Sc> {
     }
     let copies: Vec<Vec<Vec<Ss>>> = scs.iter().map(|sc| sc.refs.iter().map(|r| flat(&scs, r.sc, &r.transform, 0)).collect()).collect();
     scs.iter_mut().zip(copies).for_each(|(sc, c)| sc.refs.iter_mut().zip(c).for_each(|(r, s)| r.splines = s));
+    // Points keep the flex flags the last output left (FontForge writes
+    // charstrings before it looks for flexes again).
+    scs.iter_mut().for_each(load_flex);
     scs
 }
 
@@ -1879,7 +1883,44 @@ fn is_flex_smooth(ss: &Ss, p: usize) -> bool {
 }
 
 /// _SplineCharIsFlexible: marks flex points, returns the deepest flex.
+/// Each glyph's flex flags as the last PostScript output left them, by
+/// font and glyph. FontForge keeps `flexx`/`flexy` on its SplinePoints,
+/// and the flex test reads the previous point's flags before it has
+/// looked at it again, so one output's flags shape the next.
+static FLEX_STATE: std::sync::Mutex<Option<HashMap<(String, String), (bool, Vec<Vec<(bool, bool)>>)>>> = std::sync::Mutex::new(None);
+
+thread_local! {
+    /// The font `build` last read, naming its flex state.
+    static FONT_KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+fn flex_key(sc: &Sc) -> (String, String) {
+    (FONT_KEY.with(|k| k.borrow().clone()), sc.name.clone())
+}
+
+fn load_flex(sc: &mut Sc) {
+    let key = flex_key(sc);
+    let state = FLEX_STATE.lock().unwrap();
+    let Some((any, saved)) = state.as_ref().and_then(|m| m.get(&key)) else { return };
+    if saved.len() != sc.splines.len() || saved.iter().zip(&sc.splines).any(|(f, s)| f.len() != s.pts.len()) {
+        return;
+    }
+    sc.anyflexes = *any;
+    sc.splines.iter_mut().zip(saved).for_each(|(s, f)| s.pts.iter_mut().zip(f).for_each(|(p, &(x, y))| (p.flexx, p.flexy) = (x, y)));
+}
+
+fn store_flex(sc: &Sc) {
+    let key = flex_key(sc);
+    let flags = sc.splines.iter().map(|s| s.pts.iter().map(|p| (p.flexx, p.flexy)).collect()).collect();
+    FLEX_STATE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, (sc.anyflexes, flags));
+}
+
 fn char_is_flexible(sc: &mut Sc, blueshift: i32) -> i32 {
+    load_flex(sc);
+    char_is_flexible_inner(sc, blueshift)
+}
+
+fn char_is_flexible_inner(sc: &mut Sc, blueshift: i32) -> i32 {
     let mut max = 0;
     let bs = blueshift as f64;
     for ss in sc.splines.iter_mut() {
@@ -1934,7 +1975,10 @@ fn char_is_flexible(sc: &mut Sc, blueshift: i32) -> i32 {
 /// value FontForge writes as BlueShift when the font has none.
 pub(crate) fn font_is_flexible(scs: &mut [Sc], private: &[(String, String)], noflex: bool) -> i32 {
     if noflex {
-        scs.iter_mut().for_each(|sc| sc.splines.iter_mut().for_each(|s| s.pts.iter_mut().for_each(|p| (p.flexx, p.flexy) = (false, false))));
+        scs.iter_mut().for_each(|sc| {
+            sc.splines.iter_mut().for_each(|s| s.pts.iter_mut().for_each(|p| (p.flexx, p.flexy) = (false, false)));
+            store_flex(sc);
+        });
         return 0;
     }
     let get = |k: &str| private.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
@@ -1958,6 +2002,7 @@ pub(crate) fn font_is_flexible(scs: &mut [Sc], private: &[(String, String)], nof
             break;
         }
     }
+    scs.iter().for_each(store_flex);
     max
 }
 
