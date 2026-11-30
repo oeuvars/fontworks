@@ -5293,28 +5293,65 @@ fn lib_flag(g: &crate::font::Glyph, key: &str) -> bool {
     g.lib.get(&format!("{}{key}", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_boolean) == Some(true)
 }
 
-/// `SplineFontAutoHint` before PostScript output: every glyph changed
-/// since it was last hinted and not hinted by hand gets new hints. The
-/// glyphs it hinted.
-pub(crate) fn autohint_font(font: &Font, scs: &mut [Sc]) -> Vec<bool> {
+/// Which glyphs to autohint.
+pub(crate) enum Which<'a> {
+    /// `SplineFontAutoHint`: those changed since last hinted, not manual.
+    Changed,
+    /// `FVAutoHint`: the selected glyphs worth outputting.
+    Selected(&'a [bool]),
+    /// `SplineCharAutoHint` on one glyph.
+    One(usize),
+}
+
+/// FontForge's autohinter on `which` glyphs: their new stems go into
+/// `scs`, then their hint masks. The glyphs it hinted.
+pub(crate) fn autohint(font: &Font, scs: &mut [Sc], which: Which) -> Vec<bool> {
     let none = vec![false; font.glyphs.len()];
-    if crate::order2::is_quadratic_font(font) {
-        return none;
-    }
     let changed: Vec<bool> = font.glyphs.iter().map(|g| lib_flag(g, "changedsincelasthinted")).collect();
     let manual: Vec<bool> = font.glyphs.iter().map(|g| lib_flag(g, "manualHints")).collect();
-    if !changed.iter().zip(&manual).any(|(c, m)| *c && !*m) {
-        return none;
-    }
-    let bd = quick_blues(font);
-    let ticked = changed.iter().zip(&manual).map(|(c, m)| !*c || *m).collect();
-    let mut st = HintState { changed, manual, ticked, hinted: none };
-    for i in 0..scs.len().min(font.glyphs.len()) {
-        if st.changed[i] && !st.manual[i] {
-            sfsc_autohint(font, scs, &mut st, &bd, i);
+    let n = scs.len().min(font.glyphs.len());
+    match which {
+        Which::Changed => {
+            if crate::order2::is_quadratic_font(font) || !changed.iter().zip(&manual).any(|(c, m)| *c && !*m) {
+                return none;
+            }
+            let bd = quick_blues(font);
+            let ticked = changed.iter().zip(&manual).map(|(c, m)| !*c || *m).collect();
+            let mut st = HintState { changed, manual, ticked, hinted: none };
+            for i in 0..n {
+                if st.changed[i] && !st.manual[i] {
+                    sfsc_autohint(font, scs, &mut st, &bd, i);
+                }
+            }
+            st.hinted
+        }
+        Which::Selected(sel) => {
+            let bd = quick_blues(font);
+            let pick: Vec<bool> = (0..font.glyphs.len()).map(|i| i < n && sel.get(i).copied().unwrap_or(false) && scs[i].worth).collect();
+            let ticked = pick.iter().map(|p| !*p).collect();
+            let mut st = HintState { changed, manual, ticked, hinted: none };
+            for i in 0..n {
+                if pick[i] {
+                    st.manual[i] = false;
+                    sfsc_autohint(font, scs, &mut st, &bd, i);
+                }
+            }
+            st.hinted
+        }
+        Which::One(i) => {
+            // With no blue data GlyphDataBuild runs QuickBlues itself.
+            let bd = quick_blues(font);
+            let ticked = vec![false; font.glyphs.len()];
+            let mut st = HintState { changed, manual, ticked, hinted: none };
+            full_autohint(font, scs, &mut st, &bd, i);
+            st.hinted
         }
     }
-    st.hinted
+}
+
+/// `SplineFontAutoHint` before PostScript output.
+pub(crate) fn autohint_font(font: &Font, scs: &mut [Sc]) -> Vec<bool> {
+    autohint(font, scs, Which::Changed)
 }
 
 impl GlyphData {

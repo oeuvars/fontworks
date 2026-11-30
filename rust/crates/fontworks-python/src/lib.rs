@@ -1019,11 +1019,11 @@ impl PyGlyph {
     }
     #[getter]
     fn hhints(&self) -> PyResult<Vec<(f64, f64)>> {
-        self.with(|f, i| f.glyphs[i].stems.h.iter().map(|(a, w)| hint_py(*a, *w)).collect())
+        self.with(|f, i| fontworks_core::splinesave::glyph_hint_tuples(&f.glyphs[i]).0)
     }
     #[getter]
     fn vhints(&self) -> PyResult<Vec<(f64, f64)>> {
-        self.with(|f, i| f.glyphs[i].stems.v.iter().map(|(a, w)| hint_py(*a, *w)).collect())
+        self.with(|f, i| fontworks_core::splinesave::glyph_hint_tuples(&f.glyphs[i]).1)
     }
     #[setter]
     fn set_hhints(&self, h: Vec<(f64, f64)>) -> PyResult<()> {
@@ -1150,11 +1150,10 @@ impl PyGlyph {
     fn canonicalStart(&self) -> PyResult<()> {
         self.edit(|_, g, q| fontworks_core::splineutil::canonical_start(g, q))
     }
-    fn autoHint(&self) -> PyResult<()> {
-        self.with(|f, i| {
-            let outline = f.outline(i);
-            f.glyphs[i].stems = fontworks_core::pshints::autohint(&outline, f.metrics.units_per_em);
-        })
+    /// PyFFGlyph_autoHint: SplineCharAutoHint, returning the glyph.
+    fn autoHint(slf: Bound<'_, Self>) -> PyResult<Bound<'_, Self>> {
+        slf.borrow().with(|f, i| fontworks_core::splinesave::autohint_glyph(f, i))?;
+        Ok(slf)
     }
     fn autoTrace(&self) -> PyResult<()> {
         let r = self.with(|f, i| {
@@ -1921,13 +1920,11 @@ impl PyFont {
     fn correctDirection(&self) {
         self.each_selected(|f, g, _| fontworks_core::ops::ff_correct_direction_unlinking(f, g));
     }
+    /// FVAutoHint: the selected glyphs worth outputting.
     fn autoHint(&self) {
         let mut s = self.f.lock().unwrap();
-        let upm = s.font.metrics.units_per_em;
-        (0..s.font.glyphs.len()).for_each(|i| {
-            let o = s.font.outline(i);
-            s.font.glyphs[i].stems = fontworks_core::pshints::autohint(&o, upm);
-        });
+        let sel = s.selected.clone();
+        fontworks_core::splinesave::autohint_selected(&mut s.font, &sel);
     }
     fn autoInstr(&self) -> PyResult<()> {
         let mut s = self.f.lock().unwrap();

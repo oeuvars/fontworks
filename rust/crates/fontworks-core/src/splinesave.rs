@@ -407,6 +407,14 @@ pub(crate) fn glyph_stem_lists(g: &Glyph) -> (Vec<Stem>, Vec<Stem>) {
     (h, v)
 }
 
+/// The stem lists as Python's `glyph.hhints`/`vhints` give them
+/// (PyFF_Glyph_get_hints): a ghost is its edge and a negative width.
+pub fn glyph_hint_tuples(g: &Glyph) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
+    let (h, v) = glyph_stem_lists(g);
+    let t = |l: Vec<Stem>| l.into_iter().map(|s| if s.ghost && s.width > 0.0 { (s.start + s.width, -s.width) } else { (s.start, s.width) }).collect();
+    (t(h), t(v))
+}
+
 /// A glyph's counter masks as SFDDumpHintMask writes them.
 pub(crate) fn glyph_counter_masks(g: &Glyph) -> Vec<String> {
     glyph_hints(g).2.iter().map(mask_hex).collect()
@@ -538,9 +546,24 @@ pub(crate) fn build_hinted(font: &Font) -> Vec<Sc> {
 /// instances) and counter masks, and is no longer changed since hinted.
 /// Hint masks are not kept; output figures them again from the stems.
 pub fn autohint_before_output(font: &mut Font) {
+    autohint_into(font, crate::splineutil::stemdb::Which::Changed);
+}
+
+/// `FVAutoHint` (font.autoHint(), native AutoHint()): the selected glyphs
+/// worth outputting, and the referenced glyphs they need.
+pub fn autohint_selected(font: &mut Font, selected: &[bool]) {
+    autohint_into(font, crate::splineutil::stemdb::Which::Selected(selected));
+}
+
+/// `SplineCharAutoHint` (glyph.autoHint()).
+pub fn autohint_glyph(font: &mut Font, index: usize) {
+    autohint_into(font, crate::splineutil::stemdb::Which::One(index));
+}
+
+fn autohint_into(font: &mut Font, which: crate::splineutil::stemdb::Which) {
     use plist::Value;
     let mut scs = build(font);
-    let hinted = crate::splineutil::stemdb::autohint_font(font, &mut scs);
+    let hinted = crate::splineutil::stemdb::autohint(font, &mut scs, which);
     for (i, sc) in scs.iter().enumerate().take(font.glyphs.len()) {
         if !hinted[i] {
             continue;

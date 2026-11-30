@@ -1852,7 +1852,15 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
 
         // ---- hints and instructions ----
-        "AutoHint" | "SubstitutionPoints" | "AutoCounter" | "bSubstitutionPoints" | "bAutoCounter" => {
+        "AutoHint" => {
+            // FVAutoHint: the selected glyphs worth outputting.
+            let open = session.font()?;
+            let mut sel = vec![false; open.font.glyphs.len()];
+            selected(open).into_iter().for_each(|i| sel[i] = true);
+            crate::splinesave::autohint_selected(&mut open.font, &sel);
+            Ok(Value::Void)
+        }
+        "SubstitutionPoints" | "AutoCounter" | "bSubstitutionPoints" | "bAutoCounter" => {
             let open = session.font()?;
             let upm = open.font.info.units_per_em;
             for i in selected(open) {
