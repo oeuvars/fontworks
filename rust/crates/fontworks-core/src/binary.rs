@@ -406,6 +406,16 @@ fn load_with(path: &Path, data: Vec<u8>, subset: bool) -> Result<Font, LoadError
         });
         crate::lookups::sync(&mut font);
     }
+    // GX variations (`fvar`/`gvar`/`avar`/`cvar`), as FontForge's own
+    // Multiple Master, before a collection face's unread glyphs are
+    // dropped: `readttfvariations`'s gvar indexes the full font.
+    let mm = match &font.source {
+        Source::Binary { data } => crate::ttfvar::read(&font, data),
+        _ => None,
+    };
+    if let Some(mm) = mm {
+        font.mm = Some(Box::new(mm));
+    }
     if let Some(used) = present {
         drop_unread(&mut font, used);
     }

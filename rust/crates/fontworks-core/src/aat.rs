@@ -79,18 +79,18 @@ fn tag_u32(t: &str) -> u32 {
 
 /// A file read the way FontForge reads it: big-endian values, -1 once the
 /// end is passed (`getushort`, `getlong`).
-struct Cur<'a> {
-    d: &'a [u8],
-    pos: i64,
-    eof: bool,
+pub(crate) struct Cur<'a> {
+    pub(crate) d: &'a [u8],
+    pub(crate) pos: i64,
+    pub(crate) eof: bool,
 }
 
 impl Cur<'_> {
-    fn seek(&mut self, pos: i64) {
+    pub(crate) fn seek(&mut self, pos: i64) {
         self.pos = pos;
         self.eof = false;
     }
-    fn byte(&mut self) -> i64 {
+    pub(crate) fn byte(&mut self) -> i64 {
         let v = match usize::try_from(self.pos).ok().and_then(|p| self.d.get(p)) {
             Some(b) => i64::from(*b),
             None => {
@@ -101,12 +101,12 @@ impl Cur<'_> {
         self.pos += 1;
         v
     }
-    fn u16(&mut self) -> i64 {
+    pub(crate) fn u16(&mut self) -> i64 {
         let (a, b) = (self.byte(), self.byte());
         if b < 0 { -1 } else { (a << 8) | b }
     }
     /// `getlong`: a signed 32-bit value.
-    fn u32(&mut self) -> i64 {
+    pub(crate) fn u32(&mut self) -> i64 {
         let v = [self.byte(), self.byte(), self.byte(), self.byte()];
         if v[3] < 0 { -1 } else { i64::from((((v[0] as u32) << 24) | ((v[1] as u32) << 16) | ((v[2] as u32) << 8) | v[3] as u32) as i32) }
     }
@@ -129,17 +129,25 @@ fn mem32(d: &[u8], off: i64) -> u32 {
 }
 
 /// A Mac string in a `name` record (`MacStrToUtf8`), up to its first NUL.
-fn mac_string(bytes: &[u8], enc: i64) -> String {
+pub(crate) fn mac_string(bytes: &[u8], enc: i64) -> String {
     let bytes = bytes.split(|b| *b == 0).next().unwrap_or_default();
-    let codec = match enc {
+    codec_for(enc).decode_without_bom_handling(bytes).0.into_owned()
+}
+
+/// The reverse of [`mac_string`], for writing a Mac name record back out.
+pub(crate) fn mac_encode(s: &str, enc: u16) -> Vec<u8> {
+    codec_for(i64::from(enc)).encode(s).0.into_owned()
+}
+
+fn codec_for(enc: i64) -> &'static encoding_rs::Encoding {
+    match enc {
         1 => encoding_rs::SHIFT_JIS,
         2 => encoding_rs::BIG5,
         3 => encoding_rs::EUC_KR,
         25 => encoding_rs::GBK,
         7 => encoding_rs::X_MAC_CYRILLIC,
         _ => encoding_rs::MACINTOSH,
-    };
-    codec.decode_without_bom_handling(bytes).0.into_owned()
+    }
 }
 
 /// A font's own Apple feature (`MacFeat`): names as (Mac language, text)
@@ -1567,7 +1575,7 @@ struct Lig {
 }
 
 /// The sfnt's tables: offset and length by tag.
-fn table_directory(data: &[u8]) -> HashMap<[u8; 4], (i64, i64)> {
+pub(crate) fn table_directory(data: &[u8]) -> HashMap<[u8; 4], (i64, i64)> {
     let num = data.get(4..6).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]) as usize);
     (0..num)
         .filter_map(|i| {

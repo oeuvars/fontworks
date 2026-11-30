@@ -8,6 +8,24 @@ use crate::family::{Axis, Family, Master};
 use crate::font::{Font, Glyph};
 use crate::outline::{Contour, Point, PointType};
 
+/// One `name` table string FontForge keeps raw (`struct macname`): Mac
+/// platform/encoding and language, undecoded bytes as a lossless string
+/// (every byte round-trips since `enc`/`lang` say how to read it back).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacName {
+    pub enc: u16,
+    pub lang: u16,
+    pub name: String,
+}
+
+/// A GX named instance (`fvar`'s instance records): design coordinates and
+/// its Mac names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedInstance {
+    pub coords: Vec<f64>,
+    pub names: Vec<MacName>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Mm {
     /// Axes in blend space (minimum 0, maximum 1), each with its design map
@@ -16,6 +34,71 @@ pub struct Mm {
     pub masters: Vec<Font>,
     /// The blend coordinates the font is drawn at.
     pub blend: Vec<f64>,
+    /// GX variations (`fvar`/`gvar`/`avar`/`cvar`) read as Multiple Master,
+    /// as opposed to a PostScript or SFD Multiple Master font.
+    pub apple: bool,
+    /// Each axis's Mac names (`fvar`'s axis name ID), parallel to
+    /// `family.axes`.
+    pub axis_names: Vec<Vec<MacName>>,
+    pub named_instances: Vec<NamedInstance>,
+}
+
+/// `PickNameFromMacName`: the current locale's name, else
+/// `FindEnglishNameInMacName`'s English one, else the first.
+pub fn pick_mac_name(names: &[MacName]) -> Option<String> {
+    names.iter().find(|n| n.lang == 0).or_else(|| names.first()).map(|n| n.name.clone())
+}
+
+/// `MMAxisAbrev`: the two-letter short name of a standard axis, else the
+/// axis's own name.
+pub fn axis_abbrev(name: &str) -> &str {
+    match name {
+        "Weight" => "wt",
+        "Width" => "wd",
+        "OpticalSize" => "op",
+        "Slant" => "sl",
+        _ => name,
+    }
+}
+
+impl Mm {
+    /// `_MMMakeFontname`/`MMMakeMasterFontname`: the PostScript name and
+    /// full name FontForge gives a master or named instance at blend
+    /// coordinates `normalized`, for a font whose family name is `base`
+    /// (`mm->normal->familyname`).
+    pub fn make_fontname(&self, base: &str, normalized: &[f64]) -> (String, String) {
+        let named = self.apple.then(|| {
+            self.named_instances.iter().find(|ni| normalized.iter().enumerate().all(|(j, &n)| {
+                let a = &self.family.axes[j];
+                let want = if n == -1.0 { a.minimum } else if n == 1.0 { a.maximum } else { a.default };
+                (n == -1.0 || n == 0.0 || n == 1.0) && (ni.coords[j] - want).abs() < 1e-4
+            }))
+        }).flatten();
+        let (full, hyphen_at) = match named.and_then(|ni| pick_mac_name(&ni.names)) {
+            Some(styles) => (format!("{base} {styles}"), Some(base.len())),
+            None => {
+                let mut s = format!("{base}_");
+                self.family.axes.iter().enumerate().for_each(|(i, a)| {
+                    let design = self.blend_to_design(i, normalized.get(i).copied().unwrap_or(0.0));
+                    if self.apple {
+                        s.push_str(&format!(" {design:.1}{}", axis_abbrev(&a.name)));
+                    } else {
+                        s.push_str(&format!(" {}{}", design.round() as i64, axis_abbrev(&a.name)));
+                    }
+                });
+                if s.ends_with(' ') {
+                    s.pop();
+                }
+                (s, None)
+            }
+        };
+        let postscript: String = full
+            .chars()
+            .enumerate()
+            .filter_map(|(i, c)| if Some(i) == hyphen_at { Some('-') } else if c == ' ' { None } else { Some(c) })
+            .collect();
+        (postscript, full)
+    }
 }
 
 impl Mm {
@@ -184,14 +267,22 @@ pub fn from_type1(font: &Font, data: &[u8]) -> Option<Mm> {
         .collect();
     let mut default = vec![Fixed::ZERO; axes.len()];
     mm.default_blend(&mut default);
-    Some(Mm { family: Family { path: font.path.with_extension("designspace"), axes, masters: family_masters, instances: Vec::new() }, masters, blend: default.iter().map(|b| b.to_f64()).collect() })
+    let n = axes.len();
+    Some(Mm {
+        family: Family { path: font.path.with_extension("designspace"), axes, masters: family_masters, instances: Vec::new() },
+        masters,
+        blend: default.iter().map(|b| b.to_f64()).collect(),
+        apple: false,
+        axis_names: vec![Vec::new(); n],
+        named_instances: Vec::new(),
+    })
 }
 
 /// The masters of an MM SFD file, with the blend its default sits at.
 pub fn from_sfd(path: &std::path::Path) -> Option<Mm> {
-    let (family, masters) = crate::sfd::load_mm(path).ok()??;
+    let (family, masters, apple, axis_names, named_instances) = crate::sfd::load_mm(path).ok()??;
     let blend = family.axes.iter().map(|a| family.instances.first().and_then(|i| i.location.get(&a.name).copied()).unwrap_or(0.0)).collect();
-    Some(Mm { family, masters, blend })
+    Some(Mm { family, masters, blend, apple, axis_names, named_instances })
 }
 
 #[cfg(test)]

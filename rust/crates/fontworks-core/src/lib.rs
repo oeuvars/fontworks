@@ -75,6 +75,7 @@ pub mod svgfont;
 pub mod winfonts;
 pub mod tables;
 pub mod texfonts;
+pub mod ttfvar;
 mod type1;
 pub mod parsepfa;
 mod ufo;

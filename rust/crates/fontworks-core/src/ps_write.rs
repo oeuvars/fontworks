@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn multiple_master_blends_like_the_masters() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/fonts/CaslonMM.sfd");
-        let (family, masters) = crate::sfd::load_mm(std::path::Path::new(path)).unwrap().unwrap();
+        let (family, masters, _, _, _) = crate::sfd::load_mm(std::path::Path::new(path)).unwrap().unwrap();
         // The family's own masters and axis map build it too.
         let from_family = MultipleMaster::from_family(&family, &masters).unwrap();
         assert_eq!((from_family.positions.len(), from_family.weights.iter().sum::<f64>().round()), (masters.len(), 1.0));

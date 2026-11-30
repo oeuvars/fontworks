@@ -286,11 +286,71 @@ fn sub_parts<'a>(text: &'a str, marker: &str) -> Option<(Vec<&'a str>, Vec<Strin
     Some((lines[..start].to_vec(), parts))
 }
 
+/// `MacName: enc lang len "text"`, one per Mac name record FontForge keeps
+/// on an axis or a named instance.
+fn parse_mac_name_line(line: &str) -> Option<crate::mm::MacName> {
+    let rest = line.strip_prefix("MacName:")?.trim_start();
+    let (nums, body) = rest.split_once('"')?;
+    let mut n = nums.split_whitespace();
+    let enc: u16 = n.next()?.parse().ok()?;
+    let lang: u16 = n.next()?.parse().ok()?;
+    let len: usize = n.next()?.parse().ok()?;
+    let bytes = octal_unquote(body, len);
+    Some(crate::mm::MacName { enc, lang, name: crate::aat::mac_string(&bytes, enc as i64) })
+}
+
+/// Groups `header`'s `MacName:` lines under each line starting with
+/// `anchor_prefix`, in file order (`SFDDumpMacName` always writes them
+/// right after the line they belong to).
+fn mac_names_after(header: &[&str], anchor_prefix: &str) -> Vec<Vec<crate::mm::MacName>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < header.len() {
+        if header[i].starts_with(anchor_prefix) {
+            let mut j = i + 1;
+            while j < header.len() && header[j].starts_with("MacName:") {
+                j += 1;
+            }
+            out.push(header[i + 1..j].iter().filter_map(|l| parse_mac_name_line(l)).collect());
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Reverses `SFDDumpMacName`'s octal escaping (`\ooo` for control, `>=0x7f`,
+/// `\\` and `"`) for exactly `len` raw bytes.
+fn octal_unquote(s: &str, len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut chars = s.chars();
+    while out.len() < len {
+        match chars.next() {
+            Some('\\') => {
+                let oct: String = (0..3).filter_map(|_| chars.next()).collect();
+                out.push(u8::from_str_radix(&oct, 8).unwrap_or(0));
+            }
+            Some(c) => out.push(c as u8),
+            None => break,
+        }
+    }
+    out
+}
+
+/// `SFDDumpMacName`'s octal escaping of raw bytes.
+pub(crate) fn octal_quote(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| if b < b' ' || b >= 0x7f || b == b'\\' || b == b'"' { format!("\\{b:03o}") } else { (b as char).to_string() }).collect()
+}
+
 /// Opens a FontForge Multiple Master `.sfd` as a family: one font per
 /// master, axes from `MMAxis` and `MMAxisMap`, and the blended default as
 /// an instance. Returns `None` for an ordinary SFD. Masters save as UFOs
 /// named after their FontName, beside a designspace named after the file.
-pub fn load_mm(path: &Path) -> Result<Option<(crate::family::Family, Vec<Font>)>, LoadError> {
+/// Also returns whether the file is Apple/GX Multiple Master (`MMCounts`'
+/// third number) and the axis and named instance Mac names.
+#[allow(clippy::type_complexity)]
+pub fn load_mm(path: &Path) -> Result<Option<(crate::family::Family, Vec<Font>, bool, Vec<Vec<crate::mm::MacName>>, Vec<crate::mm::NamedInstance>)>, LoadError> {
     use crate::family::{Axis, Family, Instance, Master};
     let text = read_text(path)?;
     let Some((header, parts)) = mm_parts(&text) else { return Ok(None) };
@@ -301,6 +361,7 @@ pub fn load_mm(path: &Path) -> Result<Option<(crate::family::Family, Vec<Font>)>
     if n_masters == 0 || parts.len() < n_masters {
         return Err(LoadError::Io(std::io::Error::other("the Multiple Master file lists fewer fonts than masters")));
     }
+    let apple = counts.get(2).copied().unwrap_or(0.0) != 0.0;
     let names: Vec<String> = field("MMAxis:").split_whitespace().map(str::to_string).collect();
     let positions = numbers(field("MMPositions:"));
     let weights = numbers(field("MMWeights:"));
@@ -316,11 +377,20 @@ pub fn load_mm(path: &Path) -> Result<Option<(crate::family::Family, Vec<Font>)>
                 })
         })
         .collect();
+    let axis_names = mac_names_after(&header, "MMAxisMap:");
+    let inst_names = mac_names_after(&header, "MMNamedInstance:");
+    let named_instances: Vec<crate::mm::NamedInstance> = header
+        .iter()
+        .filter_map(|l| l.strip_prefix("MMNamedInstance:"))
+        .zip(inst_names)
+        .map(|(l, names)| crate::mm::NamedInstance { coords: l.split_whitespace().skip(1).filter_map(|t| t.parse::<f64>().ok()).collect(), names })
+        .collect();
     let tag = |name: &str| match name {
         "Weight" => "wght".to_string(),
         "Width" => "wdth".to_string(),
         "OpticalSize" => "opsz".to_string(),
         "Slant" => "slnt".to_string(),
+        n if apple => n.chars().chain(std::iter::repeat(' ')).take(4).collect(),
         n => n.to_lowercase().chars().chain(std::iter::repeat(' ')).take(4).collect(),
     };
     let axes: Vec<Axis> = (0..n_axes)
@@ -356,7 +426,7 @@ pub fn load_mm(path: &Path) -> Result<Option<(crate::family::Family, Vec<Font>)>
         .into_iter()
         .collect();
     let stem = path.file_stem().map_or("Family".into(), |s| s.to_string_lossy().into_owned());
-    Ok(Some((Family { path: dir.join(format!("{stem}.designspace")), axes, masters, instances }, fonts)))
+    Ok(Some((Family { path: dir.join(format!("{stem}.designspace")), axes, masters, instances }, fonts, apple, axis_names, named_instances)))
 }
 
 /// A font from an SFD header alone: what FontForge's fields give when read
@@ -1442,7 +1512,8 @@ mod tests {
     #[test]
     fn multiple_master_files_open_as_a_family() {
         let path = Path::new(DIR).join("CaslonMM.sfd");
-        let (family, fonts) = load_mm(&path).unwrap().expect("CaslonMM is a Multiple Master");
+        let (family, fonts, apple, _, _) = load_mm(&path).unwrap().expect("CaslonMM is a Multiple Master");
+        assert!(!apple);
         assert_eq!(fonts.len(), 2);
         assert_eq!(family.axes[0].tag, "wght");
         assert_eq!((family.axes[0].minimum, family.axes[0].maximum), (0.0, 1.0));
@@ -1551,6 +1622,64 @@ fn renumbered_on_load(text: &str, block: &[&str]) -> bool {
 /// OpenType lookups with their glyph entries, kerning pairs (`Kerns2`) and
 /// kerning classes (`KernClass2`). The reader above reads it back.
 pub fn write(font: &Font) -> String {
+    match &font.mm {
+        Some(mm) => write_mm(font, mm),
+        None => write_single(font),
+    }
+}
+
+/// `%g`, as FontForge prints reals.
+fn real_g(v: f64) -> String {
+    if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
+}
+
+/// `SFDDump`/`SFD_MMDump`: the MM header (`MMCounts` through the named
+/// instances' Mac names), `BeginMMFonts: N max`, each master's body (its
+/// own `SFD_Dump`, without a repeated `SplineFontDB:` line) and the
+/// blended default (`mm->normal`) last, then `EndMMFonts`.
+fn write_mm(font: &Font, mm: &crate::mm::Mm) -> String {
+    let axis_count = mm.family.axes.len();
+    let mut o = String::from("SplineFontDB: 3.0\n");
+    o += &format!("MMCounts: {} {axis_count} {} {}\n", mm.masters.len(), mm.apple as u8, mm.named_instances.len());
+    o += "MMAxis:";
+    mm.family.axes.iter().for_each(|a| o += &format!(" {}", a.name));
+    o += "\n";
+    o += "MMPositions:";
+    mm.family.masters.iter().for_each(|m| mm.family.axes.iter().for_each(|a| o += &format!(" {}", real_g(m.location.get(&a.name).copied().unwrap_or(0.0)))));
+    o += "\n";
+    let weights = mm.weights(&mm.blend);
+    o += "MMWeights:";
+    (0..mm.masters.len()).for_each(|i| o += &format!(" {}", real_g(if mm.apple { 0.0 } else { weights.get(i).copied().unwrap_or(0.0) })));
+    o += "\n";
+    mm.family.axes.iter().enumerate().for_each(|(i, a)| {
+        o += &format!("MMAxisMap: {i} {}", a.map.len());
+        a.map.iter().for_each(|(design, blend)| o += &format!(" {}=>{}", real_g(*blend), real_g(*design)));
+        o += "\n";
+        mm.axis_names.get(i).into_iter().flatten().for_each(|n| o += &dump_mac_name(n));
+    });
+    mm.named_instances.iter().enumerate().for_each(|(i, ni)| {
+        o += &format!("MMNamedInstance: {i} ");
+        ni.coords.iter().for_each(|c| o += &format!(" {}", real_g(*c)));
+        o += "\n";
+        ni.names.iter().for_each(|n| o += &dump_mac_name(n));
+    });
+    let max = mm.masters.iter().map(|f| f.glyphs.len()).max().unwrap_or(0);
+    o += &format!("BeginMMFonts: {} {max}\n", mm.masters.len() + 1);
+    mm.masters.iter().chain(std::iter::once(font)).for_each(|f| {
+        let body = write_single(f);
+        o += body.strip_prefix("SplineFontDB: 3.0\n").unwrap_or(&body);
+    });
+    o += "EndMMFonts\n";
+    o
+}
+
+/// `SFDDumpMacName`.
+fn dump_mac_name(n: &crate::mm::MacName) -> String {
+    let bytes = crate::aat::mac_encode(&n.name, n.enc);
+    format!("MacName: {} {} {} \"{}\"\n", n.enc, n.lang, bytes.len(), octal_quote(&bytes))
+}
+
+fn write_single(font: &Font) -> String {
     let i = &font.info;
     let quadratic = font.glyphs.iter().any(crate::edit::is_quadratic);
     // The shortest decimal that reads back to the same value.
