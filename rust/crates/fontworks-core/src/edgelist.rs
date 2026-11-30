@@ -260,6 +260,39 @@ fn ei_find_edges(sp: &Splines, mag: f64, ss: Ss) -> Eis {
     el
 }
 
+/// `ELFindEdges` over a layer's contours: the bounds start at the first
+/// contour's first point; only closed contours add edges, and each one's
+/// edges are linked into their own ring.
+fn ei_find_edges_sets(sp: &Splines, sets: &[Ss]) -> Eis {
+    let mut el = Eis::default();
+    let Some(head) = sets.first() else { return el };
+    let seed = sp.p[head.first].me;
+    el.coordmin = [seed.x, seed.y];
+    el.coordmax = el.coordmin;
+    for ss in sets {
+        let Some(prev) = sp.p[ss.first].prev else { continue };
+        if sp.s[prev].from == ss.first {
+            continue;
+        }
+        let mut first: Option<Sid> = None;
+        let mut spline = sp.p[ss.first].next;
+        while let Some(s) = spline {
+            if Some(s) == first {
+                break;
+            }
+            ei_add_spline(sp, 1.0, &mut el, s);
+            first.get_or_insert(s);
+            spline = sp.p[sp.s[s].to].next;
+        }
+        if let (Some(f), Some(l)) = (el.splinefirst, el.splinelast) {
+            el.ei[l].splinenext = Some(f);
+        }
+        el.splinelast = None;
+        el.splinefirst = None;
+    }
+    el
+}
+
 /// `IsBiggerSlope`, major fixed at the y axis.
 fn is_bigger_slope(sp: &Splines, mag: f64, el: &Eis, test: usize, base: usize) -> bool {
     let t_ei = &el.ei[test];
@@ -316,7 +349,8 @@ fn ei_order(sp: &Splines, mag: f64, el: &mut Eis) {
     el.cnt = (high - el.low) as usize + 1;
     el.ordered = vec![None; el.cnt];
     el.ends = vec![false; el.cnt];
-    for idx in 0..el.ei.len() {
+    // EIAddEdge prepends to `el->edges`, so the newest edge comes first.
+    for idx in (0..el.ei.len()).rev() {
         let maxpos = ((el.ei[idx].coordmax[1].ceil() - el.low) as i64).clamp(0, el.cnt as i64 - 1) as usize;
         el.ends[maxpos] = true;
         let pos = ((el.ei[idx].coordmin[1].floor() - el.low) as i64).clamp(0, el.cnt as i64 - 1) as usize;
@@ -1152,6 +1186,44 @@ impl Splines {
             depth += 1;
         }
         -1
+    }
+
+    /// effects.c `OrientEdges`: per spline, whether it is a right edge
+    /// (where the winding count returns to zero going right along a scan
+    /// line). Empty when the splines are unreasonably big.
+    pub(super) fn orient_edges(&self, sets: &[Ss]) -> Vec<bool> {
+        let mut right = vec![false; self.s.len()];
+        let mut el = ei_find_edges_sets(self, sets);
+        if el.coordmax[1] - el.coordmin[1] > 1.0e6 {
+            eprint!("Warning: Unreasonably big splines. They will be ignored.\n");
+            return right;
+        }
+        ei_order(self, 1.0, &mut el);
+        let mut active: Option<usize> = None;
+        let mut waschange = false;
+        for i in 0..el.cnt {
+            let (na, change) = ei_active_edges_refigure(self, 1.0, &mut el, active, i);
+            active = na;
+            if waschange || change || el.ends[i] || el.ordered[i].is_some() || (i != el.cnt - 1 && (el.ends[i + 1] || el.ordered[i + 1].is_some())) {
+                waschange = change;
+                continue;
+            }
+            waschange = change;
+            let mut winding = 0i32;
+            let mut apt = active;
+            while let Some(a) = apt {
+                if ei_skip_extremum(&el, a, i as f64 + el.low) {
+                    apt = el.ei[el.ei[a].aenext.unwrap()].aenext;
+                    continue;
+                }
+                winding += if el.ei[a].up { 1 } else { -1 };
+                if winding == 0 {
+                    right[el.ei[a].spline] = true;
+                }
+                apt = el.ei[a].aenext;
+            }
+        }
+        right
     }
 
     /// `SplineSetsCorrect` on some of the arena's live sets: the

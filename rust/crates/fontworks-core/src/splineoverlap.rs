@@ -540,7 +540,7 @@ impl Splines {
     }
 
     /// `SplinesIntersect`.
-    fn splines_intersect(&self, s1: Sid, s2: Sid) -> Crossings {
+    pub(super) fn splines_intersect(&self, s1: Sid, s2: Sid) -> Crossings {
         let mut out = Crossings { found: 0, pts: [Bp::default(); 9], t1s: [-1.0; 10], t2s: [-1.0; 10] };
         let (a, b) = (&self.s[s1], &self.s[s2]);
         if s1 == s2 && !a.knownlinear && !a.isquadratic {

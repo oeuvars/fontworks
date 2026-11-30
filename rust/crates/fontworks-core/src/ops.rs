@@ -151,13 +151,10 @@ pub fn inline_effect(g: &mut Glyph, gap: f64, width: f64, quadratic: bool) -> Re
     Ok(())
 }
 
-/// A drop shadow offset by `(dx, dy)`, merged with the glyph.
-pub fn shadow(g: &mut Glyph, dx: f64, dy: f64, quadratic: bool) -> Result<(), String> {
-    let mut copy = g.clone();
-    transform(&mut copy, [1.0, 0.0, 0.0, 1.0, dx, dy]);
-    g.contours.extend(copy.contours);
-    remove_overlap(g, quadratic)?;
-    g.advance += dx.max(0.0);
+/// FontForge's Shadow effect (FVShadow), or Wireframe: `angle` in
+/// radians, the outline width and the shadow length in units.
+pub fn shadow(g: &mut Glyph, angle: f64, outline_width: f64, shadow_length: f64, wireframe: bool, quadratic: bool) -> Result<(), String> {
+    crate::splineutil::effects::shadow(g, angle, outline_width, shadow_length, wireframe, quadratic);
     Ok(())
 }
 
@@ -741,9 +738,9 @@ mod tests {
         inline_effect(&mut i, 30.0, 10.0, false).unwrap();
         assert_eq!(i.contours.len(), 3, "inline cuts a ring inside the shape");
         let mut s = bar();
-        shadow(&mut s, 30.0, -30.0, false).unwrap();
+        shadow(&mut s, -std::f64::consts::FRAC_PI_4, 0.0, 30.0, false, false).unwrap();
         assert_eq!(s.contours.len(), 1);
-        assert_eq!(s.advance, 330.0);
+        assert_eq!(s.advance, 321.0, "FontForge adds |cos 45°|·30, truncated");
         let mut sc = bar();
         scaled_form(&mut sc, 0.75, 80.0, 0.0, false).unwrap();
         assert!((width(&sc) - (150.0 + 20.0)).abs() < 2.0, "{}", width(&sc));

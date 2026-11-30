@@ -80,6 +80,21 @@ impl Contour {
         self.points.first().is_none_or(|p| p.typ != PointType::Move)
     }
 
+    /// [`path`](Self::path) starting where FontForge's spline set does: a
+    /// closed contour at its first on-curve point.
+    pub fn path_ff(&self) -> Vec<PathEl> {
+        match self.points.iter().position(Point::on_curve) {
+            Some(i) if self.is_closed() && i + 1 < self.points.len() => {
+                let mut pts = self.points.clone();
+                // Rotate so the first on-curve point is the last one: path()
+                // starts a closed contour at its last on-curve point.
+                pts.rotate_left(i + 1);
+                Contour { points: pts }.path()
+            }
+            _ => self.path(),
+        }
+    }
+
     /// Converts UFO points to path elements. A closed contour is cyclic: it
     /// is rotated so it starts on an on-curve point and trailing control
     /// points wrap to the front. A closed contour made only of control points

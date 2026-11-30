@@ -1683,7 +1683,8 @@ fn write_single(font: &Font) -> String {
     let i = &font.info;
     let quadratic = font.glyphs.iter().any(crate::edit::is_quadratic);
     // The shortest decimal that reads back to the same value.
-    let fmt = |v: f64| if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") };
+    // %g, which keeps the sign of a negative zero.
+    let fmt = |v: f64| if v == 0.0 && v.is_sign_negative() { "-0".to_string() } else if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") };
     let ps = if i.postscript_name.is_empty() { format!("{}-{}", i.family, i.style).replace(' ', "") } else { i.postscript_name.clone() };
     let mut o = String::from("SplineFontDB: 3.0\n");
     let text = |k: &str| crate::fontinfo::get(font, k).and_then(|v| v.as_string().map(str::to_string));
@@ -1947,13 +1948,13 @@ fn write_single(font: &Font) -> String {
         o += "LayerCount: 2\n";
         if !g.background.is_empty() {
             o += "Back\nSplineSet\n";
-            o += &spline(&g.background.iter().flat_map(|c| c.path()).collect::<Vec<_>>());
+            o += &spline(&g.background.iter().flat_map(|c| c.path_ff()).collect::<Vec<_>>());
             o += "EndSplineSet\n";
         }
         o += "Fore\n";
         if !g.contours.is_empty() {
             o += "SplineSet\n";
-            o += &spline(&g.contours.iter().flat_map(|c| c.path()).collect::<Vec<_>>());
+            o += &spline(&g.contours.iter().flat_map(|c| c.path_ff()).collect::<Vec<_>>());
             o += "EndSplineSet\n";
         }
         let selected = gattr("refselected").and_then(plist::Value::as_array).cloned().unwrap_or_default();

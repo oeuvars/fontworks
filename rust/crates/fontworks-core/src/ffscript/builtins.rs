@@ -1494,8 +1494,11 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             })
         }
         "Shadow" | "Wireframe" => {
-            let (angle, w) = (n(arg(0), -45.0).to_radians(), n(arg(2), 20.0));
-            each(session, move |_, g, q| crate::ops::shadow(g, (w * angle.cos()).abs() as f64, -(w * angle.sin()).abs() as f64, q))
+            // bShadow/bWireframe: Wireframe divides by 360, not 180.
+            let wire = name == "Wireframe";
+            let angle = n(arg(0), 0.0) * std::f64::consts::PI / if wire { 360.0 } else { 180.0 };
+            let (ow, len) = (n(arg(1), 0.0), n(arg(2), 0.0));
+            each(session, move |_, g, q| crate::ops::shadow(g, angle, ow, len, wire, q))
         }
         "RemoveOverlap" | "OverlapIntersect" | "FindIntersections" => {
             use crate::splineutil::splineoverlap::{overlap, Overlap};

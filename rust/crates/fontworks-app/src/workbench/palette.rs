@@ -617,7 +617,8 @@ impl Workbench {
                 Err(_) => need_number(self),
             },
             ArgKind::Shadow => match number {
-                Ok(n) => glyph_op(self, cx, &|g, q| ops::shadow(g, n, -n, q)),
+                // The Shadow dialog's defaults: light at -45°, outline width 10.
+                Ok(n) => glyph_op(self, cx, &|g, q| ops::shadow(g, 45f64.to_radians() - std::f64::consts::FRAC_PI_2, 10.0, n, false, q)),
                 Err(_) => need_number(self),
             },
             ArgKind::Height => match number {

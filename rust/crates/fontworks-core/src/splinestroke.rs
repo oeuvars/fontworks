@@ -909,7 +909,7 @@ impl Splines {
 
     // ------------------------------------------------- spline set tools
 
-    fn new_point(&mut self, b: Bp) -> Pid {
+    pub(super) fn new_point(&mut self, b: Bp) -> Pid {
         self.p.push(Sp::create(b));
         self.p.len() - 1
     }
@@ -922,7 +922,7 @@ impl Splines {
     }
 
     /// SplinePointListCopy of one contour.
-    fn copy_set(&mut self, ss: Ss) -> Ss {
+    pub(super) fn copy_set(&mut self, ss: Ss) -> Ss {
         let first = self.p.len();
         let mut map: Vec<(Pid, Pid)> = Vec::new();
         let mut sp = ss.first;
@@ -954,7 +954,7 @@ impl Splines {
         Ss { first, last: find(&map, ss.last) }
     }
 
-    fn set_points(&self, ss: Ss) -> Vec<Pid> {
+    pub(super) fn set_points(&self, ss: Ss) -> Vec<Pid> {
         let mut out = Vec::new();
         let mut sp = ss.first;
         loop {
@@ -968,7 +968,7 @@ impl Splines {
         out
     }
 
-    fn set_splines(&self, ss: Ss) -> Vec<Sid> {
+    pub(super) fn set_splines(&self, ss: Ss) -> Vec<Sid> {
         let mut out = Vec::new();
         let mut s = self.p[ss.first].next;
         while let Some(sid) = s {
@@ -1075,7 +1075,7 @@ impl Splines {
 
     /// Runs `f` with `sets` as the only contours, returning the contours
     /// it leaves; the arena's own contour list is restored.
-    fn with_sets(&mut self, sets: Vec<Ss>, f: impl FnOnce(&mut Splines)) -> Vec<Ss> {
+    pub(super) fn with_sets(&mut self, sets: Vec<Ss>, f: impl FnOnce(&mut Splines)) -> Vec<Ss> {
         let saved = std::mem::replace(&mut self.sets, sets.into_iter().map(Some).collect());
         f(self);
         let out = std::mem::replace(&mut self.sets, saved);
@@ -2601,7 +2601,7 @@ impl Splines {
     }
 
     /// SplineSetStroke: the stroke of `srcs`, which stay as they are.
-    fn stroke_sets(&mut self, srcs: Vec<Ss>, si: &StrokeInfo, order2: bool) -> Vec<Ss> {
+    pub(super) fn stroke_sets(&mut self, srcs: Vec<Ss>, si: &StrokeInfo, order2: bool) -> Vec<Ss> {
         let mut smpl = super::Simplify { flags: super::sf::FORCE_LINES | super::sf::MERGE_LINES | super::sf::SMOOTH_CURVES | super::sf::SET_START_TO_EXTREMUM, err: 0.25, tan_bounds: 0.1, linefixup: 0.005, linelenmax: 0.0 };
         let mr = if si.height != 0.0 { si.height / 2.0 } else { si.width / 2.0 };
         let ratio_al = match si.al {

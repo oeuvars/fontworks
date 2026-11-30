@@ -29,6 +29,8 @@ pub(crate) mod stemdb;
 pub mod nonlineartrans;
 #[path = "splinestroke.rs"]
 pub mod splinestroke;
+#[path = "effects.rs"]
+pub mod effects;
 #[path = "edgelist.rs"]
 mod edgelist;
 
