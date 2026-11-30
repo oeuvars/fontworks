@@ -27,6 +27,8 @@ pub mod splineoverlap;
 pub(crate) mod stemdb;
 #[path = "nonlineartrans.rs"]
 pub mod nonlineartrans;
+#[path = "splinestroke.rs"]
+pub mod splinestroke;
 
 /// Glyph lib key: per foreground contour, FontForge's type for each point
 /// (0 curve, 1 corner, 2 tangent, 3 hv curve, -1 for control points), as
@@ -152,6 +154,8 @@ struct Ss {
 #[derive(Clone, Copy, Debug, Default)]
 struct FitPoint {
     p: Bp,
+    /// The unit tangent there, where the generator knows it.
+    ut: Bp,
     t: f64,
 }
 
@@ -824,7 +828,7 @@ impl Splines {
         let mut fp = Vec::with_capacity(pcnt + 1);
         if len == 0.0 {
             // Integer division in the C: every t is 0 but the last.
-            (0..=pcnt).for_each(|i| fp.push(FitPoint { p: self.p[from].me, t: (i / pcnt) as f64 }));
+            (0..=pcnt).for_each(|i| fp.push(FitPoint { p: self.p[from].me, t: (i / pcnt) as f64, ..Default::default() }));
         } else {
             let mut lbase = 0.0;
             let mut np = self.nto(from);
@@ -834,7 +838,7 @@ impl Splines {
                 let slen = self.len_approx(s);
                 (0..cnts[k]).for_each(|j| {
                     let t = j as f64 / cnts[k] as f64;
-                    fp.push(FitPoint { t: t.mul_add(slen, lbase) / len, p: self.eval(s, t) });
+                    fp.push(FitPoint { t: t.mul_add(slen, lbase) / len, p: self.eval(s, t), ..Default::default() });
                 });
                 lbase += slen;
                 if np == to {

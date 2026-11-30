@@ -1368,8 +1368,116 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             })
         }
         "ExpandStroke" => {
-            let w = n(arg(0), 20.0) as f64;
-            each(session, move |_, g, q| crate::ops::expand_stroke(g, w, q))
+            use crate::splineutil::splinestroke::{get_convex, ArcLimit, Cap, Join, Rmov, StrokeInfo, StrokeType};
+            // Indices as bExpandStroke counts them, the name being 0.
+            let argc = a.len() + 1;
+            if argc < 2 || (argc > 7 && argc != 11) {
+                return Err("Wrong number of arguments".into());
+            }
+            let num = |i: usize| match &a[i - 1] {
+                Value::Int(v) => Ok(*v as f64),
+                Value::Real(v) => Ok(*v),
+                _ => Err::<f64, String>("Bad argument type".into()),
+            };
+            let int = |i: usize| match &a[i - 1] {
+                Value::Int(v) => Ok(*v),
+                _ => Err::<i64, String>("Bad argument type".into()),
+            };
+            for i in 1..argc {
+                num(i)?;
+            }
+            let join_cap = |si: &mut StrokeInfo, ci: usize, ji: usize| -> Result<(), String> {
+                let (ci, ji) = (int(ci)?, int(ji)?);
+                const CAPS: [Cap; 5] = [Cap::Butt, Cap::Round, Cap::Square, Cap::Nib, Cap::Inherited];
+                const JOINS: [Join; 7] = [Join::Miter, Join::Round, Join::Bevel, Join::Nib, Join::MiterClip, Join::Arcs, Join::Inherited];
+                if (0..=4).contains(&ci) {
+                    si.cap = CAPS[ci as usize];
+                }
+                if si.cap == Cap::Square {
+                    si.cap = Cap::Butt;
+                    si.extendcap = 0.5;
+                }
+                if (0..=6).contains(&ji) {
+                    si.join = JOINS[ji as usize];
+                }
+                Ok(())
+            };
+            let flags = |si: &mut StrokeInfo, fi: usize| -> Result<(), String> {
+                let f = int(fi)?;
+                si.removeinternal = f & 1 != 0;
+                si.removeexternal = f & 2 != 0;
+                si.rmov = if f & 4 != 0 { Rmov::Contour } else if f & 8 != 0 { Rmov::None } else { Rmov::Layer };
+                si.simplify = f & 16 == 0;
+                si.extrema = f & 32 == 0;
+                si.jlrelative = f & 64 == 0;
+                si.ecrelative = f & 128 == 0;
+                si.al = if f & 256 != 0 { ArcLimit::Svg2 } else if f & 512 != 0 { ArcLimit::Ratio } else { ArcLimit::Auto };
+                Ok(())
+            };
+            let mut si = StrokeInfo { width: num(if argc == 11 { 2 } else { 1 })?, ..Default::default() };
+            si.height = si.width;
+            si.stroke_type = StrokeType::Round;
+            match argc {
+                2 => {
+                    si.join = Join::Round;
+                    si.cap = Cap::Butt;
+                }
+                4 => join_cap(&mut si, 2, 3)?,
+                6 => {
+                    join_cap(&mut si, 2, 3)?;
+                    if int(4).ok() != Some(0) {
+                        return Err("If 5 arguments are given, the fourth must be zero".into());
+                    }
+                    flags(&mut si, 5)?;
+                }
+                5 | 7 => {
+                    si.stroke_type = StrokeType::Calligraphic;
+                    si.penangle = std::f64::consts::PI * num(2)? / 180.0;
+                    si.height = si.width * num(3)? / num(4)?;
+                    if argc == 7 {
+                        if int(5).ok() != Some(0) {
+                            return Err("If 6 arguments are given, the fifth must be zero".into());
+                        }
+                        flags(&mut si, 6)?;
+                    }
+                }
+                _ => {
+                    let i = int(1)?;
+                    si.stroke_type = match i {
+                        0 => StrokeType::Round,
+                        1 => StrokeType::Calligraphic,
+                        2 => StrokeType::Nib,
+                        _ => return Err("Unrecognized stroke type".into()),
+                    };
+                    if si.stroke_type == StrokeType::Nib {
+                        let slot = int(2)?;
+                        si.nib = if slot == 0 { get_convex() } else { None };
+                        if si.nib.is_none() {
+                            return Err("Convex nib unknown or not defined".into());
+                        }
+                    } else {
+                        si.height = num(3)?;
+                    }
+                    si.penangle = std::f64::consts::PI * num(4)? / 180.0;
+                    let rok = si.stroke_type == StrokeType::Round && (si.width == si.height || si.height == 0.0);
+                    let _ = rok;
+                    join_cap(&mut si, 5, 6)?;
+                    if num(7)? > 0.0 {
+                        si.joinlimit = num(7)?;
+                    }
+                    if num(8)? >= 0.0 {
+                        si.extendcap = num(8)?;
+                    }
+                    if num(9)? > 0.0 {
+                        si.accuracy_target = num(9)?;
+                    }
+                    flags(&mut si, 10)?;
+                }
+            }
+            each(session, move |_, g, q| {
+                crate::splineutil::splinestroke::stroke_glyph(g, &si, q);
+                Ok(())
+            })
         }
         "Inline" => {
             let (w, gap) = (n(arg(0), 10.0) as f64, n(arg(1), 20.0) as f64);

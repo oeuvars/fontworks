@@ -330,80 +330,291 @@ impl PyFont {
     }
     #[pyo3(signature = (*args, **kw))]
     fn stroke(&self, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
-        let (nib, opts) = stroke_args(args, kw)?;
-        let out = std::cell::RefCell::new(Ok(()));
-        self.each_selected(|_, g, q| {
-            if let Err(e) = fontworks_core::ops::stroke_nib(g, &nib, &opts, q) {
-                *out.borrow_mut() = Err(err(e));
-            }
-        });
-        out.into_inner()
+        let si = stroke_args(args, kw)?;
+        self.each_selected(|_, g, q| fontworks_core::splineutil::splinestroke::stroke_glyph(g, &si, q));
+        Ok(())
     }
 }
 
-/// FontForge's stroke arguments: the nib type, its sizes (or a contour
-/// for polygonal and convex nibs), then optional cap and join, with the
-/// keyword options.
-pub(crate) fn stroke_args(args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<(fontworks_core::ops::Nib, fontworks_core::ops::StrokeOptions)> {
-    use fontworks_core::ops::{Nib, StrokeCap, StrokeJoin, StrokeOptions};
+/// Stroke_Parse: FontForge's stroke arguments as a StrokeInfo.
+pub(crate) fn stroke_args(args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<fontworks_core::splineutil::splinestroke::StrokeInfo> {
+    use fontworks_core::splineutil::splinestroke::{nib_check, ArcLimit, Cap, Join, Rmov, StrokeInfo, StrokeType};
+    use pyo3::exceptions::PyTypeError;
+    if args.len() == 0 {
+        return Err(PyTypeError::new_err("Expected a name of a pen type"));
+    }
     let kind: String = args.get_item(0)?.extract()?;
-    let get = |k: &str| kw.and_then(|d| d.get_item(k).ok().flatten());
-    let num = |i: usize| args.get_item(i).ok().and_then(|a| a.extract::<f64>().ok());
-    let kwnum = |k: &str| get(k).and_then(|v| v.extract::<f64>().ok());
-    let angle_at = |i: usize| kwnum("angle").or_else(|| num(i)).unwrap_or(0.0);
-    let (nib, next) = match kind.as_str() {
-        "circular" => (Nib::Circular { width: num(1).ok_or_else(|| PyValueError::new_err("a circular stroke needs a width"))? }, 2),
-        "elliptical" | "eliptical" => {
-            let (w, m) = (num(1).unwrap_or(1.0), num(2).unwrap_or(1.0));
-            (Nib::Elliptical { width: w, minor: m, angle: angle_at(3) }, 4)
+    let mut si = StrokeInfo::default();
+    const OPT: [&str; 11] = ["removeinternal", "removeexternal", "extrema", "simplify", "accuracy", "joinlimit", "extendcap", "jlrelative", "ecrelative", "removeoverlap", "arcsclip"];
+    // PyArg_ParseTupleAndKeywords over `names` (positional or keyword,
+    // `required` of them needed), then the keyword-only options when
+    // `opts`. Codes: d number, s string, O object.
+    let parse = |names: &[(&str, char)], required: usize, opts: bool| -> Option<Vec<Option<Bound<'_, PyAny>>>> {
+        if args.len() > names.len() {
+            return None;
         }
-        "calligraphic" | "caligraphic" | "rectangular" | "square" => {
-            let (w, h) = (num(1).unwrap_or(1.0), num(2).unwrap_or(1.0));
-            let has_angle = num(3).is_some();
-            (Nib::Rectangular { width: w, height: h, angle: angle_at(3) }, if has_angle { 4 } else { 3 })
+        let mut vals: Vec<Option<Bound<'_, PyAny>>> = vec![None; names.len() + if opts { OPT.len() } else { 0 }];
+        for i in 0..args.len() {
+            vals[i] = Some(args.get_item(i).ok()?);
         }
-        "polygonal" | "convex" => {
-            let shape = args.get_item(1)?;
-            let pts: Vec<(f64, f64)> = match shape.extract::<PyRef<PyContour>>() {
-                Ok(c) => c.pts().iter().filter(|p| p.on_curve).map(|p| (p.x, p.y)).collect(),
-                Err(_) => shape.extract::<PyRef<PyLayer>>()?.items().iter().flat_map(|c| c.pts()).filter(|p| p.on_curve).map(|p| (p.x, p.y)).collect(),
+        if let Some(d) = kw {
+            for (k, v) in d.iter() {
+                let k: String = k.extract().ok()?;
+                if let Some(i) = names.iter().position(|(n, _)| *n == k) {
+                    if vals[i].is_some() {
+                        return None;
+                    }
+                    vals[i] = Some(v);
+                } else if let Some(i) = OPT.iter().position(|n| *n == k).filter(|_| opts) {
+                    vals[names.len() + i] = Some(v);
+                } else {
+                    return None;
+                }
+            }
+        }
+        if vals.iter().take(required).any(|v| v.is_none()) {
+            return None;
+        }
+        for (i, (_, code)) in names.iter().enumerate() {
+            let Some(v) = &vals[i] else { continue };
+            let ok = match code {
+                'd' => v.extract::<f64>().is_ok(),
+                's' => v.extract::<String>().is_ok(),
+                _ => true,
             };
-            let has_angle = num(2).is_some();
-            (Nib::Polygonal { points: pts, angle: angle_at(2) }, if has_angle { 3 } else { 2 })
+            if !ok {
+                return None;
+            }
         }
-        other => return Err(PyValueError::new_err(format!("Unknown stroke type {other}"))),
+        if opts {
+            for (i, n) in OPT.iter().enumerate() {
+                let Some(v) = &vals[names.len() + i] else { continue };
+                let ok = match *n {
+                    "accuracy" | "joinlimit" | "extendcap" => v.extract::<f64>().is_ok(),
+                    "removeoverlap" | "arcsclip" => v.extract::<String>().is_ok(),
+                    _ => true,
+                };
+                if !ok {
+                    return None;
+                }
+            }
+        }
+        Some(vals)
     };
-    let word = |i: usize| args.get_item(i).ok().and_then(|a| a.extract::<String>().ok());
-    let cap_name = get("cap").and_then(|v| v.extract::<String>().ok()).or_else(|| word(next));
-    let join_name = get("join").and_then(|v| v.extract::<String>().ok()).or_else(|| word(next + 1));
-    let cap = match cap_name.as_deref() {
-        Some("butt") => StrokeCap::Butt,
-        Some("round") => StrokeCap::Round,
-        Some("square") => StrokeCap::Square,
-        Some("nib") | None => StrokeCap::Nib,
-        Some(other) => return Err(PyValueError::new_err(format!("Unknown cap {other}"))),
+    let f = |v: &Option<Bound<'_, PyAny>>| v.as_ref().and_then(|v| v.extract::<f64>().ok());
+    let st = |v: &Option<Bound<'_, PyAny>>| v.as_ref().and_then(|v| v.extract::<String>().ok());
+    let (mut cap, mut join, mut rostring, mut acstring) = ("nib".to_string(), "nib".to_string(), "layer".to_string(), "auto".to_string());
+    let mut flagtuple: Option<Bound<'_, PyAny>> = None;
+    let mut nib: Option<Bound<'_, PyAny>> = None;
+    // The keyword options, where the new parameter set was used.
+    let apply_opts = |si: &mut StrokeInfo, v: &[Option<Bound<'_, PyAny>>], ro: &mut String, ac: &mut String| -> PyResult<()> {
+        let truth = |x: &Option<Bound<'_, PyAny>>, d: bool| x.as_ref().map_or(Ok(d), |x| x.is_truthy());
+        si.removeinternal = truth(&v[0], si.removeinternal)?;
+        si.removeexternal = truth(&v[1], si.removeexternal)?;
+        si.extrema = truth(&v[2], si.extrema)?;
+        si.simplify = truth(&v[3], si.simplify)?;
+        if let Some(x) = f(&v[4]) {
+            si.accuracy_target = x;
+        }
+        if let Some(x) = f(&v[5]) {
+            si.joinlimit = x;
+        }
+        if let Some(x) = f(&v[6]) {
+            si.extendcap = x;
+        }
+        si.jlrelative = truth(&v[7], si.jlrelative)?;
+        si.ecrelative = truth(&v[8], si.ecrelative)?;
+        if let Some(x) = st(&v[9]) {
+            *ro = x;
+        }
+        if let Some(x) = st(&v[10]) {
+            *ac = x;
+        }
+        Ok(())
     };
-    let join = match join_name.as_deref() {
-        Some("miter") => StrokeJoin::Miter,
-        Some("miterclip") => StrokeJoin::MiterClip,
-        Some("round") => StrokeJoin::Round,
-        Some("bevel") => StrokeJoin::Bevel,
-        Some("arcs") => StrokeJoin::Arcs,
-        Some("nib") | None => StrokeJoin::Nib,
-        Some(other) => return Err(PyValueError::new_err(format!("Unknown join {other}"))),
+    let wrong = |k: &str| PyTypeError::new_err(format!("Wrong parameter set for '{k}' nib type"));
+    match kind.as_str() {
+        "circular" => {
+            si.stroke_type = StrokeType::Round;
+            let names = [("type", 's'), ("width", 'd'), ("cap", 's'), ("join", 's'), ("angle", 'd')];
+            if let Some(v) = parse(&names, 2, true) {
+                si.width = f(&v[1]).unwrap_or(0.0);
+                if let Some(x) = st(&v[2]) {
+                    cap = x;
+                }
+                if let Some(x) = st(&v[3]) {
+                    join = x;
+                }
+                if let Some(x) = f(&v[4]) {
+                    si.penangle = x;
+                }
+                apply_opts(&mut si, &v[5..], &mut rostring, &mut acstring)?;
+            } else if let Some(v) = parse(&[("type", 's'), ("width", 'd'), ("cap", 's'), ("join", 's'), ("flags", 'O')], 2, false) {
+                si.width = f(&v[1]).unwrap_or(0.0);
+                if let Some(x) = st(&v[2]) {
+                    cap = x;
+                }
+                if let Some(x) = st(&v[3]) {
+                    join = x;
+                }
+                flagtuple = v[4].clone();
+            } else {
+                return Err(wrong("circular"));
+            }
+        }
+        "eliptical" | "elliptical" => {
+            si.stroke_type = StrokeType::Round;
+            let names = [("type", 's'), ("width", 'd'), ("minorwidth", 'd'), ("angle", 'd'), ("cap", 's'), ("join", 's')];
+            if let Some(v) = parse(&names, 3, true) {
+                si.width = f(&v[1]).unwrap_or(0.0);
+                si.height = f(&v[2]).unwrap_or(0.0);
+                if let Some(x) = f(&v[3]) {
+                    si.penangle = x;
+                }
+                if let Some(x) = st(&v[4]) {
+                    cap = x;
+                }
+                if let Some(x) = st(&v[5]) {
+                    join = x;
+                }
+                apply_opts(&mut si, &v[6..], &mut rostring, &mut acstring)?;
+            } else if let Some(v) = parse(&[("type", 's'), ("width", 'd'), ("minorwidth", 'd'), ("angle", 'd'), ("cap", 's'), ("join", 's'), ("flags", 'O')], 4, false) {
+                si.width = f(&v[1]).unwrap_or(0.0);
+                si.height = f(&v[2]).unwrap_or(0.0);
+                si.penangle = f(&v[3]).unwrap_or(0.0);
+                if let Some(x) = st(&v[4]) {
+                    cap = x;
+                }
+                if let Some(x) = st(&v[5]) {
+                    join = x;
+                }
+                flagtuple = v[6].clone();
+            } else {
+                return Err(wrong("elliptical"));
+            }
+        }
+        "calligraphic" | "rectangular" | "caligraphic" | "square" => {
+            si.stroke_type = StrokeType::Calligraphic;
+            let names = [("type", 's'), ("width", 'd'), ("height", 'd'), ("angle", 'd'), ("cap", 's'), ("join", 's')];
+            if let Some(v) = parse(&names, 3, true) {
+                si.width = f(&v[1]).unwrap_or(0.0);
+                si.height = f(&v[2]).unwrap_or(0.0);
+                if let Some(x) = f(&v[3]) {
+                    si.penangle = x;
+                }
+                if let Some(x) = st(&v[4]) {
+                    cap = x;
+                }
+                if let Some(x) = st(&v[5]) {
+                    join = x;
+                }
+                apply_opts(&mut si, &v[6..], &mut rostring, &mut acstring)?;
+            } else if let Some(v) = parse(&[("type", 's'), ("width", 'd'), ("height", 'd'), ("angle", 'd'), ("flags", 'O')], 4, false) {
+                si.width = f(&v[1]).unwrap_or(0.0);
+                si.height = f(&v[2]).unwrap_or(0.0);
+                si.penangle = f(&v[3]).unwrap_or(0.0);
+                flagtuple = v[4].clone();
+            } else {
+                return Err(wrong("calligraphic"));
+            }
+        }
+        "convex" | "poly" | "polygonal" => {
+            si.stroke_type = StrokeType::Nib;
+            let names = [("type", 's'), ("contour", 'O'), ("angle", 'd'), ("cap", 's'), ("join", 's')];
+            if let Some(v) = parse(&names, 2, true) {
+                nib = v[1].clone();
+                if let Some(x) = f(&v[2]) {
+                    si.penangle = x;
+                }
+                if let Some(x) = st(&v[3]) {
+                    cap = x;
+                }
+                if let Some(x) = st(&v[4]) {
+                    join = x;
+                }
+                apply_opts(&mut si, &v[5..], &mut rostring, &mut acstring)?;
+            } else if let Some(v) = parse(&[("type", 's'), ("contour", 'O'), ("flags", 'O')], 2, false) {
+                nib = v[1].clone();
+                flagtuple = v[2].clone();
+            } else {
+                return Err(wrong("convex"));
+            }
+        }
+        _ => return Err(PyTypeError::new_err("Unrecognized stroke type")),
+    }
+    if si.stroke_type == StrokeType::Nib {
+        let nib = nib.expect("a nib argument");
+        let contours: Vec<fontworks_core::Contour> = if let Ok(c) = nib.extract::<PyRef<PyContour>>() {
+            if c.points.is_empty() {
+                return Err(pyo3::exceptions::PyAttributeError::new_err("Empty Contour"));
+            }
+            vec![c.to_core()]
+        } else if let Ok(l) = nib.extract::<PyRef<PyLayer>>() {
+            if l.contours.is_empty() {
+                return Err(pyo3::exceptions::PyAttributeError::new_err("Empty Layer"));
+            }
+            l.to_core()
+        } else if let Ok(tok) = nib.extract::<String>() {
+            if !matches!(tok.as_str(), "default" | "freehand" | "ui") {
+                return Err(PyTypeError::new_err("Unrecognized convex nib context name"));
+            }
+            let got = if tok == "default" { fontworks_core::splineutil::splinestroke::get_convex() } else { None };
+            got.ok_or_else(|| PyTypeError::new_err("Nib context empty (never initialized?)"))?
+        } else {
+            return Err(PyTypeError::new_err("Second argument must be a (fontforge) Contour or Layer or a nib context identifier string"));
+        };
+        nib_check(&contours).map_err(|e| PyValueError::new_err(e.message()))?;
+        si.nib = Some(contours);
+    } else if si.width <= 0.0 || si.height < 0.0 {
+        return Err(PyValueError::new_err("Stroke dimensions must be positive"));
+    }
+    si.cap = match cap.as_str() {
+        "nib" => Cap::Nib,
+        "butt" => Cap::Butt,
+        "round" => Cap::Round,
+        "square" => {
+            if si.extendcap != 0.0 {
+                si.extendcap = 0.5;
+            }
+            Cap::Butt
+        }
+        other => return Err(PyValueError::new_err(format!("Unknown linecap type \"{other}\""))),
     };
-    let flag = |k: &str, d: bool| get(k).map_or(Ok(d), |v| v.is_truthy());
-    let overlap = get("removeoverlap").and_then(|v| v.extract::<String>().ok());
-    let opts = StrokeOptions {
-        cap,
-        join,
-        join_limit: kwnum("joinlimit").unwrap_or(20.0),
-        remove_internal: flag("removeinternal", false)?,
-        remove_external: flag("removeexternal", false)?,
-        remove_overlap: overlap.as_deref() != Some("none"),
-        extrema: flag("extrema", true)?,
-        simplify: flag("simplify", true)?,
-        accuracy: kwnum("accuracy").unwrap_or(0.25),
+    si.join = match join.as_str() {
+        "nib" => Join::Nib,
+        "miter" => Join::Miter,
+        "miterclip" => Join::MiterClip,
+        "round" => Join::Round,
+        "bevel" => Join::Bevel,
+        "arcs" => Join::Arcs,
+        other => return Err(PyValueError::new_err(format!("Unknown linejoin type \"{other}\""))),
     };
-    Ok((nib, opts))
+    si.rmov = match rostring.as_str() {
+        "layer" => Rmov::Layer,
+        "contour" => Rmov::Contour,
+        "none" => Rmov::None,
+        other => return Err(PyValueError::new_err(format!("Unknown removeoverlap type \"{other}\""))),
+    };
+    si.al = match acstring.as_str() {
+        "svg2" => ArcLimit::Svg2,
+        "ratio" => ArcLimit::Ratio,
+        "auto" => ArcLimit::Auto,
+        other => return Err(PyValueError::new_err(format!("Unknown arcsclip type \"{other}\""))),
+    };
+    if let Some(t) = flagtuple {
+        let mut flags = 0;
+        for x in t.try_iter()? {
+            let name: String = x?.extract()?;
+            flags |= match name.as_str() {
+                "removeinternal" => 1,
+                "removeexternal" => 2,
+                "cleanup" => 4,
+                other => return Err(PyValueError::new_err(format!("Unknown stroke flag \"{other}\""))),
+            };
+        }
+        si.removeinternal = flags & 1 != 0;
+        si.removeexternal = flags & 2 != 0;
+        si.simplify = flags & 4 != 0;
+    }
+    Ok(si)
 }

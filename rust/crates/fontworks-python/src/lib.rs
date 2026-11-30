@@ -250,10 +250,11 @@ impl PyPoint {
         }
         Ok(p)
     }
+    /// PyFF_TransformPoint: the result rounds to 1/1024.
     fn transform(&mut self, m: (f64, f64, f64, f64, f64, f64)) {
         let (x, y) = (self.x, self.y);
-        self.x = m.0 * x + m.2 * y + m.4;
-        self.y = m.1 * x + m.3 * y + m.5;
+        self.x = (1024.0 * (m.0 * x + m.2 * y + m.4)).round_ties_even() / 1024.0;
+        self.y = (1024.0 * (m.1 * x + m.3 * y + m.5)).round_ties_even() / 1024.0;
     }
     fn dup(&self) -> Self {
         self.clone()
@@ -828,12 +829,11 @@ impl PyLayer {
         Ok(())
     }
     #[pyo3(signature = (*args, **kw))]
-    fn stroke(&mut self, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
-        let (nib, opts) = api_more::stroke_args(args, kw)?;
-        self.check()?;
-        let mut out = Ok(());
-        self.with(|g, q| out = fontworks_core::ops::stroke_nib(g, &nib, &opts, q));
-        out.map_err(err)
+    fn stroke<'py>(slf: Bound<'py, Self>, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<Bound<'py, Self>> {
+        let si = api_more::stroke_args(args, kw)?;
+        slf.borrow().check()?;
+        slf.borrow_mut().with(|g, q| fontworks_core::splineutil::splinestroke::stroke_glyph(g, &si, q));
+        Ok(slf)
     }
     /// Converts every contour to quadratic or cubic splines; empty ones
     /// drop out, as FontForge rebuilds the layer from its splines.
@@ -1190,11 +1190,10 @@ impl PyGlyph {
         r.map_err(err)
     }
     #[pyo3(signature = (*args, **kw))]
-    fn stroke(&self, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
-        let (nib, opts) = api_more::stroke_args(args, kw)?;
-        let mut out = Ok(());
-        self.edit(|_, g, q| out = fontworks_core::ops::stroke_nib(g, &nib, &opts, q))?;
-        out.map_err(err)
+    fn stroke<'py>(slf: Bound<'py, Self>, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<Bound<'py, Self>> {
+        let si = api_more::stroke_args(args, kw)?;
+        slf.borrow().edit(|_, g, q| fontworks_core::splineutil::splinestroke::stroke_glyph(g, &si, q))?;
+        Ok(slf)
     }
     #[pyo3(signature = (name = None))]
     fn unlinkRef(&self, name: Option<String>) -> PyResult<()> {

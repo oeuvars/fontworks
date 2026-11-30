@@ -627,7 +627,7 @@ impl Splines {
                     for (i, m) in mids.iter_mut().enumerate() {
                         let t = (i + 1) as f64 / 21.0;
                         let (x, y) = c.apply(xsp.at(t), ysp.at(t));
-                        *m = FitPoint { p: Bp::new(x, y), t };
+                        *m = FitPoint { p: Bp::new(x, y), t, ..Default::default() };
                     }
                     if self.s[old].order2 {
                         self.approx_points(last, next, &mids, false);

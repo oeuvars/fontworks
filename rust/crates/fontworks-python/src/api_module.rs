@@ -237,20 +237,16 @@ pub fn fonts(py: Python<'_>) -> PyResult<Py<PyAny>> {
 #[pyfunction]
 #[pyo3(signature = (n = 0))]
 pub fn unitShape(n: i64) -> PyContour {
-    let mut c = PyContour { closed: true, ..Default::default() };
-    if n == 0 {
-        let k = 0.552_284_75;
-        let pts = [(1.0, 0.0), (1.0, k), (k, 1.0), (0.0, 1.0), (-k, 1.0), (-1.0, k), (-1.0, 0.0), (-1.0, -k), (-k, -1.0), (0.0, -1.0), (k, -1.0), (1.0, -k)];
-        c.points = PyContour::from_points(pts.iter().enumerate().map(|(i, p)| PyPoint::new(p.0, p.1, i % 3 == 0, 1, false)).collect(), true, false).points;
-        return c;
-    }
-    let sides = n.unsigned_abs().max(3) as usize;
-    let r = if n < 0 { 1.0 / (std::f64::consts::PI / sides as f64).cos() } else { 1.0 };
-    c.points = PyContour::from_points((0..sides).map(|i| {
-        let a = std::f64::consts::TAU * i as f64 / sides as f64;
-        PyPoint::new(r * a.cos(), r * a.sin(), true, 0, false)
-    }).collect(), true, false).points;
-    c
+    let c = fontworks_core::splineutil::splinestroke::unit_shape(n as i32);
+    let mut l = crate::PyLayer::from_core(&[c], false);
+    Python::attach(|py| {
+        let c = l.contours.remove(0).borrow(py).clone();
+        // SpOnCircle makes pt_curve points and nothing categorizes them.
+        if n == 0 {
+            c.points.iter().filter(|p| p.borrow(py).on_curve).for_each(|p| p.borrow_mut(py).kind = 1);
+        }
+        c
+    })
 }
 
 #[pyfunction]
@@ -293,15 +289,31 @@ fn nib_token(tok: &str) -> PyResult<String> {
 #[pyfunction]
 #[pyo3(signature = (tok = "default"))]
 pub fn getConvexNib(py: Python<'_>, tok: &str) -> PyResult<Py<PyAny>> {
-    let k = format!("nib.{}", nib_token(tok)?);
-    Ok(hook(&k).unwrap_or_else(|| py.None()))
+    let tok = nib_token(tok)?;
+    let got = if tok == "default" { fontworks_core::splineutil::splinestroke::get_convex() } else { None };
+    match got {
+        Some(c) => Ok(Py::new(py, crate::PyLayer::from_core(&c, false))?.into_any()),
+        None => Ok(py.None()),
+    }
 }
 
 #[pyfunction]
 #[pyo3(signature = (nib, tok = "default"))]
-pub fn setConvexNib(nib: Py<PyAny>, tok: &str) -> PyResult<bool> {
-    set_hook(&format!("nib.{}", nib_token(tok)?), Some(nib));
-    Ok(true)
+pub fn setConvexNib(nib: &Bound<'_, PyAny>, tok: &str) -> PyResult<()> {
+    let tok = nib_token(tok)?;
+    let contours = if let Ok(l) = nib.extract::<PyRef<crate::PyLayer>>() {
+        l.to_core()
+    } else if let Ok(c) = nib.extract::<PyRef<crate::PyContour>>() {
+        vec![c.to_core()]
+    } else {
+        return Err(pyo3::exceptions::PyTypeError::new_err("Argument must be a layer or a contour"));
+    };
+    fontworks_core::splineutil::splinestroke::nib_check(&contours).map_err(|e| pyo3::exceptions::PyValueError::new_err(e.message()))?;
+    if tok != "default" {
+        return Err(pyo3::exceptions::PyTypeError::new_err("No user interface"));
+    }
+    fontworks_core::splineutil::splinestroke::set_convex(contours);
+    Ok(())
 }
 
 fn no_ui() -> PyErr {

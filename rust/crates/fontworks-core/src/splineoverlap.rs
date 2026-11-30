@@ -3300,7 +3300,7 @@ impl Splines {
     }
 
     /// `SplineSetRemoveOverlap` on every set.
-    fn remove_overlap(&mut self, ot: Overlap) {
+    pub(super) fn remove_overlap(&mut self, ot: Overlap) {
         self.remove_tiny();
         for si in 0..self.sets.len() {
             if self.sets[si].is_some() {
