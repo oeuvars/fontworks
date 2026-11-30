@@ -57,7 +57,7 @@ fn set_layer_of(font: &Font, g: &mut Glyph, i: i64, c: Vec<Contour>) -> PyResult
         1 => g.contours = c,
         n => drop(g.layers.insert(layer_name(font, n).ok_or_else(|| PyIndexError::new_err("layer index out of range"))?, c)),
     }
-    g.edited = true;
+    g.mark_changed();
     Ok(())
 }
 
@@ -429,7 +429,7 @@ impl PyGlyph {
                     Some(x) => drop(g.lib.insert(key(k), x)),
                     None => drop(g.lib.remove(&key(k))),
                 }
-                g.edited = true;
+                g.mark_changed();
             })
         };
         let text = || -> PyResult<Option<Value>> { Ok(if v.is_none() { None } else { Some(Value::String(v.extract()?)) }) };
@@ -459,7 +459,7 @@ impl PyGlyph {
                     let g = &mut f.glyphs[i];
                     g.unicodes.truncate(1);
                     g.unicodes.extend(extra);
-                    g.edited = true;
+                    g.mark_changed();
                     f.reindex();
                 })?;
             }
@@ -559,7 +559,7 @@ impl PyGlyph {
                     let g = &mut f.glyphs[i];
                     g.anchors.retain(|a| !a.name.starts_with("caret_"));
                     xs.iter().enumerate().for_each(|(k, x)| g.anchors.push(fontworks_core::Anchor { name: format!("caret_{}", k + 1), x: *x, y: 0.0 }));
-                    g.edited = true;
+                    g.mark_changed();
                 })?;
             }
             "codepoint" | "layers" | "layerrefs" | "mathKern" | "script" | "validation_state" | "anchorPointsWithSel" => return Err(PyAttributeError::new_err(format!("{name} is read only"))),
@@ -735,7 +735,7 @@ impl PyGlyph {
             fontworks_core::ops::decompose(&snapshot, &mut only);
             g.contours.extend(only.contours);
             g.components = rest;
-            g.edited = true;
+            g.mark_changed();
         });
         Ok(())
     }
@@ -785,7 +785,7 @@ impl PyGlyph {
         let accent_name = a.name.clone();
         let g = &mut s.font.glyphs[base];
         g.components.push(fontworks_core::Component { base: accent_name, transform: [1.0, 0.0, 0.0, 1.0, dx.round(), dy.round()] });
-        g.edited = true;
+        g.mark_changed();
         Ok(())
     }
     /// Reads SVG, EPS/PS, GLIF or an image into the glyph: outlines go to
@@ -1234,7 +1234,7 @@ impl PyRefArray {
         }
         let i = s.font.index_of(&self.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
         s.font.glyphs[i].components = refs.into_iter().map(|(b, m)| fontworks_core::Component { base: b, transform: [m.0, m.1, m.2, m.3, m.4, m.5].map(|v| v as f64) }).collect();
-        s.font.glyphs[i].edited = true;
+        s.font.glyphs[i].mark_changed();
         Ok(())
     }
 }

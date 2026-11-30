@@ -216,7 +216,7 @@ mod tests {
         let mut font = georgia.clone();
         let i = font.index_of("o").unwrap();
         font.glyphs[i].image = Some(img.clone());
-        font.glyphs[i].edited = true;
+        font.glyphs[i].mark_changed();
         crate::save_ufo(&font, dir.join("I.ufo")).unwrap();
         assert_eq!(crate::open(dir.join("I.ufo")).unwrap().glyph("o").unwrap().image.as_ref(), Some(&img));
         let _ = std::fs::remove_dir_all(&dir);

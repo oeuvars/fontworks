@@ -321,7 +321,8 @@ impl PyFont {
             if let Some(b) = fontworks_core::ops::build_composite(&snapshot, n) {
                 let i = s.font.index_of(n).unwrap();
                 let g = &mut s.font.glyphs[i];
-                (g.contours, g.components, g.advance, g.edited) = (b.contours, b.components, b.advance, true);
+                (g.contours, g.components, g.advance) = (b.contours, b.components, b.advance);
+                    g.mark_changed();
             }
         });
     }

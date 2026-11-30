@@ -132,6 +132,13 @@ pub struct GlyphImage {
 pub const BACKGROUND: &str = "public.background";
 
 impl Glyph {
+    /// SCCharChangedUpdate: the glyph changed, and so changed since it
+    /// was last hinted (the next PostScript output hints it again).
+    pub fn mark_changed(&mut self) {
+        self.edited = true;
+        self.lib.insert(format!("{}changedsincelasthinted", crate::ufo::ATTR_PREFIX), plist::Value::Boolean(true));
+    }
+
     /// The outlines of a non-default layer, created empty when missing.
     pub fn layer_mut(&mut self, name: &str) -> &mut Vec<Contour> {
         if name == BACKGROUND { &mut self.background } else { self.layers.entry(name.to_string()).or_default() }
@@ -356,7 +363,7 @@ impl Font {
         }
         let i = self.index_of(old).ok_or_else(|| format!("no glyph named {old}"))?;
         self.glyphs[i].name = new.to_string();
-        self.glyphs[i].edited = true;
+        self.glyphs[i].mark_changed();
         self.glyphs.iter_mut().flat_map(|g| g.components.iter_mut()).filter(|c| c.base == old).for_each(|c| c.base = new.to_string());
         self.kerning.rename_glyph(old, new);
         self.vkerning.rename_glyph(old, new);
@@ -388,7 +395,7 @@ impl Font {
             g.components.retain(|c| c.base == name);
             crate::ops::decompose(self, &mut g);
             g.components = keep;
-            g.edited = true;
+            g.mark_changed();
             self.glyphs[u] = g;
         });
         self.glyphs.remove(i);

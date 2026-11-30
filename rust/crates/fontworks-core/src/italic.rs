@@ -145,7 +145,7 @@ pub fn italicize(font: &Font, angle: f64) -> (Vec<Glyph>, Info) {
                     c
                 })
                 .collect();
-            g.edited = true;
+            g.mark_changed();
             g
         })
         .collect();

@@ -1361,7 +1361,7 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
         g.lib.remove(IMPLIED);
         g.lib.remove(FLAT);
     }
-    g.edited = true;
+    g.mark_changed();
 }
 
 /// Whether the font's outlines are quadratic: as a conversion or

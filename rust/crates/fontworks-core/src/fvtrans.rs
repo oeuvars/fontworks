@@ -34,27 +34,6 @@ fn trans_contours(cs: &mut [crate::outline::Contour], t: &[f64; 6]) {
     cs.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| (p.x, p.y) = apply(t, p.x, p.y));
 }
 
-/// TransHints for one direction: ghosts keep their marker (negative width
-/// here), and a mirror moves the start to the other edge.
-fn trans_hints(list: &mut [(f64, f64)], mul: f64, off: f64, round: bool) {
-    list.iter_mut().for_each(|(at, w)| {
-        let ghost = *w < 0.0;
-        let (mut start, mut width) = (*at, (w.abs()));
-        start = start * mul + off;
-        width *= mul;
-        if round {
-            start = start.round();
-            width = width.round();
-        }
-        if mul < 0.0 {
-            start += width;
-            width = -width;
-        }
-        *at = start as f64;
-        *w = if ghost { -(width as f64) } else { width as f64 };
-    });
-}
-
 /// FVTrans for one glyph: `selected` says, per glyph, whether it is being
 /// transformed too, which decides how references to it move.
 pub fn trans_glyph(font: &mut Font, index: usize, t: [f64; 6], selected: &[bool], flags: Flags) {
@@ -103,19 +82,22 @@ pub fn trans_glyph(font: &mut Font, index: usize, t: [f64; 6], selected: &[bool]
         });
         if t[1] == 0.0 && t[2] == 0.0 {
             if t[0] == 1.0 && t[3] == 1.0 && t[5] == 0.0 && t[4] != 0.0 && alpha {
-                // SCSynchronizeLBearing: vertical stems and diagonals move.
-                g.stems.v.iter_mut().for_each(|(at, _)| *at = (*at + t[4]) as f64);
+                // SCSynchronizeLBearing: vertical stems, horizontal stems'
+                // instances and diagonals move (dependents below).
+                crate::splinesave::shift_hints_lbearing(g, t[4]);
                 shift_dhints(g, t[4]);
             } else {
-                trans_hints(&mut g.stems.h, t[3], t[5], flags.round);
-                trans_hints(&mut g.stems.v, t[0], t[4], flags.round);
+                crate::splinesave::edit_stem_lists(g, |h, v| {
+                    crate::splinesave::trans_hints(h, t[3], t[5], t[0], t[4], flags.round);
+                    crate::splinesave::trans_hints(v, t[0], t[4], t[3], t[5], flags.round);
+                });
                 trans_dhints(g, &t, flags.round);
             }
         }
         if flags.round {
             crate::ops::round(g);
         }
-        g.edited = true;
+        g.mark_changed();
     }
     let name = font.glyphs[index].name.clone();
     // SCSynchronizeWidth: glyphs built on a letter, with its old width and
@@ -124,6 +106,10 @@ pub fn trans_glyph(font: &mut Font, index: usize, t: [f64; 6], selected: &[bool]
     if alpha && old != new {
         let users: Vec<usize> = font.used_by(&name).into_iter().filter(|&u| font.glyphs[u].advance == old && !selected.get(u).copied().unwrap_or(false)).collect();
         users.into_iter().for_each(|u| font.glyphs[u].advance = new);
+    }
+    // SCSynchronizeLBearing's dependents, after their widths followed.
+    if t[1] == 0.0 && t[2] == 0.0 && t[0] == 1.0 && t[3] == 1.0 && t[5] == 0.0 && t[4] != 0.0 && alpha {
+        crate::autowidth::synchronize_lbearing(font, index, t[4], 0);
     }
     if let Some(m) = font.math.as_mut() {
         if let Some(v) = m.italics.get_mut(&name) {

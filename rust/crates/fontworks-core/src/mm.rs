@@ -83,7 +83,7 @@ impl Mm {
                     })
                 });
                 out.advance = all.iter().zip(&w).map(|(o, k)| o.advance * k).sum();
-                out.edited = true;
+                out.mark_changed();
                 Ok(out)
             })
             .collect()

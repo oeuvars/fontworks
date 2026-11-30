@@ -982,7 +982,7 @@ fn synchronize_width(font: &mut Font, index: usize, new: f64, old: f64, selected
         return;
     }
     g.advance = (new as i16) as f64;
-    g.edited = true;
+    g.mark_changed();
     if depth > 16 || !is_probably_base(g.unicode()) {
         return;
     }
@@ -1004,13 +1004,15 @@ fn moved(v: f64, off: f64) -> f64 {
 fn shift(g: &mut crate::font::Glyph, off: f64, keep: impl Fn(&str) -> bool) {
     g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| p.x = moved(p.x, off));
     g.components.iter_mut().filter(|c| keep(&c.base)).for_each(|c| c.transform[4] = (c.transform[4] as f64 + off) as f64);
-    g.stems.v.iter_mut().for_each(|s| s.0 = (s.0 as f64 + off) as f64);
+    // SCSynchronizeLBearing on the dependent moves its hints; the shift
+    // is not a change FontForge rehints for (no SCCharChangedUpdate).
+    crate::splinesave::shift_hints_lbearing(g, off);
     g.edited = true;
 }
 
 /// `SCSynchronizeLBearing` past the glyph itself: dependents of a base
 /// letter with its width move with it.
-fn synchronize_lbearing(font: &mut Font, index: usize, off: f64, depth: usize) {
+pub(crate) fn synchronize_lbearing(font: &mut Font, index: usize, off: f64, depth: usize) {
     let g = &font.glyphs[index];
     if depth > 16 || !is_probably_base(g.unicode()) {
         return;
@@ -1101,7 +1103,7 @@ fn figure_all_sidebearing(font: &mut Font, aw: &mut Aw, glyphs: &mut [AwGlyph], 
         let old = font.glyphs[index].advance as f64;
         if old != width as f64 {
             synchronize_width(font, index, width as f64, old, selected, 0);
-            font.glyphs[index].edited = true;
+            font.glyphs[index].mark_changed();
         }
     });
 }

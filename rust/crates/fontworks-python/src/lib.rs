@@ -857,7 +857,7 @@ impl PyGlyph {
             let snapshot = font.clone();
             let q = quadratic(font);
             f(&snapshot, &mut font.glyphs[i], q);
-            font.glyphs[i].edited = true;
+            font.glyphs[i].mark_changed();
             // A change makes an earlier validation stale (SCCharChangedUpdate).
             font.glyphs[i].lib.remove(&format!("{}validated", fontworks_core::ATTR_PREFIX));
         })
@@ -1376,7 +1376,7 @@ impl PyPen {
                 None => return,
             },
         }
-        font.glyphs[i].edited = true;
+        font.glyphs[i].mark_changed();
     }
 }
 
@@ -1478,7 +1478,7 @@ impl PyFont {
         let targets: Vec<usize> = (0..s.font.glyphs.len()).filter(|&i| !any || s.selected[i]).collect();
         targets.into_iter().for_each(|i| {
             op(&snapshot, &mut s.font.glyphs[i], q);
-            s.font.glyphs[i].edited = true;
+            s.font.glyphs[i].mark_changed();
         });
     }
 }
@@ -1626,7 +1626,7 @@ impl PyFont {
             g.advance *= k;
             g.height = g.height.map(|h| h * k);
             g.anchors.iter_mut().for_each(|a| (a.x, a.y) = (a.x * k, a.y * k));
-            g.edited = true;
+            g.mark_changed();
         });
         let mut info = s.font.info.clone();
         info.units_per_em = em as f64;

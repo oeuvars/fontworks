@@ -174,7 +174,7 @@ impl PyFont {
         let q = quadratic(&snapshot);
         for i in targets {
             op(&snapshot, &mut s.font.glyphs[i], q).map_err(err)?;
-            s.font.glyphs[i].edited = true;
+            s.font.glyphs[i].mark_changed();
         }
         Ok(())
     }
@@ -944,7 +944,7 @@ impl PyFont {
         let g = &mut s.font.glyphs[i];
         g.contours = contours;
         g.advance = a.advance + (b.advance - a.advance) * amount as f64;
-        g.edited = true;
+        g.mark_changed();
         Ok(PyGlyph { f: self.f.clone(), name: glyphname })
     }
     fn reencode(&self, encoding: String) {
@@ -1477,7 +1477,7 @@ impl PyFont {
             let g = &mut s.font.glyphs[i];
             g.contours.clear();
             g.components.clear();
-            g.edited = true;
+            g.mark_changed();
         });
     }
     fn copyReference(&self) {
@@ -1521,7 +1521,7 @@ impl PyFont {
                 let t = &mut s.font.glyphs[i];
                 t.contours.clear();
                 t.components = vec![fontworks_core::Component { base: o.name.clone(), transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }];
-                t.edited = true;
+                t.mark_changed();
             }
         });
     }
@@ -1622,7 +1622,7 @@ impl PyFont {
                 let mut keep: Vec<Contour> = g.contours.iter().enumerate().filter(|(i, _)| !hit.contains(i)).map(|(_, c)| c.clone()).collect();
                 keep.extend(rep.iter().map(|c| Contour { points: c.points.iter().map(|p| Point { x: p.x + dx, y: p.y + dy, ..*p }).collect() }));
                 g.contours = keep;
-                g.edited = true;
+                g.mark_changed();
                 count += 1;
                 if rep.is_empty() && pat.is_empty() {
                     break;
@@ -1778,7 +1778,7 @@ impl PyFont {
                 g.anchors = c.anchors.clone();
                 g.advance = c.advance;
             }
-            g.edited = true;
+            g.mark_changed();
         });
     }
     /// Runs an autowidth entry point on the font and selection. With a

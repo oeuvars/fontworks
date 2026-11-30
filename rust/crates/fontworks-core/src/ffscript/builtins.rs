@@ -41,7 +41,7 @@ fn each(session: &mut Session, op: impl Fn(&Font, &mut Glyph, bool) -> Result<()
     let snapshot = open.font.clone();
     for i in selected(open) {
         op(&snapshot, &mut open.font.glyphs[i], q)?;
-        open.font.glyphs[i].edited = true;
+        open.font.glyphs[i].mark_changed();
     }
     open.changed = true;
     Ok(Value::Void)
@@ -552,7 +552,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                     open.font.glyphs[i].image = Some(img);
                 }
             }
-            open.font.glyphs[i].edited = true;
+            open.font.glyphs[i].mark_changed();
             open.changed = true;
             Ok(Value::Void)
         }
@@ -708,7 +708,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                         g.components.extend(add.components);
                     }
                 }
-                g.edited = true;
+                g.mark_changed();
             });
             open.changed = true;
             Ok(Value::Void)
@@ -726,7 +726,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                         let ng = &mut open.font.glyphs[j];
                         ng.unicodes = vec![c];
                         ng.components = vec![crate::font::Component { base: g.name.clone(), transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }];
-                        ng.edited = true;
+                        ng.mark_changed();
                     }
                 }
                 open.font.glyphs[i].unicodes.truncate(1);
@@ -1173,13 +1173,13 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                         } else {
                             g.lib.insert(attr("comment"), plist::Value::String(c));
                         }
-                        g.edited = true;
+                        g.mark_changed();
                     }
                     "SetGlyphTeX" => {
                         let g = &mut open.font.glyphs[i];
                         g.lib.insert(attr("texheight"), plist::Value::Integer((n(arg(0), 0.0) as i64).into()));
                         g.lib.insert(attr("texdepth"), plist::Value::Integer((n(arg(1), 0.0) as i64).into()));
-                        g.edited = true;
+                        g.mark_changed();
                     }
                     _ => open.font.glyphs[i].edited = n(a.first(), 1.0) != 0.0,
                 }
@@ -1201,7 +1201,8 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                 });
                 if let Some(src) = by.and_then(|b| snapshot.glyph(&b).cloned()) {
                     let g = &mut open.font.glyphs[i];
-                    (g.contours, g.components, g.advance, g.edited) = (src.contours, src.components, src.advance, true);
+                    (g.contours, g.components, g.advance) = (src.contours, src.components, src.advance);
+                    g.mark_changed();
                 }
             }
             open.changed = true;
@@ -1784,7 +1785,8 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                 let built = if name == "BuildAccented" { crate::ops::build_accented(&snapshot, &gname) } else { crate::ops::build_composite(&snapshot, &gname) };
                 if let Some(b) = built {
                     let g = &mut open.font.glyphs[i];
-                    (g.contours, g.components, g.advance, g.edited) = (b.contours, b.components, b.advance, true);
+                    (g.contours, g.components, g.advance) = (b.contours, b.components, b.advance);
+                    g.mark_changed();
                 }
             }
             open.changed = true;
@@ -1810,7 +1812,7 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
                     g.contours.clear();
                     g.components = vec![crate::font::Component { base: snapshot.glyphs[j].name.clone(), transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] }];
                     g.advance = snapshot.glyphs[j].advance;
-                    g.edited = true;
+                    g.mark_changed();
                 }
             }
             open.changed = true;

@@ -415,6 +415,68 @@ pub fn glyph_hint_tuples(g: &Glyph) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
     (t(h), t(v))
 }
 
+/// Edits a glyph's stem lists as FontForge keeps them (order, ghosts,
+/// instances) and keeps the model's stems in step.
+pub fn edit_stem_lists(g: &mut Glyph, f: impl FnOnce(&mut Vec<Stem>, &mut Vec<Stem>)) {
+    use plist::Value;
+    let (mut h, mut v) = glyph_stem_lists(g);
+    f(&mut h, &mut v);
+    let key = format!("{}{STASH}", crate::ufo::ATTR_PREFIX);
+    let mut d = g.lib.get(&key).and_then(Value::as_dictionary).cloned().unwrap_or_default();
+    let stem_list = |l: &[Stem]| Value::Array(l.iter().map(|s| Value::Array(vec![Value::Real(s.start), Value::Real(s.width), Value::Boolean(s.ghost), Value::Array(s.r#where.iter().flat_map(|w| [Value::Real(w.0), Value::Real(w.1)]).collect())])).collect());
+    d.insert("h".into(), stem_list(&h));
+    d.insert("v".into(), stem_list(&v));
+    if !d.contains_key("shape") {
+        d.insert("shape".into(), Value::Array(g.contours.iter().map(|c| Value::Integer((c.points.iter().filter(|p| p.on_curve()).count() as i64).into())).collect()));
+    }
+    g.lib.insert(key, Value::Dictionary(d));
+    let mut stems = crate::pshints::Stems::default();
+    h.iter().for_each(|x| stems.add(true, x.start, if x.ghost { -x.width } else { x.width }));
+    v.iter().for_each(|x| stems.add(false, x.start, if x.ghost { -x.width } else { x.width }));
+    g.stems = stems;
+}
+
+/// `TransHints`: stems scaled by `mul1` and moved by `off1`, their
+/// instances by `mul2` and `off2`.
+pub fn trans_hints(list: &mut [Stem], mul1: f64, off1: f64, mul2: f64, off2: f64, round: bool) {
+    let rint = |v: f64| v.round_ties_even();
+    for st in list.iter_mut() {
+        st.start = st.start.mul_add(mul1, off1);
+        st.width *= mul1;
+        if round {
+            st.start = rint(st.start);
+            st.width = rint(st.width);
+        }
+        if mul1 < 0.0 {
+            st.start += st.width;
+            st.width = -st.width;
+        }
+        for hi in st.r#where.iter_mut() {
+            hi.0 = hi.0.mul_add(mul2, off2);
+            hi.1 = hi.1.mul_add(mul2, off2);
+            if round {
+                hi.0 = rint(hi.0);
+                hi.1 = rint(hi.1);
+            }
+            if mul2 < 0.0 {
+                std::mem::swap(&mut hi.0, &mut hi.1);
+            }
+        }
+    }
+}
+
+/// SCSynchronizeLBearing's own part: vertical stems and the horizontal
+/// stems' instances move by `off`.
+pub fn shift_hints_lbearing(g: &mut Glyph, off: f64) {
+    edit_stem_lists(g, |h, v| {
+        v.iter_mut().for_each(|s| s.start += off);
+        h.iter_mut().flat_map(|s| s.r#where.iter_mut()).for_each(|w| {
+            w.0 += off;
+            w.1 += off;
+        });
+    });
+}
+
 /// A glyph's counter masks as SFDDumpHintMask writes them.
 pub(crate) fn glyph_counter_masks(g: &Glyph) -> Vec<String> {
     glyph_hints(g).2.iter().map(mask_hex).collect()

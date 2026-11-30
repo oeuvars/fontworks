@@ -81,7 +81,7 @@ impl Document {
     pub fn glyph_mut(&mut self, index: usize) -> &mut Glyph {
         debug_assert!(self.pending.as_ref().is_some_and(|(i, _)| *i == index), "edit outside begin/end");
         let g = &mut self.font.glyphs[index];
-        g.edited = true;
+        g.mark_changed();
         g
     }
 
@@ -145,7 +145,7 @@ impl Document {
             .filter_map(|(i, before)| {
                 let after = self.font.glyphs.get_mut(i)?;
                 (!after.same_design(&before)).then(|| {
-                    after.edited = true;
+                    after.mark_changed();
                     (i, before, after.clone())
                 })
             })
