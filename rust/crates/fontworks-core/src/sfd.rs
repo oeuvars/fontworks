@@ -1539,8 +1539,10 @@ fn renumbered_on_load(text: &str, block: &[&str]) -> bool {
             stems > zones
         })
     };
+    // SFDReadDHints gives old DStem lines a temporary instance, so only
+    // newer files (which force new instances for them) rebuild the data.
     let old_dstems = block.iter().any(|l| l.starts_with("DStem:"));
-    if version < 2.0 { lacking("HStem:", 2) || lacking("VStem:", 2) || lacking("DStem2:", 6) || old_dstems } else { old_dstems }
+    if version < 2.0 { lacking("HStem:", 2) || lacking("VStem:", 2) || lacking("DStem2:", 6) } else { old_dstems }
 }
 
 /// Writes a FontForge `.sfd` (version 3): font names and metrics, every
