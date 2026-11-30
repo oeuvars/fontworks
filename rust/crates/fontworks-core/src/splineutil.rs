@@ -3893,9 +3893,89 @@ fn glyph_splines(g: &Glyph, order2: bool) -> Splines {
     let keep = read_lists(g, crate::order2::KEEPCP);
     let mut sp = Splines::from_marked_kept(&g.contours, order2, &read_marks(g), has_code, dont.as_deref(), &keep, &read_types(g), &read_selected(g));
     if order2 {
+        ff_first_points(&mut sp, &g.contours);
         apply_stale_list(&mut sp, g);
     }
     sp
+}
+
+/// SCCategorizePoints as FontForge runs it on glyphs read from `glyf`:
+/// the point types (in [`POINT_TYPES`] form, per contour point) its
+/// categorizer gives an order 2 outline.
+pub(crate) fn categorized_types(g: &Glyph) -> Option<plist::Value> {
+    if g.contours.is_empty() {
+        return None;
+    }
+    let mut sp = Splines::from_marked(&g.contours, true, &read_marks(g), false, None, &[], &[]);
+    ff_first_points(&mut sp, &g.contours);
+    // SplinePointCreate leaves every point a curve before it is categorized.
+    sp.p.iter_mut().for_each(|p| p.pointtype = Pt::Curve);
+    let sets: Vec<Ss> = sp.sets.iter().flatten().copied().collect();
+    sets.iter().for_each(|ss| sp.categorize_set(*ss));
+    let contours: Vec<&Contour> = g.contours.iter().filter(|c| !c.points.is_empty()).collect();
+    let list = contours
+        .iter()
+        .zip(&sets)
+        .map(|(c, ss)| {
+            let n = c.points.len();
+            let mut types = vec![-1i64; n];
+            // On-curve points in contour order from the first one, as the
+            // set's real points run.
+            let start = (0..n).find(|&i| c.points[i].on_curve()).unwrap_or(0);
+            let ons: Vec<usize> = (0..n).map(|k| (start + k) % n).filter(|&i| c.points[i].on_curve()).collect();
+            let mut real = Vec::new();
+            let mut p = ss.first;
+            loop {
+                if !sp.p[p].implied {
+                    real.push(p);
+                }
+                let Some(nx) = sp.p[p].next else { break };
+                p = sp.s[nx].to;
+                if p == ss.first {
+                    break;
+                }
+            }
+            // A walk from an implied first point meets the first real point first anyway.
+            ons.iter().zip(&real).for_each(|(&i, &p)| {
+                types[i] = match sp.p[p].pointtype {
+                    Pt::Curve => 0,
+                    Pt::Corner => 1,
+                    Pt::Tangent => 2,
+                    Pt::HvCurve => 3,
+                };
+            });
+            plist::Value::Array(types.into_iter().map(|t| plist::Value::Integer(t.into())).collect())
+        })
+        .collect();
+    Some(plist::Value::Array(list))
+}
+
+/// Starts each closed order 2 spline set where FontForge's does: a
+/// TrueType contour that begins with two control points starts at the
+/// point implied between them (parsettf.c), not at the first real one.
+fn ff_first_points(sp: &mut Splines, contours: &[Contour]) {
+    let contours: Vec<&Contour> = contours.iter().filter(|c| !c.points.is_empty()).collect();
+    for (si, c) in contours.iter().enumerate() {
+        let Some(Some(ss)) = sp.sets.get(si).copied() else { continue };
+        let pts = &c.points;
+        if !c.is_closed() || pts.len() < 2 || pts[0].on_curve() || pts[1].on_curve() || ss.first != ss.last {
+            continue;
+        }
+        let (a, b) = (Bp::new(pts[0].x, pts[0].y), Bp::new(pts[1].x, pts[1].y));
+        let mut p = ss.first;
+        loop {
+            let q = &sp.p[p];
+            if q.implied && !q.noprevcp && !q.nonextcp && q.prevcp == a && q.nextcp == b {
+                sp.sets[si] = Some(Ss { first: p, last: p });
+                break;
+            }
+            let Some(n) = q.next else { break };
+            p = sp.s[n].to;
+            if p == ss.first {
+                break;
+            }
+        }
+    }
 }
 
 /// The splines [`crate::order2::STALE`] lists keep FontForge's stale
@@ -3952,7 +4032,29 @@ fn read_types(g: &Glyph) -> Vec<Vec<i64>> {
 /// Writes the spline sets back as the glyph's foreground, keeping the
 /// implied marks in step with the new points.
 fn set_glyph(g: &mut Glyph, sp: &Splines) {
+    // A contour numbered from the control before its first point keeps
+    // that numbering though the rewrite puts the control last.
+    let lead_before = if sp.order2 { crate::order2::cp_first_list(g) } else { Vec::new() };
+    let kept: Vec<usize> = {
+        let mut k = 0;
+        g.contours.iter().enumerate().filter(|(_, c)| !c.points.is_empty()).map(|(i, _)| {
+            k += 1;
+            (i, k - 1)
+        }).filter(|&(_, k)| lead_before.get(k).copied().unwrap_or(false)).map(|(i, _)| i).collect()
+    };
     g.contours = sp.to_contours();
+    if sp.order2 {
+        let lead: Vec<plist::Value> = kept
+            .iter()
+            .filter(|&&i| g.contours.get(i).is_some_and(|c| c.points.first().is_some_and(|p| p.on_curve())))
+            .map(|&i| plist::Value::Integer((i as u64).into()))
+            .collect();
+        if lead.is_empty() {
+            g.lib.remove(crate::order2::LEADCP);
+        } else {
+            g.lib.insert(crate::order2::LEADCP.to_string(), plist::Value::Array(lead));
+        }
+    }
     g.lib.remove(POINT_SELECTED);
     if g.lib.contains_key(POINT_TYPES) {
         let list = sp.sets.iter().flatten().map(|ss| plist::Value::Array(sp.point_types(*ss).into_iter().map(|t| plist::Value::Integer(t.into())).collect())).collect();
@@ -4020,7 +4122,7 @@ pub fn reverse_twice_numbered(g: &mut Glyph) {
     if g.contours.is_empty() {
         return;
     }
-    let cp_first: Vec<bool> = g.contours.iter().filter(|c| !c.points.is_empty()).map(|c| c.is_closed() && c.points.len() > 1 && !c.points[0].on_curve() && c.points[1].on_curve()).collect();
+    let cp_first = crate::order2::cp_first_list(g);
     let has_refs = !g.components.is_empty();
     run(g, true, |sp| {
         let (_, ncp, _) = stemdb::ttf_number_points(sp, &cp_first, has_refs);

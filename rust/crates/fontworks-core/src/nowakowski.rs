@@ -2954,8 +2954,17 @@ impl Ct<'_> {
             let fudge = self.gic.fudge;
             self.gic.fudge = (edges[i].1 - edges[ledge].1) / 2.0;
             self.init_edge((edges[i].1 + edges[ledge].1) / 2.0, ALL_CONTOURS);
+            let debug = std::env::var_os("FONTWORKS_AI_DEBUG").is_some();
+            if debug {
+                let o: Vec<String> = self.edge.others.iter().map(|v| v.to_string()).collect();
+                eprintln!("STRONG base {} fudge {} pre {} refscore {}", crate::ffscript::format_g(self.edge.base), crate::ffscript::format_g(self.gic.fudge), o.join(" "), self.edge.refscore);
+            }
             self.optimize_strongpts_step1();
             self.optimize_strongpts_step2();
+            if debug {
+                let o: Vec<String> = self.edge.others.iter().map(|v| v.to_string()).collect();
+                eprintln!("STRONG post {}", o.join(" "));
+            }
             self.gic.fudge = fudge;
             if self.edge.others.is_empty() {
                 nowrp1 = true;
@@ -3057,7 +3066,7 @@ pub(crate) fn instruct_glyph(font: &Font, index: usize, gic: &mut Gic) -> Option
     if font.format == crate::Format::TrueType {
         sp.p.iter_mut().filter(|p| !p.implied).for_each(|p| p.dontinterpolate = true);
     }
-    let cp_first: Vec<bool> = g.contours.iter().filter(|c| !c.points.is_empty()).map(|c| c.is_closed() && c.points.len() > 1 && !c.points[0].on_curve() && c.points[1].on_curve()).collect();
+    let cp_first = crate::order2::cp_first_list(g);
     let (ttf, ncp, cnt) = ttf_number_points(&sp, &cp_first, false);
     let mut bp = vec![Bp::default(); cnt];
     let mut touched = vec![0u8; cnt];

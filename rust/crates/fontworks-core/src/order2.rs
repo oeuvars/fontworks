@@ -1367,7 +1367,8 @@ pub fn tt_contours(font: &Font, g: &Glyph) -> Vec<Vec<(f64, f64, bool)>> {
                             }
                     });
                 });
-                (o, src.cp_first)
+                let lead = g.lib.get(LEADCP).and_then(plist::Value::as_array).is_some_and(|a| a.iter().any(|v| v.as_unsigned_integer() == Some(ci as u64)));
+                (o, src.cp_first || (lead && c.is_closed()))
             } else {
                 (ss_ttf_approx_set(c, numbers.as_ref().and_then(|n| n.get(ci)))?.0, false)
             };
@@ -1479,6 +1480,24 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
         }
     }
     g.mark_changed();
+}
+
+/// Glyph lib key: the contours (by index) whose TrueType numbering starts
+/// on the control point before their first point, as the file had it,
+/// though rewriting the outline moved that control to the end.
+pub const LEADCP: &str = "com.fontworks.attr.ttLeadingControl";
+
+/// Per non-empty foreground contour, whether its TrueType numbering starts
+/// on the control before its first on-curve point: the contour starts on
+/// that control, or [`LEADCP`] remembers it did.
+pub fn cp_first_list(g: &Glyph) -> Vec<bool> {
+    let lead: Vec<usize> = g.lib.get(LEADCP).and_then(plist::Value::as_array).map_or(Vec::new(), |a| a.iter().filter_map(|v| v.as_unsigned_integer().map(|i| i as usize)).collect());
+    g.contours
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !c.points.is_empty())
+        .map(|(i, c)| c.is_closed() && c.points.len() > 1 && ((!c.points[0].on_curve() && c.points[1].on_curve()) || lead.contains(&i)))
+        .collect()
 }
 
 /// Glyph lib key: per contour, the on-curve points of a converted glyph

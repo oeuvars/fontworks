@@ -762,7 +762,7 @@ impl Splines {
     }
 
     /// SPLCategorizePoints on one set.
-    fn categorize_set(&mut self, ss: Ss) {
+    pub(super) fn categorize_set(&mut self, ss: Ss) {
         let mut first: Option<Sid> = None;
         let mut last: Option<Sid> = None;
         let mut s = self.p[ss.first].next;

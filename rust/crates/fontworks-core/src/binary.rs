@@ -194,6 +194,19 @@ fn load_with(path: &Path, data: Vec<u8>, subset: bool) -> Result<Font, LoadError
         .collect::<Result<Vec<_>, read_fonts::ReadError>>()?;
     let mut glyphs = glyphs;
     let format = if glyf.is_some() { Format::TrueType } else { Format::Cff };
+    // ttfbuildcontours ends with SCCategorizePoints.
+    if glyf.is_some() {
+        glyphs.iter_mut().for_each(|g| {
+            if let Some(t) = crate::splineutil::categorized_types(g) {
+                // A point is smooth unless FontForge calls it a corner.
+                let lists: Vec<Vec<i64>> = t.as_array().map_or(Vec::new(), |a| a.iter().map(|c| c.as_array().map_or(Vec::new(), |v| v.iter().filter_map(plist::Value::as_signed_integer).collect())).collect());
+                g.contours.iter_mut().filter(|c| !c.points.is_empty()).zip(&lists).for_each(|(c, l)| {
+                    c.points.iter_mut().zip(l).filter(|(p, _)| p.on_curve()).for_each(|(p, &k)| p.smooth = k != 1);
+                });
+                g.lib.insert(crate::splineutil::POINT_TYPES.to_string(), t);
+            }
+        });
+    }
     // Shapers use the legacy `kern` table only when GPOS has no kerning.
     let vkerning = gpos_kerning(&font, &names, true);
     let programs = crate::hinting::Programs::read(&font);

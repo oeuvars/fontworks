@@ -5206,7 +5206,7 @@ pub(super) fn glyph_data_build_with(font: &Font, index: usize, bd: &BlueData, ex
     let (mut ptindex, ttfindex, nextcpindex, realcnt, mut pcnt);
     if order2 {
         // SCNumberPoints for TrueType: SSTtfNumberPoints.
-        let cp_first: Vec<bool> = g.contours.iter().filter(|c| !c.points.is_empty()).map(|c| c.is_closed() && c.points.len() > 1 && !c.points[0].on_curve() && c.points[1].on_curve()).collect();
+        let cp_first = crate::order2::cp_first_list(g);
         let (t, n, cnt) = ttf_number_points(&sp, &cp_first, !g.components.is_empty());
         ttfindex = t;
         nextcpindex = n;
