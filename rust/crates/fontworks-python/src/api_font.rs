@@ -1566,10 +1566,19 @@ impl PyFont {
         let _ = args;
         self.each_try(|_, g, q| crate::api_glyph::change_weight(g, stroke_width as f64, q))
     }
-    #[pyo3(signature = (c_factor, c_add = 0.0, sb_factor = None, sb_add = None, correct = true))]
-    fn condenseExtend(&self, c_factor: f64, c_add: f64, sb_factor: Option<f64>, sb_add: Option<f64>, correct: bool) {
-        let _ = correct;
-        self.each_selected(|f, g, _| crate::api_glyph::condense_extend(f, g, c_factor as f64, c_add as f64, sb_factor.unwrap_or(c_factor) as f64, sb_add.unwrap_or(c_add) as f64));
+    /// PyFFFont_condenseExtend: FVCondenseExtend, with the info's layer
+    /// left at 0 (the background) as FontForge's memset leaves it.
+    #[pyo3(signature = (c_factor, c_add, sb_factor = None, sb_add = None, correct = 1))]
+    fn condenseExtend(&self, c_factor: f64, c_add: f64, sb_factor: Option<f64>, sb_add: Option<f64>, correct: i32) {
+        let mut ci = crate::api_glyph::counter_info(c_factor, c_add, sb_factor, sb_add, correct, true);
+        let mut s = self.f.lock().unwrap();
+        let sel = s.selected.clone();
+        ci.init(&s.font);
+        for i in 0..s.font.glyphs.len() {
+            if sel.get(i).copied().unwrap_or(false) {
+                fontworks_core::splineutil::scstyles::condense_extend(&mut s.font, i, &mut ci);
+            }
+        }
     }
     #[pyo3(signature = (**kw))]
     fn genericGlyphChange(&self, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {

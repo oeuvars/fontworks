@@ -158,18 +158,10 @@ pub fn change_weight(g: &mut Glyph, width: f64, q: bool) -> Result<(), String> {
     if width >= 0.0 { fontworks_core::ops::embolden(g, width, q) } else { fontworks_core::ops::thin(g, -width, q) }
 }
 
-/// Scales the counters (the glyph's ink width) by `c_factor` plus
-/// `c_add`, and the side bearings by `sb_factor` plus `sb_add`.
-pub fn condense_extend(font: &Font, g: &mut Glyph, c_factor: f64, c_add: f64, sb_factor: f64, sb_add: f64) {
-    let Some(i) = font.index_of(&g.name) else { return };
-    let Some(b) = font.bounds(i) else { return };
-    let width = (b.2 - b.0).max(1.0);
-    let (lsb, rsb) = (b.0, g.advance - b.2);
-    let new_width = width * c_factor + c_add;
-    let k = new_width / width;
-    let new_lsb = lsb * sb_factor + sb_add;
-    fontworks_core::ops::transform(g, [k, 0.0, 0.0, 1.0, new_lsb - b.0 * k, 0.0]);
-    g.advance = new_lsb + new_width + rsb * sb_factor + sb_add;
+/// The counter info `condenseExtend` builds from its arguments.
+pub fn counter_info(c_factor: f64, c_add: f64, sb_factor: Option<f64>, sb_add: Option<f64>, correct: i32, background: bool) -> fontworks_core::splineutil::scstyles::CounterInfo {
+    let c_factor = c_factor * 100.0;
+    fontworks_core::splineutil::scstyles::CounterInfo::new(c_factor, c_add, sb_factor.unwrap_or(c_factor), sb_add.unwrap_or(c_add), correct != 0, background)
 }
 
 /// `genericGlyphChange`'s keyword arguments.
@@ -612,10 +604,15 @@ impl PyGlyph {
         self.edit(|_, g, q| out = change_weight(g, stroke_width as f64, q))?;
         out.map_err(err)
     }
-    #[pyo3(signature = (c_factor, c_add = 0.0, sb_factor = None, sb_add = None, correct = true))]
-    fn condenseExtend(&self, c_factor: f64, c_add: f64, sb_factor: Option<f64>, sb_add: Option<f64>, correct: bool) -> PyResult<()> {
-        let _ = correct;
-        self.edit(|f, g, _| condense_extend(f, g, c_factor as f64, c_add as f64, sb_factor.unwrap_or(c_factor) as f64, sb_add.unwrap_or(c_add) as f64))
+    /// PyFFGlyph_condenseExtend: `c_factor` is a fraction, made a percent;
+    /// `sb_factor`, when given, is taken as a percent already.
+    #[pyo3(signature = (c_factor, c_add, sb_factor = None, sb_add = None, correct = 1))]
+    fn condenseExtend(&self, c_factor: f64, c_add: f64, sb_factor: Option<f64>, sb_add: Option<f64>, correct: i32) -> PyResult<()> {
+        let mut ci = counter_info(c_factor, c_add, sb_factor, sb_add, correct, false);
+        self.with(|f, i| {
+            ci.init(f);
+            fontworks_core::splineutil::scstyles::condense_extend(f, i, &mut ci);
+        })
     }
     #[pyo3(signature = (**kw))]
     fn genericGlyphChange(&self, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {

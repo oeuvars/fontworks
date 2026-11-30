@@ -975,7 +975,7 @@ fn glyph_too_big(font: &Font, index: usize) {
 /// `SCSynchronizeWidth`: sets a width (an int16 in FontForge) and carries
 /// it to unselected dependents that had the old width, when the glyph is
 /// probably a base letter. Fontworks keeps no "use my metrics" flag.
-fn synchronize_width(font: &mut Font, index: usize, new: f64, old: f64, selected: &[bool], depth: usize) {
+pub(crate) fn synchronize_width(font: &mut Font, index: usize, new: f64, old: f64, selected: &[bool], depth: usize) {
     let g = &mut font.glyphs[index];
     g.lib.remove(&format!("{}widthset", crate::ATTR_PREFIX));
     if new == old {

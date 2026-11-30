@@ -318,7 +318,10 @@ fn read_hints(text: &str) -> Vec<Stem> {
         let ghost = b.contains('G');
         let wtxt = b.split(['G', '<']).next().unwrap_or("");
         let (Ok(start), Ok(width)) = (a.parse::<f64>(), wtxt.parse::<f64>()) else { break };
-        let after_b = &rest[rest.find(b).unwrap_or(0) + wtxt.len()..];
+        // `b` starts after `a` and the white space following it (searching
+        // for its text could match inside `a`, as `47` inside `473`).
+        let b_at = a.len() + (rest[a.len()..].len() - rest[a.len()..].trim_start().len());
+        let after_b = &rest[b_at + wtxt.len()..];
         let mut tail = after_b.trim_start();
         let mut ghost = ghost;
         if let Some(t) = tail.strip_prefix('G') {

@@ -5173,18 +5173,27 @@ pub(super) fn ttf_number_points(sp: &Splines, cp_first: &[bool], has_refs: bool)
 
 /// `GlyphDataBuild`, from the glyph's own hints when `existing` is given.
 pub(super) fn glyph_data_build_with(font: &Font, index: usize, bd: &BlueData, existing: Option<&Existing>) -> Option<GlyphData> {
+    let use_existing = existing.is_some();
+    let only_hv = !DETECT_DIAGONAL_STEMS && (!use_existing || existing.is_some_and(|e| e.dstem.is_empty()));
+    let mut gd = glyph_data_init(font, index, bd, only_hv)?;
+    let g = &font.glyphs[index];
+    glyph_data_build_rest(&mut gd, existing);
+    debug_dump(&gd, &g.name);
+    Some(gd)
+}
+
+/// `GlyphDataInit` for a glyph's foreground (with the blues GlyphDataBuild
+/// sets right after).
+fn glyph_data_init(font: &Font, index: usize, bd: &BlueData, only_hv: bool) -> Option<GlyphData> {
     let g = &font.glyphs[index];
     // Only one layer is hinted, and references are not.
     if g.contours.is_empty() {
         return None;
     }
-    let use_existing = existing.is_some();
     let order2 = crate::order2::is_quadratic_font(font);
     // An int in the C (ascent + descent).
     let emsize = (font.info.units_per_em as i32) as f64;
     let mut sp = glyph_splines(g, order2);
-    // GlyphDataInit.
-    let only_hv = !DETECT_DIAGONAL_STEMS && (!use_existing || existing.is_some_and(|e| e.dstem.is_empty()));
     let err = DistErrors { hv: 0.0035 * emsize, diag: 0.0065 * emsize, curve: 0.022 * emsize };
     let italic = font.info.italic_angle;
     let (has_slant, slant_unit) = if italic != 0.0 {
@@ -5364,7 +5373,12 @@ pub(super) fn glyph_data_build_with(font: &Font, index: usize, bd: &BlueData, ex
         }
     }
 
-    // GlyphDataBuild.
+    Some(gd)
+}
+
+/// The rest of `GlyphDataBuild`, after GlyphDataInit.
+fn glyph_data_build_rest(gd: &mut GlyphData, existing: Option<&Existing>) {
+    let use_existing = existing.is_some();
     for i in 0..gd.pcnt {
         if gd.points[i].sp.is_none() {
             continue;
@@ -5512,8 +5526,91 @@ pub(super) fn glyph_data_build_with(font: &Font, index: usize, bd: &BlueData, ex
         }
         gd.find_counter_groups(true);
     }
-    debug_dump(&gd, &g.name);
-    Some(gd)
+}
+
+/// `SCGuessHintInstancesList` for horizontal and vertical stems (no
+/// diagonals, nothing forced): stems without instances get them from the
+/// active zones GlyphDataInit and AssignPointsToStems find, as an old SFD
+/// is read.
+pub(crate) fn guess_hint_instances(font: &Font, index: usize, h: &mut [Stem], v: &mut [Stem]) {
+    let (hneeds, vneeds) = (h.iter().any(|s| s.r#where.is_empty()), v.iter().any(|s| s.r#where.is_empty()));
+    if !hneeds && !vneeds {
+        return;
+    }
+    let Some(mut gd) = glyph_data_init(font, index, &BlueData::default(), true) else { return };
+    let (minx, miny, maxx, maxy) = font.exact_bounds(index).unwrap_or_default();
+    let bounds = DBounds { minx, maxx, miny, maxy };
+    for (is_v, list, needs) in [(false, h, hneeds), (true, v, vneeds)] {
+        if list.is_empty() || !needs {
+            continue;
+        }
+        // _StemInfoToStemData.
+        let start = gd.stems.len();
+        let hv = gd.err.hv;
+        for si in list.iter() {
+            let dir = Bp::new(if is_v { 0.0 } else { 1.0 }, if is_v { 1.0 } else { 0.0 });
+            let left = if is_v { Bp::new(si.start, 0.0) } else { Bp::new(0.0, si.start + si.width) };
+            let right = if is_v { Bp::new(si.start + si.width, 0.0) } else { Bp::new(0.0, si.start) };
+            let st = gd.new_stem(dir, left, right);
+            gd.stems[st].ghost = si.ghost;
+            if (is_v && left.x >= bounds.minx && left.x < bounds.minx + hv && right.x > bounds.maxx - hv && right.x <= bounds.maxx)
+                || (!is_v && right.y >= bounds.miny && right.y < bounds.miny + hv && left.y > bounds.maxy - hv && left.y <= bounds.maxy)
+            {
+                gd.stems[st].bbox = true;
+            }
+            gd.stems[st].positioned = true;
+        }
+        gd.assign_points_to_stems(start, bounds);
+        for (k, si) in list.iter_mut().enumerate() {
+            if si.r#where.is_empty() && start + k < gd.stems.len() {
+                si.r#where = stem_add_hi_from_active(&gd.stems[start + k], usize::from(is_v));
+            }
+        }
+    }
+}
+
+impl GlyphData {
+    /// `AssignPointsToStems`. The stem a corner point's half stems are
+    /// tied to carries over from point to point, as in the C.
+    fn assign_points_to_stems(&mut self, start: usize, bounds: DBounds) {
+        let mut stem: Option<usize> = None;
+        for i in 0..self.pcnt {
+            if self.points[i].sp.is_none() {
+                continue;
+            }
+            if self.points[i].prev_e_cnt > 0 {
+                self.build_stem(i, false, true, true, 0);
+            } else {
+                let u = self.points[i].prevunit;
+                self.half_stem_no_opposite(i, stem, u, 0);
+            }
+            if self.points[i].next_e_cnt > 0 {
+                self.build_stem(i, true, true, true, 0);
+            } else {
+                let u = self.points[i].nextunit;
+                self.half_stem_no_opposite(i, stem, u, 1);
+            }
+            let (xc, yc) = (self.points[i].x_corner != 0, self.points[i].y_corner != 0);
+            if xc || yc {
+                if self.points[i].bothedge.is_some() {
+                    stem = self.diagonal_corner_stem(i, true);
+                }
+                let dir = if xc { Bp::new(0.0, 1.0) } else { Bp::new(1.0, 0.0) };
+                self.half_stem_no_opposite(i, stem, dir, 2);
+            }
+        }
+        for i in start..self.stems.len() {
+            self.normalize_stem(i);
+            if self.stems[i].ghost {
+                self.figure_ghost_active(i);
+            } else if self.stems[i].bbox {
+                let is_v = self.stems[i].unit.y == 1.0;
+                self.assign_points_to_bbox_hint(bounds, Some(i), is_v);
+            } else {
+                self.figure_stem_active(i);
+            }
+        }
+    }
 }
 
 // ------------------------------------------- autohint.c's PostScript hints
@@ -5703,6 +5800,12 @@ fn pv_add_blues(bd: &mut BlueData, mut bcnt: usize, pt: Option<&str>) -> usize {
 /// `QuickBlues`: the Latin, Greek and Cyrillic alignment zones from a few
 /// letters' extents, or the Private dict's when it has them.
 pub(super) fn quick_blues(font: &Font) -> BlueData {
+    quick_blues_layer(font, false)
+}
+
+/// [`quick_blues`] on the background layer when `background` (QuickBlues
+/// with `layer` 0); the model keeps no references there.
+pub(super) fn quick_blues_layer(font: &Font, background: bool) -> BlueData {
     let (mut xheight, mut caph, mut ascent, mut descent) = (-1e10f64, -1e10f64, -1e10f64, 1e10f64);
     let (mut xheighttop, mut caphtop) = (-1e10f64, -1e10f64);
     let (mut numh, mut numhtop) = (-1e10f64, -1e10f64);
@@ -5719,18 +5822,19 @@ pub(super) fn quick_blues(font: &Font) -> BlueData {
         // A glyph of references: the first reference's own outline.
         let mut t = g;
         let mut depth = 0;
-        while t.contours.is_empty() && !t.components.is_empty() && depth < 32 {
+        while !background && t.contours.is_empty() && !t.components.is_empty() && depth < 32 {
             match font.index_of(&t.components[0].base) {
                 Some(i) => t = &font.glyphs[i],
                 None => break,
             }
             depth += 1;
         }
-        if t.contours.is_empty() {
+        let outline = if background { &t.background } else { &t.contours };
+        if outline.is_empty() {
             continue;
         }
         let (mut max, mut min) = (-1e10f64, 1e10f64);
-        for p in t.contours.iter().flat_map(|c| &c.points).filter(|p| p.on_curve()) {
+        for p in outline.iter().flat_map(|c| &c.points).filter(|p| p.on_curve()) {
             if p.y > max {
                 max = p.y;
             }

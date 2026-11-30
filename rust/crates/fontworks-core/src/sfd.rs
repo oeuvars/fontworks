@@ -1205,6 +1205,21 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     }
     read_header(&lines, &mut font);
     crate::lookups::sync(&mut font);
+    // A version 1 file's stems may lack their instances: FontForge guesses
+    // them as it reads each glyph (SCGuessHintInstancesList).
+    let old = lines.first().and_then(|l| l.strip_prefix("SplineFontDB:")).and_then(|v| v.trim().parse::<f64>().ok()).is_some_and(|v| v < 2.0);
+    if old {
+        for i in 0..font.glyphs.len() {
+            let (mut h, mut v) = crate::splinesave::glyph_stem_lists(&font.glyphs[i]);
+            if h.iter().chain(&v).any(|s| s.r#where.is_empty()) {
+                crate::splineutil::stemdb::guess_hint_instances(&font, i, &mut h, &mut v);
+                crate::splinesave::edit_stem_lists(&mut font.glyphs[i], |hh, vv| {
+                    *hh = h;
+                    *vv = v;
+                });
+            }
+        }
+    }
     Ok(font)
 }
 

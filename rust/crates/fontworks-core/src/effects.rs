@@ -32,7 +32,7 @@ struct Building {
 impl Splines {
     /// SplinePointListTransform(tpt_AllPoints): `_BpTransform` trims each
     /// value to 1/1024, then every spline is refigured.
-    fn transform_trim(&mut self, sets: &[Ss], t: &[f64; 6]) {
+    pub(super) fn transform_trim(&mut self, sets: &[Ss], t: &[f64; 6]) {
         let trim = |v: f64| (1024.0 * v).round_ties_even() / 1024.0;
         let tr = |p: Bp| Bp::new(trim(t[0] * p.x + t[2] * p.y + t[4]), trim(t[1] * p.x + t[3] * p.y + t[5]));
         for &ss in sets {
