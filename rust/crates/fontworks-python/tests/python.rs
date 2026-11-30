@@ -20,8 +20,10 @@ fn the_python_api_runs() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{}{}", text, String::from_utf8_lossy(&out.stderr));
-    assert!(text.starts_with("Ambrosia Ambrosia 1000.0 246 True\na 97 370.0 2"), "{text}");
-    assert!(text.contains("700.0 True 45") && text.contains("193 A (2.0, 0.0, 0.0, 2.0, 1.0, 2.0)"), "{text}");
+    // FontForge's own output for tests/api.py: em and widths are ints,
+    // len() counts encoding slots, contour.closed is an int.
+    assert!(text.starts_with("Ambrosia Ambrosia 1000 260 True\na 97 370 2"), "{text}");
+    assert!(text.contains("15 1 1") && text.contains("700 True 45") && text.contains("193 A (2.0, 0.0, 0.0, 2.0, 1.0, 2.0)"), "{text}");
     // The rest of the API: attributes reaching the output, lookups, helper
     // objects, clipboard, geometry, pickling and module functions.
     let full = std::process::Command::new("python3")

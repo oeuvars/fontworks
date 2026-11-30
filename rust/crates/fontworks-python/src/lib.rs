@@ -98,23 +98,60 @@ struct State {
     new: bool,
     /// `font.close()` was called: objects of the font no longer work.
     closed: bool,
+    /// The font's one Python object (FontForge keeps fv->python_fv_object),
+    /// held weakly so the object and this state do not keep each other.
+    py_font: Option<Py<pyo3::types::PyWeakrefReference>>,
 }
 
-/// RuntimeError for objects of a closed font, as FontForge raises.
+/// Fonts compare by the font they are, so a constructor-made object
+/// equals the one its helpers return.
+#[pymethods]
+impl PyFont {
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        other.extract::<PyRef<PyFont>>().is_ok_and(|o| Arc::ptr_eq(&o.f, &self.f))
+    }
+    fn __hash__(&self) -> u64 {
+        Arc::as_ptr(&self.f) as u64
+    }
+}
+
+/// The font's Python object: the same one each time while it lives.
+fn font_obj(py: Python<'_>, f: &Shared) -> PyResult<Py<PyFont>> {
+    use pyo3::types::PyWeakrefMethods;
+    let cached = f.lock().unwrap().py_font.as_ref().map(|w| w.clone_ref(py));
+    if let Some(obj) = cached.map(|w| w.bind(py).upgrade_as::<PyFont>()).transpose()?.flatten() {
+        return Ok(obj.unbind());
+    }
+    let obj = Py::new(py, PyFont { f: f.clone() })?;
+    let weak = pyo3::types::PyWeakrefReference::new(obj.bind(py).as_any())?;
+    f.lock().unwrap().py_font = Some(weak.unbind());
+    Ok(obj)
+}
+
+/// CheckIfFontClosed: the font and its font-level helpers.
 fn check_open(f: &Shared) -> PyResult<()> {
     if f.lock().unwrap().closed {
-        return Err(pyo3::exceptions::PyRuntimeError::new_err("The font this object belongs to has been closed"));
+        return Err(pyo3::exceptions::PyRuntimeError::new_err("Operation is not allowed after font has been closed"));
     }
     Ok(())
 }
 
-/// Attribute access on a font's helper objects checks the font is open.
+/// PyFF_Glyph_GetSC: a glyph and the objects reached through it.
+fn check_glyph(f: &Shared) -> PyResult<()> {
+    if f.lock().unwrap().closed {
+        return Err(pyo3::exceptions::PyRuntimeError::new_err("Glyph object is not valid, the font may have been closed"));
+    }
+    Ok(())
+}
+
+/// Attribute access on a font's objects checks the font is open, with the
+/// check FontForge makes for that kind of object.
 macro_rules! guarded {
-    ($($t:ty),*) => {$(
+    ($check:path; $($t:ty),*) => {$(
         #[pymethods]
         impl $t {
             fn __getattribute__(slf: &Bound<'_, Self>, name: Bound<'_, PyString>) -> PyResult<Py<PyAny>> {
-                check_open(&slf.borrow().f)?;
+                $check(&slf.borrow().f)?;
                 // SAFETY: both are live objects; the call returns a new reference or raises.
                 let r = unsafe { pyo3::ffi::PyObject_GenericGetAttr(slf.as_ptr(), name.as_ptr()) };
                 if r.is_null() { Err(PyErr::fetch(slf.py())) } else { Ok(unsafe { Bound::from_owned_ptr(slf.py(), r) }.unbind()) }
@@ -244,7 +281,6 @@ impl PyPoint {
 #[derive(Clone, Default)]
 struct PyContour {
     points: Vec<Py<PyPoint>>,
-    #[pyo3(get, set)]
     closed: bool,
     #[pyo3(get)]
     is_quadratic: bool,
@@ -388,6 +424,36 @@ impl PyContour {
 
 #[pymethods]
 impl PyContour {
+    /// PyFF_Contour_get_closed: an int, as Py_BuildValue("i").
+    #[getter(closed)]
+    fn get_closed(&self) -> i32 {
+        self.closed as i32
+    }
+    /// PyFF_Contour_set_closed: opening repeats the first on-curve point at
+    /// the end; closing drops an end point that repeats the first.
+    #[setter(closed)]
+    fn set_closed(&mut self, py: Python<'_>, value: i64) {
+        let val = value != 0;
+        if val == self.closed {
+            return;
+        }
+        let n = self.points.len();
+        if !val {
+            self.closed = false;
+            let first = self.points.first().map(|p| p.borrow(py).clone());
+            if let Some(f) = first.filter(|f| n > 1 && f.on_curve) {
+                self.points.push(Py::new(py, PyPoint::new(f.x, f.y, true, 0, false)).unwrap());
+            }
+        } else {
+            self.closed = true;
+            if n > 1 {
+                let (a, b) = (self.points[0].borrow(py).clone(), self.points[n - 1].borrow(py).clone());
+                if a.on_curve && b.on_curve && a.x == b.x && a.y == b.y {
+                    self.points.pop();
+                }
+            }
+        }
+    }
     #[new]
     #[pyo3(signature = (is_quadratic = false))]
     fn new(is_quadratic: bool) -> Self {
@@ -1018,8 +1084,8 @@ impl PyGlyph {
         self.with(|f, i| f.glyphs[i].lib.get(&format!("{}orig", fontworks_core::ATTR_PREFIX)).and_then(plist::Value::as_signed_integer).map_or(i, |o| o as usize))
     }
     #[getter]
-    fn font(&self) -> PyFont {
-        PyFont { f: self.f.clone() }
+    fn font(&self, py: Python<'_>) -> PyResult<Py<PyFont>> {
+        font_obj(py, &self.f)
     }
     #[pyo3(signature = (layer = None))]
     fn boundingBox(&self, layer: Option<Bound<'_, PyAny>>) -> PyResult<(f64, f64, f64, f64)> {
@@ -1375,14 +1441,14 @@ impl PyPen {
 
 // ------------------------------------------------------------------ fonts
 
-#[pyclass(name = "font", module = "fontforge")]
+#[pyclass(name = "font", module = "fontforge", weakref)]
 struct PyFont {
     f: Shared,
 }
 
 fn shared(font: Font) -> Shared {
     let n = font.glyphs.len();
-    let f = Arc::new(Mutex::new(State { font, selected: vec![false; n], objects: Default::default(), glyph_objects: Default::default(), undo: Default::default(), active_layer: 1, cid_subfont: 0, new: false, closed: false }));
+    let f = Arc::new(Mutex::new(State { font, selected: vec![false; n], objects: Default::default(), glyph_objects: Default::default(), undo: Default::default(), active_layer: 1, cid_subfont: 0, new: false, closed: false, py_font: None }));
     api_module::register(&f);
     f
 }
@@ -1393,12 +1459,14 @@ impl PyFont {
         let i = if let Ok(name) = key.extract::<String>() {
             s.font.index_of(&name)
         } else {
-            // An integer is an encoding slot.
-            let slot: i64 = key.extract()?;
-            let slots = encoding_slots(&s.font);
-            slots.iter().position(|v| *v == slot)
+            // An integer is an encoding slot (PyFF_FontIndex).
+            let slot: i64 = key.extract().map_err(|_| pyo3::exceptions::PyTypeError::new_err("Index must be an integer or a string"))?;
+            if slot < 0 || slot >= fontworks_core::encoding::enc_count(&s.font) {
+                return Err(pyo3::exceptions::PyTypeError::new_err("Index out of bounds"));
+            }
+            encoding_slots(&s.font).iter().position(|v| *v == slot)
         };
-        let i = i.ok_or_else(|| PyKeyError::new_err(format!("no glyph {key}")))?;
+        let i = i.ok_or_else(|| pyo3::exceptions::PyTypeError::new_err("No such glyph"))?;
         Ok(PyGlyph { f: self.f.clone(), name: s.font.glyphs[i].name.clone() })
     }
     fn each_selected(&self, op: impl Fn(&Font, &mut Glyph, bool)) {
@@ -1627,7 +1695,8 @@ impl PyFont {
         PySelection { f: self.f.clone() }
     }
     fn __len__(&self) -> usize {
-        self.f.lock().unwrap().font.glyphs.len()
+        // PyFF_FontLength: the encoding map's slot count.
+        fontworks_core::encoding::enc_count(&self.f.lock().unwrap().font) as usize
     }
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let names: Vec<String> = self.f.lock().unwrap().font.glyphs.iter().map(|g| g.name.clone()).collect();
@@ -1774,10 +1843,10 @@ impl PyFont {
         s.selected.resize(n, false);
         Ok(())
     }
-    fn interpolateFonts(&self, fraction: f64, file: PathBuf) -> PyResult<PyFont> {
+    fn interpolateFonts(&self, py: Python<'_>, fraction: f64, file: PathBuf) -> PyResult<Py<PyFont>> {
         let other = fontworks_core::open(&file).map_err(err)?;
         let (made, _) = fontworks_core::compare::interpolate(&self.f.lock().unwrap().font, &other, fraction as f64);
-        Ok(PyFont { f: shared(made) })
+        font_obj(py, &shared(made))
     }
     #[pyo3(signature = (file, ignore_invalid = false))]
     fn mergeFeature(&self, file: PathBuf, ignore_invalid: bool) -> PyResult<()> {
@@ -1907,7 +1976,7 @@ impl PySelection {
     fn select(&self, items: &Bound<'_, PyTuple>) -> PyResult<()> {
         let mut s = self.f.lock().unwrap();
         let slots = encoding_slots(&s.font);
-        let enc_count = slots.iter().copied().max().map_or(0, |m| m + 1).max(encoding_size(&s.font));
+        let enc_count = fontworks_core::encoding::enc_count(&s.font);
         let (mut less, mut unicode, mut ranges) = (false, false, false);
         let mut range_first: Option<i64> = None;
         let mut mark = |s: &mut State, enc: i64, less: bool| {
@@ -1993,18 +2062,19 @@ fn encoding_size(f: &Font) -> i64 {
 
 #[pyfunction]
 #[pyo3(signature = (path, flags = None))]
-fn open(py: Python<'_>, path: PathBuf, flags: Option<i64>) -> PyResult<PyFont> {
+fn open(py: Python<'_>, path: PathBuf, flags: Option<i64>) -> PyResult<Py<PyFont>> {
     let _ = flags;
     // LoadSplineFont: a file already open (FontOfFilename) is that font.
     let abs = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
     let already = api_module::OPEN.lock().unwrap().iter().find(|f| f.lock().is_ok_and(|s| !s.closed && std::path::absolute(&s.font.path).is_ok_and(|p| p == abs))).cloned();
     if let Some(f) = already {
-        return Ok(PyFont { f });
+        return font_obj(py, &f);
     }
     // FontForge reports a file it cannot open as an OSError.
-    let font = PyFont { f: shared(fontworks_core::open(&path).map_err(|e| pyo3::exceptions::PyOSError::new_err(e.to_string()))?) };
-    font.load_persistent(py);
-    api_module::call_hook("loadFontHook", &font.f);
+    let f = shared(fontworks_core::open(&path).map_err(|e| pyo3::exceptions::PyOSError::new_err(e.to_string()))?);
+    let font = font_obj(py, &f)?;
+    font.borrow(py).load_persistent(py);
+    api_module::call_hook("loadFontHook", &f);
     Ok(font)
 }
 
@@ -2152,4 +2222,6 @@ fn fontforge(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-guarded!(PyGlyph, PyPen, PySelection, crate::api_glyph::PyLayerArray, crate::api_glyph::PyRefArray, crate::api_glyph::PyMathKern, crate::api_glyph::PyLayerInfoArray, crate::api_glyph::PyLayerInfo, crate::api_glyph::PyPrivate, crate::api_glyph::PyCvt, crate::api_glyph::PyMath, crate::api_glyph::PyDeviceTable);
+guarded!(check_glyph; PyGlyph, PyPen, crate::api_glyph::PyLayerArray, crate::api_glyph::PyRefArray, crate::api_glyph::PyMathKern);
+// The cvt object checks per method: its length and + do not (PyFFCvt_*).
+guarded!(check_open; PyFont, PySelection, crate::api_glyph::PyLayerInfoArray, crate::api_glyph::PyLayerInfo, crate::api_glyph::PyPrivate, crate::api_glyph::PyMath, crate::api_glyph::PyDeviceTable);

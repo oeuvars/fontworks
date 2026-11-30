@@ -98,7 +98,7 @@ pub fn font_variable(session: &mut Session, name: &str) -> R {
         // One entry per encoding slot, as FontForge's fv->selected.
         "selection" => {
             let slots = crate::encoding::encoding_slots(&open.font);
-            let count = slots.iter().copied().max().map_or(0, |m| m + 1).max(crate::encoding::encoding_size(&open.font));
+            let count = crate::encoding::enc_count(&open.font);
             let mut v = vec![Value::Int(0); count as usize];
             slots.iter().zip(&open.selected).filter(|(_, b)| **b).for_each(|(e, _)| v[*e as usize] = Value::Int(1));
             Value::Arr(v)
@@ -178,7 +178,7 @@ fn select(session: &mut Session, args: &[Value], value: bool, clear: bool, by_ra
         }
     }
     let slots = crate::encoding::encoding_slots(&open.font);
-    let enc_count = slots.iter().copied().max().map_or(0, |m| m + 1).max(crate::encoding::encoding_size(&open.font));
+    let enc_count = crate::encoding::enc_count(&open.font);
     if clear {
         open.selected.iter_mut().for_each(|b| *b = false);
     }

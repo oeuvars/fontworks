@@ -228,7 +228,7 @@ pub fn userConfigPath() -> String {
 #[pyfunction]
 pub fn fonts(py: Python<'_>) -> PyResult<Py<PyAny>> {
     let open: Vec<Shared> = OPEN.lock().unwrap().clone();
-    let items = open.into_iter().map(|f| Py::new(py, PyFont { f })).collect::<PyResult<Vec<_>>>()?;
+    let items = open.iter().map(|f| font_obj(py, f)).collect::<PyResult<Vec<_>>>()?;
     Ok(PyTuple::new(py, items)?.into_any().unbind())
 }
 
@@ -460,7 +460,7 @@ pub(crate) fn with_separation_hook<R>(py: Python<'_>, f: &Shared, names: &[Strin
         let result = (|| -> PyResult<i32> {
             let (ga, gb) = (object(a)?, object(b)?);
             if ctx.is_none() {
-                let font = if c.has_font { Some(Py::new(py, PyFont { f: f.clone() })?) } else { None };
+                let font = if c.has_font { Some(font_obj(py, f)?) } else { None };
                 ctx = Some(Py::new(py, PyAWContext { emSize: c.em_size, regionHeight: c.region_height, denom: c.denom, font })?);
             }
             let cx = ctx.as_ref().unwrap().clone_ref(py);
@@ -531,7 +531,7 @@ pub fn call_hook(name: &str, f: &Shared) {
         let Ok(m) = py.import("fontforge") else { return };
         let Ok(hooks) = m.getattr("hooks") else { return };
         let Ok(Some(hook)) = hooks.cast::<PyDict>().map(|d| d.get_item(name).ok().flatten()) else { return };
-        if let Ok(font) = Py::new(py, PyFont { f: f.clone() }) {
+        if let Ok(font) = font_obj(py, f) {
             if let Err(e) = hook.call1((font,)) {
                 e.print(py);
             }

@@ -244,6 +244,12 @@ pub fn encoding_slots(f: &crate::font::Font) -> Vec<i64> {
         .collect()
 }
 
+/// FontForge's map->enccount: the encoding's slots, or past the last
+/// glyph's slot when unencoded glyphs follow them.
+pub fn enc_count(f: &crate::font::Font) -> i64 {
+    encoding_slots(f).into_iter().max().map_or(0, |m| m + 1).max(encoding_size(f))
+}
+
 /// The number of slots the encoding has before unencoded glyphs.
 pub fn encoding_size(f: &crate::font::Font) -> i64 {
     let low = encoding_name(f).to_lowercase();

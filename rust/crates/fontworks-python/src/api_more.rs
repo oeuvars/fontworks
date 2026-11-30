@@ -195,8 +195,8 @@ impl PyLayer {
 #[pymethods]
 impl PyLayerArray {
     #[getter]
-    fn font(&self) -> PyFont {
-        PyFont { f: self.f.clone() }
+    fn font(&self, py: Python<'_>) -> PyResult<Py<PyFont>> {
+        crate::font_obj(py, &self.f)
     }
     #[getter]
     fn glyph(&self) -> PyGlyph {
@@ -207,40 +207,40 @@ impl PyLayerArray {
 #[pymethods]
 impl PyRefArray {
     #[getter]
-    fn font(&self) -> PyFont {
-        PyFont { f: self.f() }
+    fn font(&self, py: Python<'_>) -> PyResult<Py<PyFont>> {
+        crate::font_obj(py, &self.f())
     }
 }
 
 #[pymethods]
 impl PyCvt {
     #[getter]
-    fn font(&self) -> PyFont {
-        PyFont { f: self.f.clone() }
+    fn font(&self, py: Python<'_>) -> PyResult<Py<PyFont>> {
+        crate::font_obj(py, &self.f)
     }
 }
 
 #[pymethods]
 impl PyLayerInfo {
     #[getter]
-    fn font(&self) -> PyFont {
-        PyFont { f: self.shared() }
+    fn font(&self, py: Python<'_>) -> PyResult<Py<PyFont>> {
+        crate::font_obj(py, &self.shared())
     }
 }
 
 #[pymethods]
 impl PyLayerInfoArray {
     #[getter]
-    fn font(&self) -> PyFont {
-        PyFont { f: self.f.clone() }
+    fn font(&self, py: Python<'_>) -> PyResult<Py<PyFont>> {
+        crate::font_obj(py, &self.f)
     }
 }
 
 #[pymethods]
 impl PySelection {
     #[getter]
-    fn font(&self) -> PyFont {
-        PyFont { f: self.f.clone() }
+    fn font(&self, py: Python<'_>) -> PyResult<Py<PyFont>> {
+        crate::font_obj(py, &self.f)
     }
     /// Selects the glyphs changed since the font was opened.
     fn changed(&self) {

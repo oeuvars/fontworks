@@ -1176,7 +1176,7 @@ impl PyLayerArray {
         2 + self.f.lock().unwrap().font.layer_names().len()
     }
     fn __getitem__(&self, key: &Bound<'_, PyAny>) -> PyResult<PyLayer> {
-        crate::check_open(&self.f)?;
+        crate::check_glyph(&self.f)?;
         let s = self.f.lock().unwrap();
         let li = layer_arg(&s.font, key)?;
         let g = s.font.glyph(&self.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
@@ -1214,7 +1214,7 @@ impl PyRefArray {
         2 + self.f.lock().unwrap().font.layer_names().len()
     }
     fn __getitem__(&self, key: &Bound<'_, PyAny>) -> PyResult<Vec<(String, (f64, f64, f64, f64, f64, f64))>> {
-        crate::check_open(&self.f)?;
+        crate::check_glyph(&self.f)?;
         let s = self.f.lock().unwrap();
         let li = layer_arg(&s.font, key)?;
         let g = s.font.glyph(&self.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
@@ -1260,8 +1260,11 @@ impl PyLayerInfo {
 
 #[pymethods]
 impl PyLayerInfoArray {
-    fn __len__(&self) -> usize {
-        2 + self.f.lock().unwrap().font.layer_names().len()
+    fn __len__(&self) -> PyResult<usize> {
+        // FontForge's length returns 0 with CheckIfFontClosed's error set:
+        // list() then raises that RuntimeError (len() calls it SystemError).
+        crate::check_open(&self.f)?;
+        Ok(2 + self.f.lock().unwrap().font.layer_names().len())
     }
     fn __getitem__(&self, key: &Bound<'_, PyAny>) -> PyResult<PyLayerInfo> {
         crate::check_open(&self.f)?;
@@ -1527,12 +1530,14 @@ impl PyCvt {
         self.f.lock().unwrap().font.programs.as_ref().and_then(|p| p.cvt.get(i).copied()).ok_or_else(|| PyIndexError::new_err("cvt index out of range"))
     }
     fn __setitem__(&self, i: usize, v: i16) -> PyResult<()> {
+        crate::check_open(&self.f)?;
         let mut s = self.f.lock().unwrap();
         let cvt = &mut s.font.programs.get_or_insert_with(Default::default).cvt;
         *cvt.get_mut(i).ok_or_else(|| PyIndexError::new_err("cvt index out of range"))? = v;
         Ok(())
     }
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::check_open(&self.f)?;
         let v: Vec<i16> = self.f.lock().unwrap().font.programs.as_ref().map_or_else(Vec::new, |p| p.cvt.clone());
         Ok(PyList::new(py, v)?.call_method0("__iter__")?.unbind())
     }
@@ -1543,11 +1548,12 @@ impl PyCvt {
     }
     /// The index of `value` in [low, high), or -1.
     #[pyo3(signature = (value, low = 0, high = None))]
-    fn find(&self, value: i16, low: usize, high: Option<usize>) -> i64 {
+    fn find(&self, value: i16, low: usize, high: Option<usize>) -> PyResult<i64> {
+        crate::check_open(&self.f)?;
         let s = self.f.lock().unwrap();
         let cvt = s.font.programs.as_ref().map_or(&[][..], |p| &p.cvt[..]);
         let high = high.unwrap_or(cvt.len()).min(cvt.len());
-        (low..high).find(|&i| cvt[i] == value).map_or(-1, |i| i as i64)
+        Ok((low..high).find(|&i| cvt[i] == value).map_or(-1, |i| i as i64))
     }
 }
 
@@ -1609,10 +1615,14 @@ impl PyPrivate {
     fn __contains__(&self, k: &str) -> bool {
         self.keys().iter().any(|x| x == k)
     }
-    fn __len__(&self) -> usize {
-        self.keys().len()
+    fn __len__(&self) -> PyResult<usize> {
+        // FontForge's length returns 0 with CheckIfFontClosed's error set:
+        // list() then raises that RuntimeError (len() calls it SystemError).
+        crate::check_open(&self.f)?;
+        Ok(self.keys().len())
     }
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        crate::check_open(&self.f)?;
         Ok(PyList::new(py, self.keys())?.call_method0("__iter__")?.unbind())
     }
     /// Fills an entry with FontForge's guess from the outlines.

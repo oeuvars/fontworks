@@ -82,7 +82,13 @@ g = f["b"]
 g.layers["Sketch"] = g.foreground
 assert len(g.layers["Sketch"]) == len(g.foreground)
 g.altuni = ((0xE000, -1, 0),)
-assert g.altuni == ((0xE000, -1, 0),) and f[0xE000].glyphname == "b"
+assert g.altuni == ((0xE000, -1, 0),)
+# An int index is an encoding slot: 0xE000 is past this Mac encoding's 260.
+try:
+    f[0xE000]
+    raise AssertionError("slot 0xE000 exists")
+except TypeError as e:
+    assert str(e) == "Index out of bounds", e
 g.lcarets = (100, 200)
 assert g.lcarets == (100, 200)
 assert g.codepoint == "U+0062" and g.script == "latn"
@@ -144,10 +150,22 @@ f.printSample("fontdisplay", 24, None, out + "/sample.pdf")
 assert open(out + "/sample.pdf", "rb").read(4) == b"%PDF"
 assert len(f.randomText("latn")) > 0
 f.selection.select("A", "V")
-f.autoKern("kern-1", 100)
+# autoKern takes pair subtables; a class subtable is refused, as FontForge does.
+try:
+    f.autoKern("kern-1", 100)
+    raise AssertionError("autoKern took a class subtable")
+except EnvironmentError as e:
+    assert str(e) == "kern-1 is not a kerning pair subtable", e
+f.addLookupSubtable("kern", "kern-pairs")
+f.autoKern("kern-pairs", 100)
 f.selection.select("n")
 f.autoWidth(100)
-with fontforge.open(src) as g2:
+# open() of a file already open returns that font, so a second, separately
+# closed font needs its own file.
+import shutil
+shutil.copy(src, out + "/copy.sfd")
+assert fontforge.open(src) is f
+with fontforge.open(out + "/copy.sfd") as g2:
     g2.cidConvertTo("Adobe", "Identity", 0)
     assert g2.is_cid and g2.cidregistry == "Adobe" and g2.cidsubfontcnt == 1
     g2.cidFlatten()
