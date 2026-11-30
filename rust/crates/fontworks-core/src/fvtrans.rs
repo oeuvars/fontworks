@@ -152,6 +152,8 @@ fn set_dhints(g: &mut Glyph, d: &[[f64; 6]]) {
     let p = |a: f64, b: f64| plist::Value::Array(vec![plist::Value::Real(a), plist::Value::Real(b)]);
     let list = d.iter().map(|s| plist::Value::Array(vec![p(s[0], s[1]), p(s[2], s[3]), p(s[4], s[5])])).collect();
     g.lib.insert(format!("{}dhints", crate::ufo::ATTR_PREFIX), plist::Value::Array(list));
+    // The old instances no longer apply.
+    g.lib.remove(&format!("{}{}", crate::ufo::ATTR_PREFIX, crate::sfd::DHINT_WHERE));
 }
 
 fn shift_dhints(g: &mut Glyph, off: f64) {

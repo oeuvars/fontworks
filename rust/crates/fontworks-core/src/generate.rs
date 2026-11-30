@@ -9,6 +9,16 @@ use crate::bitfonts::Strike;
 use crate::font::Font;
 
 /// Writes `font` to `path` in the format its extension names.
+/// What FontForge does to the font before generating `path`: CFF and
+/// PostScript output (dumpcffprivate, _WritePSFont) autohint the glyphs
+/// changed since they were last hinted, and the font keeps those hints.
+pub fn prepare(font: &mut Font, path: &Path) {
+    let ext = path.extension().map_or(String::new(), |e| e.to_string_lossy().to_lowercase());
+    if matches!(ext.as_str(), "otf" | "cff" | "pfa" | "pfb" | "pt3" | "pf3" | "ps" | "cid" | "t42") {
+        crate::splinesave::autohint_before_output(font);
+    }
+}
+
 pub fn generate(font: &Font, path: &Path, bitmap_sizes: &[u16]) -> Result<(), String> {
     generate_with(font, path, bitmap_sizes, &crate::pfed::Flags::default())
 }

@@ -400,6 +400,18 @@ pub fn stash_sfd(glyph: &mut Glyph, block: &[&str], fore: &[&str]) {
 /// The stem lists, counter masks and point masks of a glyph: the SFD's own
 /// when they still describe its stems and contours, else its stems sorted,
 /// negative widths standing for ghosts.
+/// A glyph's stem lists as FontForge keeps them: the stored ones (order,
+/// ghost flags, instances) while they still match the model's stems.
+pub(crate) fn glyph_stem_lists(g: &Glyph) -> (Vec<Stem>, Vec<Stem>) {
+    let (h, v, _, _) = glyph_hints(g);
+    (h, v)
+}
+
+/// A glyph's counter masks as SFDDumpHintMask writes them.
+pub(crate) fn glyph_counter_masks(g: &Glyph) -> Vec<String> {
+    glyph_hints(g).2.iter().map(mask_hex).collect()
+}
+
 fn glyph_hints(g: &Glyph) -> (Vec<Stem>, Vec<Stem>, Vec<HintMask>, Vec<(usize, usize, HintMask)>) {
     let from_stems = |l: &[(f64, f64)]| -> Vec<Stem> { l.iter().map(|&(a, w)| Stem { start: a, width: (w.abs()), ghost: w < 0.0, r#where: Vec::new(), hasconflicts: false }).collect() };
     let fallback = (from_stems(&g.stems.h), from_stems(&g.stems.v), Vec::new(), Vec::new());
@@ -519,6 +531,38 @@ pub(crate) fn build_hinted(font: &Font) -> Vec<Sc> {
     let mut scs = build(font);
     crate::splineutil::stemdb::autohint_font(font, &mut scs);
     scs
+}
+
+/// `SplineFontAutoHint` as FontForge runs it before PostScript output,
+/// kept in the font: each glyph it hints gets the new stems (with their
+/// instances) and counter masks, and is no longer changed since hinted.
+/// Hint masks are not kept; output figures them again from the stems.
+pub fn autohint_before_output(font: &mut Font) {
+    use plist::Value;
+    let mut scs = build(font);
+    let hinted = crate::splineutil::stemdb::autohint_font(font, &mut scs);
+    for (i, sc) in scs.iter().enumerate().take(font.glyphs.len()) {
+        if !hinted[i] {
+            continue;
+        }
+        let g = &mut font.glyphs[i];
+        let stem_list = |l: &[Stem]| Value::Array(l.iter().map(|s| Value::Array(vec![Value::Real(s.start), Value::Real(s.width), Value::Boolean(s.ghost), Value::Array(s.r#where.iter().flat_map(|w| [Value::Real(w.0), Value::Real(w.1)]).collect())])).collect());
+        let mut d = plist::Dictionary::new();
+        d.insert("h".into(), stem_list(&sc.hstem));
+        d.insert("v".into(), stem_list(&sc.vstem));
+        d.insert("counters".into(), Value::Array(sc.countermasks.iter().map(|m| Value::String(mask_hex(m))).collect()));
+        d.insert("masks".into(), Value::Array(Vec::new()));
+        d.insert("shape".into(), Value::Array(g.contours.iter().map(|c| Value::Integer((c.points.iter().filter(|p| p.on_curve()).count() as i64).into())).collect()));
+        g.lib.insert(format!("{}{STASH}", crate::ufo::ATTR_PREFIX), Value::Dictionary(d));
+        // The model's form: ghosts as negative widths, sorted, deduped.
+        let mut stems = crate::pshints::Stems::default();
+        sc.hstem.iter().for_each(|x| stems.add(true, x.start, if x.ghost { -x.width } else { x.width }));
+        sc.vstem.iter().for_each(|x| stems.add(false, x.start, if x.ghost { -x.width } else { x.width }));
+        g.stems = stems;
+        for k in ["changedsincelasthinted", "manualHints"] {
+            g.lib.remove(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
+        }
+    }
 }
 
 pub(crate) fn build(font: &Font) -> Vec<Sc> {

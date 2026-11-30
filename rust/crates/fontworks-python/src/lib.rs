@@ -1796,7 +1796,7 @@ impl PyFont {
             }
             Ok(())
         })?;
-        let s = self.f.lock().unwrap();
+        let mut s = self.f.lock().unwrap();
         let sizes: Vec<u16> = s.font.strikes.keys().copied().collect();
         // A name ending in "." takes its extension from the bitmap type.
         let file = if file.to_string_lossy().ends_with('.') {
@@ -1813,6 +1813,7 @@ impl PyFont {
             file
         };
         let metrics = fontworks_core::metricsfiles::MetricsFlags::from_fm_flags(fm, &file);
+        fontworks_core::generate::prepare(&mut s.font, &file);
         fontworks_core::generate::generate_all(&s.font, &file, &sizes, &pfed, &metrics).map_err(err)?;
         // bitmap_type "bdf" also writes each strike beside the font, as <name>-<pixels>.bdf.
         if bitmap_type.as_deref() == Some("bdf") && file.extension().is_some_and(|e| e != "bdf") {

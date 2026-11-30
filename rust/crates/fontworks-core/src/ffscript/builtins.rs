@@ -501,7 +501,9 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             let metrics = crate::metricsfiles::MetricsFlags::from_fm_flags(fm, path);
             let has = |b: i64| fm != -1 && fm & b != 0;
             let pfed = crate::pfed::Flags { no_fftm: has(0x8000), comments: has(0x20), colors: has(0x40), lookups: has(0x800000), guides: has(0x1000000), background: has(0x2000000), layers: has(0x2000000) };
-            crate::generate::generate_all(&session.font()?.font, path, &sizes, &pfed, &metrics)?;
+            let open = session.font()?;
+            crate::generate::prepare(&mut open.font, path);
+            crate::generate::generate_all(&open.font, path, &sizes, &pfed, &metrics)?;
             Ok(Value::Void)
         }
         "GenerateFamily" => {

@@ -5221,6 +5221,8 @@ struct HintState {
     changed: Vec<bool>,
     manual: Vec<bool>,
     ticked: Vec<bool>,
+    /// Glyphs hinted on this pass.
+    hinted: Vec<bool>,
 }
 
 /// `_SplineCharAutoHint` and `AutoHintRefs`.
@@ -5230,6 +5232,7 @@ fn spline_char_autohint(font: &Font, scs: &mut [Sc], st: &mut HintState, bd: &Bl
     scs[i].countermasks.clear();
     st.changed[i] = false;
     st.manual[i] = false;
+    st.hinted[i] = true;
     if let Some(gd) = glyph_data_build(font, i, bd) {
         scs[i].vstem = gd_find_stems(&gd, 1);
         scs[i].hstem = gd_find_stems(&gd, 0);
@@ -5291,24 +5294,27 @@ fn lib_flag(g: &crate::font::Glyph, key: &str) -> bool {
 }
 
 /// `SplineFontAutoHint` before PostScript output: every glyph changed
-/// since it was last hinted and not hinted by hand gets new hints.
-pub(crate) fn autohint_font(font: &Font, scs: &mut [Sc]) {
+/// since it was last hinted and not hinted by hand gets new hints. The
+/// glyphs it hinted.
+pub(crate) fn autohint_font(font: &Font, scs: &mut [Sc]) -> Vec<bool> {
+    let none = vec![false; font.glyphs.len()];
     if crate::order2::is_quadratic_font(font) {
-        return;
+        return none;
     }
     let changed: Vec<bool> = font.glyphs.iter().map(|g| lib_flag(g, "changedsincelasthinted")).collect();
     let manual: Vec<bool> = font.glyphs.iter().map(|g| lib_flag(g, "manualHints")).collect();
     if !changed.iter().zip(&manual).any(|(c, m)| *c && !*m) {
-        return;
+        return none;
     }
     let bd = quick_blues(font);
     let ticked = changed.iter().zip(&manual).map(|(c, m)| !*c || *m).collect();
-    let mut st = HintState { changed, manual, ticked };
+    let mut st = HintState { changed, manual, ticked, hinted: none };
     for i in 0..scs.len().min(font.glyphs.len()) {
         if st.changed[i] && !st.manual[i] {
             sfsc_autohint(font, scs, &mut st, &bd, i);
         }
     }
+    st.hinted
 }
 
 impl GlyphData {

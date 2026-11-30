@@ -560,7 +560,10 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                             if n.len() < 6 {
                                 break;
                             }
-                            stems.push(DStem { left: (n[0], n[1]), right: (n[2], n[3]), unit: (n[4], n[5]), r#where: Vec::new() });
+                            // The instances: begin end pairs inside <...>.
+                            let inst: Vec<f64> = rest.find('<').filter(|&a| a < rest.len() - tail.len()).map_or(Vec::new(), |a| rest[a + 1..rest.len() - tail.len()].split(|c: char| c.is_whitespace() || c == '>').filter_map(|t| t.parse().ok()).collect());
+                            let r#where = inst.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0], c[1])).collect();
+                            stems.push(DStem { left: (n[0], n[1]), right: (n[2], n[3]), unit: (n[4], n[5]), r#where });
                             rest = tail;
                         }
                     } else {
@@ -579,6 +582,12 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                         let p = |a: (f64, f64)| plist::Value::Array(vec![plist::Value::Real(a.0), plist::Value::Real(a.1)]);
                         let list = stems.iter().map(|d| plist::Value::Array(vec![p(d.left), p(d.right), p(d.unit)])).collect();
                         raw.glyph.lib.insert(format!("{}dhints", crate::ufo::ATTR_PREFIX), plist::Value::Array(list));
+                        // Their instances, one list per stem (glyph.dhints
+                        // in Python has none).
+                        if stems.iter().any(|d| !d.r#where.is_empty()) {
+                            let w = stems.iter().map(|d| plist::Value::Array(d.r#where.iter().flat_map(|w| [plist::Value::Real(w.0), plist::Value::Real(w.1)]).collect())).collect();
+                            raw.glyph.lib.insert(format!("{}{DHINT_WHERE}", crate::ufo::ATTR_PREFIX), plist::Value::Array(w));
+                        }
                     }
                 }
                 "HStem" | "VStem" => {
@@ -1718,20 +1727,53 @@ pub fn write(font: &Font) -> String {
         if !flags.is_empty() {
             o += &format!("Flags: {flags}\n");
         }
-        let hints = |kind: &str, l: &[(f64, f64)]| if l.is_empty() { String::new() } else { format!("{kind}: {}\n", l.iter().map(|(a, w)| if *w < 0.0 { format!("{} {}G", fmt(*a), fmt(-w)) } else { format!("{} {}", fmt(*a), fmt(*w)) }).collect::<Vec<_>>().join(" ")) };
-        o += &hints("HStem", &g.stems.h);
-        o += &hints("VStem", &g.stems.v);
+        // SFDDumpHintList: start, width, G for a ghost, <instances>.
+        let hints = |kind: &str, l: &[crate::splinesave::Stem]| {
+            if l.is_empty() {
+                return String::new();
+            }
+            let g = crate::ffscript::format_g;
+            let one = |h: &crate::splinesave::Stem| {
+                let mut t = format!("{} {}", g(h.start), g(h.width));
+                if h.ghost {
+                    t.push('G');
+                }
+                if !h.r#where.is_empty() {
+                    t += &format!("<{}>", h.r#where.iter().map(|(b, e)| format!("{} {}", g(*b), g(*e))).collect::<Vec<_>>().join(" "));
+                }
+                t
+            };
+            format!("{kind}: {}\n", l.iter().map(one).collect::<Vec<_>>().join(" "))
+        };
+        let (hs, vs) = crate::splinesave::glyph_stem_lists(g);
+        o += &hints("HStem", &hs);
+        o += &hints("VStem", &vs);
         // Diagonal stems: left, right and unit per stem (SFDDumpDHintList).
         if let Some(d) = gattr("dhints").and_then(plist::Value::as_array).filter(|d| !d.is_empty()) {
             let n = |v: &plist::Value| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)).unwrap_or(0.0);
+            let g6 = crate::ffscript::format_g;
+            let wh = gattr(DHINT_WHERE).and_then(plist::Value::as_array);
             let stems: Vec<String> = d
                 .iter()
-                .filter_map(|s| {
+                .enumerate()
+                .filter_map(|(i, s)| {
                     let p: Vec<f64> = s.as_array()?.iter().flat_map(|pt| pt.as_array().map(|a| a.iter().map(n).collect::<Vec<_>>()).unwrap_or_default()).collect();
-                    (p.len() == 6).then(|| p.iter().map(|v| fmt(*v as f64)).collect::<Vec<_>>().join(" "))
+                    if p.len() != 6 {
+                        return None;
+                    }
+                    let mut t = p.iter().map(|v| g6(*v)).collect::<Vec<_>>().join(" ");
+                    let inst: Vec<f64> = wh.and_then(|w| w.get(i)).and_then(plist::Value::as_array).map_or(Vec::new(), |a| a.iter().map(n).collect());
+                    if inst.len() >= 2 {
+                        t += &format!("<{}>", inst.chunks(2).filter(|c| c.len() == 2).map(|c| format!("{} {}", g6(c[0]), g6(c[1]))).collect::<Vec<_>>().join(" "));
+                    }
+                    Some(t)
                 })
                 .collect();
             o += &format!("DStem2: {}\n", stems.join(" "));
+        }
+        let counters = crate::splinesave::glyph_counter_masks(g);
+        if !counters.is_empty() {
+            o += &format!("CounterMasks: {} {}\n", counters.len(), counters.join(" "));
         }
         let kinds = crate::font::anchor_kinds(g);
         // Ligature carets are kept as caret_N anchors.
@@ -1943,6 +1985,9 @@ pub fn load_dir(dir: &Path) -> Result<Font, LoadError> {
     parse(&text, dir)
 }
 
+/// Glyph lib key: the diagonal hints' instances, a list per `dhints` entry.
+pub(crate) const DHINT_WHERE: &str = "dhintwhere";
+
 fn read_strikes(lines: &[&str], font: &mut Font) {
     let slot_key = format!("{}slot", crate::ufo::ATTR_PREFIX);
     let by_slot: HashMap<i64, String> = font.glyphs.iter().filter_map(|g| Some((g.lib.get(&slot_key)?.as_signed_integer()?, g.name.clone()))).collect();
@@ -1983,6 +2028,14 @@ fn read_strikes(lines: &[&str], font: &mut Font) {
             let per_line = (((xmax - xmin) >> 3) + 1).max(1) as usize;
             let rows = (0..h).map(|r| (0..w).map(|c| bytes.get(r * per_line + c / 8).is_some_and(|b| b >> (7 - c % 8) & 1 == 1)).collect()).collect();
             if let Some(n) = name {
+                // SFDGetBitmapChar: a bitmap glyph whose outline glyph is not
+                // em-wide gets widthset (an old winfonts fix FontForge keeps).
+                let em = font.info.units_per_em as i64;
+                if let Some(g) = font.glyphs.iter_mut().find(|g| g.name == n) {
+                    if g.advance as i64 != em {
+                        g.lib.remove(&format!("{}widthset", crate::ufo::ATTR_PREFIX));
+                    }
+                }
                 strike.insert(n, crate::bitmaps::Bitmap { left: xmin as i32, top: ymax as i32 + 1, advance: width.max(0) as u32, rows });
             }
         }
