@@ -1554,7 +1554,12 @@ impl PyFont {
         self.each_selected(|_, g, q| fontworks_core::splineutil::cluster(g, true, within, max, q));
     }
     fn nltransform(&self, xexpr: String, yexpr: String) -> PyResult<()> {
-        self.each_try(|_, g, _| fontworks_core::geometry::nonlinear(&mut g.contours, &xexpr, &yexpr))
+        use fontworks_core::splineutil::nonlineartrans as nl;
+        let (xe, ye) = nl::parse_pair(&xexpr, &yexpr).map_err(|_| pyo3::exceptions::PyTypeError::new_err("Unparseable expression."))?;
+        self.each_try(|f, g, q| {
+            nl::trans_glyph(g, q, &xe, &ye, nl::two_layers(f));
+            Ok(())
+        })
     }
     #[pyo3(signature = (stroke_width, *args))]
     fn changeWeight(&self, stroke_width: f64, args: &Bound<'_, PyTuple>) -> PyResult<()> {

@@ -693,6 +693,23 @@ impl PyLayer {
             })
         });
     }
+    /// The points' selection as [`fontworks_core::splineutil::POINT_SELECTED`]
+    /// keeps it: per contour its point count, then the indices.
+    fn selection_marks(&self) -> plist::Value {
+        Python::attach(|py| {
+            plist::Value::Array(
+                self.contours
+                    .iter()
+                    .map(|c| {
+                        let c = c.borrow(py);
+                        let n = c.points.len() as u64;
+                        let idx = c.points.iter().enumerate().filter(|(_, p)| p.borrow(py).selected).map(|(i, _)| plist::Value::Integer((i as u64).into()));
+                        plist::Value::Array(std::iter::once(plist::Value::Integer(n.into())).chain(idx).collect())
+                    })
+                    .collect(),
+            )
+        })
+    }
     /// Runs a core operation on the layer as a glyph.
     fn with(&mut self, f: impl FnOnce(&mut Glyph, bool)) {
         let mut g = Glyph { contours: self.to_core(), ..Default::default() };
@@ -856,7 +873,9 @@ impl PyGlyph {
         self.with(|font, i| {
             let snapshot = font.clone();
             let q = quadratic(font);
+            let bridged = api_glyph::types_to_core(&mut font.glyphs[i]);
             f(&snapshot, &mut font.glyphs[i], q);
+            api_glyph::types_from_core(&mut font.glyphs[i], bridged);
             font.glyphs[i].mark_changed();
             // A change makes an earlier validation stale (SCCharChangedUpdate).
             font.glyphs[i].lib.remove(&format!("{}validated", fontworks_core::ATTR_PREFIX));
@@ -1373,7 +1392,16 @@ impl PyPen {
         let contour = Contour { points: pts };
         match self.layer {
             0 => font.glyphs[i].background.push(contour),
-            1 => font.glyphs[i].contours.push(contour),
+            1 => {
+                // The pen makes every point pt_curve (SplinePointCreate)
+                // and categorizes none.
+                let before = api_glyph::load_layer(font, &font.glyphs[i], 1).map(|l| l.point_info());
+                font.glyphs[i].contours.push(contour.clone());
+                if let Some(plist::Value::Array(mut info)) = before {
+                    info.push(plist::Value::Array(contour.points.iter().map(|p| plist::Value::Array(vec![plist::Value::Integer(if p.on_curve() { 1 } else { 0 }.into()), plist::Value::Boolean(false)])).collect()));
+                    font.glyphs[i].lib.insert(format!("{}points.1", fontworks_core::ATTR_PREFIX), plist::Value::Array(info));
+                }
+            }
             n => match usize::try_from(n - 2).ok().and_then(|l| font.layers.get(l)).cloned() {
                 Some(name) => font.glyphs[i].layers.entry(name).or_default().push(contour),
                 None => return,

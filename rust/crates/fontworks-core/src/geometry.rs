@@ -282,16 +282,6 @@ pub fn spline_after(c: &Contour, index: usize) -> Option<([f64; 4], [f64; 4])> {
     Some((coef(s.p0.x, s.p1.x, s.p2.x, s.p3.x), coef(s.p0.y, s.p1.y, s.p2.y, s.p3.y)))
 }
 
-/// Applies `x' = xe(x, y)`, `y' = ye(x, y)` to every point.
-pub fn nonlinear(contours: &mut [Contour], xe: &str, ye: &str) -> Result<(), String> {
-    for p in contours.iter_mut().flat_map(|c| c.points.iter_mut()) {
-        let (x, y) = (p.x as f64, p.y as f64);
-        p.x = eval(xe, x, y)? as f64;
-        p.y = eval(ye, x, y)? as f64;
-    }
-    Ok(())
-}
-
 /// Removes the area of `other` from the outline (FontForge's Exclude).
 pub fn exclude(g: &mut Glyph, other: &[Contour], quadratic: bool) -> Result<(), String> {
     let a = crate::ops::to_kurbo(&g.contours);
@@ -316,161 +306,6 @@ pub fn interpolate(a: &[Contour], b: &[Contour], t: f64) -> Result<Vec<Contour>,
         .collect())
 }
 
-/// FontForge's non-linear transform expressions: x, y, numbers, + - * /
-/// ^ (and **), unary minus, comparison and ?: , parentheses, and the
-/// functions sin cos tan log exp sqrt abs rint float ceil floor atan2.
-pub fn eval(e: &str, x: f64, y: f64) -> Result<f64, String> {
-    struct P<'a> {
-        s: &'a [u8],
-        i: usize,
-        x: f64,
-        y: f64,
-    }
-    impl P<'_> {
-        fn ws(&mut self) {
-            while self.s.get(self.i).is_some_and(|c| c.is_ascii_whitespace()) {
-                self.i += 1;
-            }
-        }
-        fn eat(&mut self, t: &str) -> bool {
-            self.ws();
-            if self.s[self.i..].starts_with(t.as_bytes()) {
-                self.i += t.len();
-                true
-            } else {
-                false
-            }
-        }
-        fn cond(&mut self) -> Result<f64, String> {
-            let c = self.cmp()?;
-            if self.eat("?") {
-                let a = self.cond()?;
-                if !self.eat(":") {
-                    return Err("expected :".into());
-                }
-                let b = self.cond()?;
-                return Ok(if c != 0.0 { a } else { b });
-            }
-            Ok(c)
-        }
-        fn cmp(&mut self) -> Result<f64, String> {
-            let a = self.sum()?;
-            for (op, f) in [("<=", (|a, b| a <= b) as fn(f64, f64) -> bool), (">=", |a, b| a >= b), ("==", |a, b| a == b), ("!=", |a, b| a != b), ("<", |a, b| a < b), (">", |a, b| a > b)] {
-                if self.eat(op) {
-                    let b = self.sum()?;
-                    return Ok(f(a, b) as i32 as f64);
-                }
-            }
-            Ok(a)
-        }
-        fn sum(&mut self) -> Result<f64, String> {
-            let mut v = self.term()?;
-            loop {
-                if self.eat("+") {
-                    v += self.term()?;
-                } else if self.eat("-") {
-                    v -= self.term()?;
-                } else {
-                    return Ok(v);
-                }
-            }
-        }
-        fn term(&mut self) -> Result<f64, String> {
-            let mut v = self.unary()?;
-            loop {
-                self.ws();
-                if self.s[self.i..].starts_with(b"**") {
-                    return Ok(v);
-                }
-                if self.eat("*") {
-                    v *= self.unary()?;
-                } else if self.eat("/") {
-                    v /= self.unary()?;
-                } else if self.eat("%") {
-                    v %= self.unary()?;
-                } else {
-                    return Ok(v);
-                }
-            }
-        }
-        fn power(&mut self) -> Result<f64, String> {
-            let b = self.atom()?;
-            if self.eat("^") || self.eat("**") {
-                return Ok(b.powf(self.unary()?));
-            }
-            Ok(b)
-        }
-        fn unary(&mut self) -> Result<f64, String> {
-            if self.eat("-") {
-                return Ok(-self.unary()?);
-            }
-            if self.eat("!") {
-                return Ok((self.unary()? == 0.0) as i32 as f64);
-            }
-            self.power()
-        }
-        fn atom(&mut self) -> Result<f64, String> {
-            self.ws();
-            if self.eat("(") {
-                let v = self.cond()?;
-                if !self.eat(")") {
-                    return Err("expected )".into());
-                }
-                return Ok(v);
-            }
-            let start = self.i;
-            if self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || *c == b'.') {
-                while self.s.get(self.i).is_some_and(|c| c.is_ascii_digit() || *c == b'.' || *c == b'e') {
-                    self.i += 1;
-                }
-                return std::str::from_utf8(&self.s[start..self.i]).unwrap().parse().map_err(|_| "bad number".to_string());
-            }
-            while self.s.get(self.i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') {
-                self.i += 1;
-            }
-            let word = std::str::from_utf8(&self.s[start..self.i]).unwrap().to_string();
-            match word.as_str() {
-                "x" => Ok(self.x),
-                "y" => Ok(self.y),
-                "pi" => Ok(std::f64::consts::PI),
-                "e" => Ok(std::f64::consts::E),
-                "" => Err(format!("unexpected input at {}", self.i)),
-                f => {
-                    if !self.eat("(") {
-                        return Err(format!("unknown name {f}"));
-                    }
-                    let a = self.cond()?;
-                    let b = if self.eat(",") { Some(self.cond()?) } else { None };
-                    if !self.eat(")") {
-                        return Err("expected )".into());
-                    }
-                    Ok(match f {
-                        "sin" => a.sin(),
-                        "cos" => a.cos(),
-                        "tan" => a.tan(),
-                        "log" => a.ln(),
-                        "exp" => a.exp(),
-                        "sqrt" => a.sqrt(),
-                        "abs" => a.abs(),
-                        "rint" => a.round(),
-                        "float" => a,
-                        "ceil" => a.ceil(),
-                        "floor" => a.floor(),
-                        "atan2" => a.atan2(b.unwrap_or(1.0)),
-                        other => return Err(format!("unknown function {other}")),
-                    })
-                }
-            }
-        }
-    }
-    let mut p = P { s: e.as_bytes(), i: 0, x, y };
-    let v = p.cond()?;
-    p.ws();
-    if p.i < p.s.len() {
-        return Err(format!("unexpected input at {}", p.i));
-    }
-    Ok(v)
-}
 
 #[cfg(test)]
 mod tests {
@@ -483,8 +318,17 @@ mod tests {
 
     #[test]
     fn contour_operations_work() {
-        assert_eq!(eval("x*2 + sin(0) - -y^2", 3.0, 2.0).unwrap(), 10.0);
-        assert_eq!(eval("x > 1 ? 5 : 6", 3.0, 0.0).unwrap(), 5.0);
+        use crate::splineutil::nonlineartrans::{parse, Ctx};
+        let eval = |e: &str, x: f64, y: f64| {
+            let e = parse(e).unwrap();
+            Ctx { x: 0.0, y: 0.0, name: "", xe: &e, ye: &e }.apply(x, y).0
+        };
+        // Unary minus binds tighter than ^ in FontForge's grammar.
+        assert_eq!(eval("x*2 + sin(0) - -y^2", 3.0, 2.0), 2.0);
+        assert_eq!(eval("x > 1 ? 5 : 6", 3.0, 0.0), 5.0);
+        // && and || look only at their left operand, as FontForge's do.
+        assert_eq!(eval("x && 0", 3.0, 0.0), 1.0);
+        assert!(parse("x +").is_err());
         let sq = [square()];
         assert_eq!(bounds_at(&sq, true, 50.0, None), Some((0.0, 100.0)));
         assert!(!self_intersects(&sq) && similar(&sq, &sq, 0.5));

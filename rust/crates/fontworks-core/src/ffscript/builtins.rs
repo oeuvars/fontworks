@@ -1357,7 +1357,15 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
         "NonLinearTransform" => {
             let (xe, ye) = (arg(0).map(s).unwrap_or_else(|| "x".into()), arg(1).map(s).unwrap_or_else(|| "y".into()));
-            each(session, move |_, g, _| crate::geometry::nonlinear(&mut g.contours, &xe, &ye))
+            use crate::splineutil::nonlineartrans as nl;
+            if quadratic(&session.font()?.font) {
+                return Err("Can only be applied to cubic (PostScript) fonts".into());
+            }
+            let (xe, ye) = nl::parse_pair(&xe, &ye).map_err(|_| "Bad expression".to_string())?;
+            each(session, move |f, g, q| {
+                nl::trans_glyph(g, q, &xe, &ye, nl::two_layers(f));
+                Ok(())
+            })
         }
         "ExpandStroke" => {
             let w = n(arg(0), 20.0) as f64;

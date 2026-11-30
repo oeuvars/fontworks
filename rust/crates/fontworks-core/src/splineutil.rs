@@ -25,6 +25,8 @@ use crate::outline::{Contour, Point, PointType};
 pub mod splineoverlap;
 #[path = "stemdb.rs"]
 pub(crate) mod stemdb;
+#[path = "nonlineartrans.rs"]
+pub mod nonlineartrans;
 
 /// Glyph lib key: per foreground contour, FontForge's type for each point
 /// (0 curve, 1 corner, 2 tangent, 3 hv curve, -1 for control points), as
@@ -151,6 +153,16 @@ struct Ss {
 struct FitPoint {
     p: Bp,
     t: f64,
+}
+
+/// SigmaDeltas' bounds along the chord.
+#[derive(Clone, Copy, Debug, Default)]
+struct DotBounds {
+    unit: Bp,
+    base: Bp,
+    len: f64,
+    min: f64,
+    max: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1981,6 +1993,12 @@ impl Splines {
     /// slopes and picks handle lengths that match the area and moment of
     /// the splines being replaced (Raph Levien's fit).
     fn approx_slopes(&mut self, from: Pid, to: Pid, mid: &[FitPoint], order2: bool) -> Sid {
+        self.approx_slopes_mt(from, to, mid, order2, false)
+    }
+
+    /// ApproximateSplineFromPointsSlopes; `matrix` picks `mt_matrix`
+    /// over `mt_levien`.
+    fn approx_slopes_mt(&mut self, from: Pid, to: Pid, mid: &[FitPoint], order2: bool, matrix: bool) -> Sid {
         let (fp, tp) = (self.p[from].clone(), self.p[to].clone());
         let hv_from = !fp.nonextcp && (fp.nextcp.x == fp.me.x || fp.nextcp.y == fp.me.y);
         let hv_to = !tp.noprevcp && (tp.prevcp.x == tp.me.x || tp.prevcp.y == tp.me.y);
@@ -2106,12 +2124,339 @@ impl Splines {
             self.p[to].prevcp = tm;
             return self.make3(from, to);
         }
-        if ftlen == 0.0 {
-            // FontForge falls back to its matrix fit (mt_matrix) here, for
-            // a contour that comes back to where it started; not ported.
-            return self.approx_points(from, to, mid, false);
+        if matrix || ftlen == 0.0 {
+            return self.approx_matrix(from, to, mid, [fromunit, tounit, ftunit], ftlen, flen, tlen);
         }
         self.levien(from, to, mid, fromunit, tounit, ftunit, ftlen)
+    }
+
+    /// SigmaDeltas: how far the spline strays from the points it replaces,
+    /// with penalties for leaving their bounds.
+    fn sigma_deltas(&self, s: Sid, mid: &[FitPoint], b: &DBounds, db: &DotBounds) -> f64 {
+        let (fm, tm) = (self.p[self.s[s].from].me, self.p[self.s[s].to].me);
+        let xdiff = (tm.x - fm.x).abs();
+        let ydiff = (tm.y - fm.y).abs();
+        let near_vert = ydiff > 2.0 * xdiff;
+        let near_horiz = xdiff > 2.0 * ydiff;
+        let sp = &self.s[s].s;
+        let closest = |k: usize, sought: f64, close_to: f64| {
+            let ts = cubic_solve_raw(&sp[k], sought).unwrap_or([-999999.0; 3]);
+            let (mut best, mut t) = (9e20, close_to);
+            for &v in &ts {
+                if v > -0.0001 && v < 1.0001 {
+                    let test = (v - close_to).abs();
+                    if test < best {
+                        best = test;
+                        t = v;
+                    }
+                }
+            }
+            t
+        };
+        let mut sum = 0.0;
+        for m in mid {
+            let t = if near_vert {
+                closest(1, m.p.y, m.t)
+            } else if near_horiz {
+                closest(0, m.p.x, m.t)
+            } else {
+                (closest(1, m.p.y, m.t) + closest(0, m.p.x, m.t)) / 2.0
+            };
+            let temp = m.p.x - (((sp[0].a * t + sp[0].b) * t + sp[0].c) * t + sp[0].d);
+            sum += temp * temp;
+            let temp = m.p.y - (((sp[1].a * t + sp[1].b) * t + sp[1].c) * t + sp[1].d);
+            sum += temp * temp;
+        }
+        let (mut min2, mut max2) = (0.0, db.len);
+        for k in 0..2 {
+            let (t1, t2) = find_extrema(&sp[k]);
+            for t in [t1, t2] {
+                if t == -1.0 {
+                    continue;
+                }
+                let x = ((sp[0].a * t + sp[0].b) * t + sp[0].c) * t + sp[0].d;
+                let y = ((sp[1].a * t + sp[1].b) * t + sp[1].c) * t + sp[1].d;
+                let (v, lo, hi) = if k == 0 { (x, b.minx, b.maxx) } else { (y, b.miny, b.maxy) };
+                if v < lo {
+                    sum += (v - lo) * (v - lo);
+                } else if v > hi {
+                    sum += (v - hi) * (v - hi);
+                }
+                let dot = (x - db.base.x) * db.unit.x + (y - db.base.y) * db.unit.y;
+                if dot < min2 {
+                    min2 = dot;
+                }
+                if dot > max2 {
+                    max2 = dot;
+                }
+            }
+        }
+        if db.min == 0.0 && min2 < 0.0 {
+            sum += 10000.0 + min2 * min2;
+        } else if min2 < db.min {
+            sum += 100.0 + (min2 - db.min) * (min2 - db.min);
+        }
+        if db.max == db.len && max2 > db.len {
+            sum += 10000.0 + (max2 - db.max) * (max2 - db.max);
+        } else if max2 > db.max {
+            sum += 100.0 + (max2 - db.max) * (max2 - db.max);
+        }
+        sum
+    }
+
+    /// The `mt_matrix` half of ApproximateSplineFromPointsSlopes: solve
+    /// for the handle lengths by least squares, and when that points a
+    /// handle backwards, search lengths on a grid and refine.
+    #[allow(clippy::too_many_arguments)]
+    fn approx_matrix(&mut self, from: Pid, to: Pid, mid: &[FitPoint], units: [Bp; 3], ftlen: f64, mut flen: f64, mut tlen: f64) -> Sid {
+        const TRY_CNT: usize = 2;
+        const DECIMATION: i32 = 5;
+        let [fromunit, tounit, ftunit] = units;
+        let (fm, tm) = (self.p[from].me, self.p[to].me);
+        let (pt_pf_x, pt_pf_y) = (tm.x - fm.x, tm.y - fm.y);
+        let (mut consts, mut rt_terms, mut rf_terms) = ([0.0f64; 2], [0.0f64; 2], [0.0f64; 2]);
+        for m in mid {
+            let (t, t2) = (m.t, m.t * m.t);
+            let t3 = t2 * t;
+            let factor_from = t - 2.0 * t2 + t3;
+            let factor_to = t2 - t3;
+            let const_x = fm.x - m.p.x + 3.0 * pt_pf_x * t2 - 2.0 * pt_pf_x * t3;
+            let const_y = fm.y - m.p.y + 3.0 * pt_pf_y * t2 - 2.0 * pt_pf_y * t3;
+            let temp1 = 3.0 * (t - 2.0 * t2 + t3);
+            let (rf_term_x, rf_term_y) = (temp1 * fromunit.x, temp1 * fromunit.y);
+            let temp2 = 3.0 * (t2 - t3);
+            let (rt_term_x, rt_term_y) = (-temp2 * tounit.x, -temp2 * tounit.y);
+            consts[0] += factor_from * (fromunit.x * const_x + fromunit.y * const_y);
+            consts[1] += factor_to * (-tounit.x * const_x + -tounit.y * const_y);
+            rf_terms[0] += factor_from * (fromunit.x * rf_term_x + fromunit.y * rf_term_y);
+            rf_terms[1] += factor_to * (-tounit.x * rf_term_x + -tounit.y * rf_term_y);
+            rt_terms[0] += factor_from * (fromunit.x * rt_term_x + fromunit.y * rt_term_y);
+            rt_terms[1] += factor_to * (-tounit.x * rt_term_x + -tounit.y * rt_term_y);
+        }
+        let determinant = rt_terms[0] * rf_terms[1] - rt_terms[1] * rf_terms[0];
+        if determinant != 0.0 {
+            let mut rt = (consts[1] * rf_terms[0] - consts[0] * rf_terms[1]) / determinant;
+            let mut rf = if rf_terms[0] != 0.0 { -(consts[0] + rt * rt_terms[0]) / rf_terms[0] } else { -(consts[1] + rt * rt_terms[1]) / rf_terms[1] };
+            // The C assigns inside its conditions, so a failed first test
+            // still leaves rf changed for the second.
+            let mut first = false;
+            if rf >= 0.0 && rt > 0.0 && rf_terms[0] != 0.0 {
+                rf = -consts[0] / rf_terms[0];
+                first = rf > 0.0;
+            }
+            if first {
+                rt = 0.0;
+            } else if rf < 0.0 && rt <= 0.0 && rt_terms[1] != 0.0 {
+                rt = -consts[1] / rt_terms[1];
+                if rt < 0.0 {
+                    rf = 0.0;
+                }
+            }
+            if rt <= 0.0 && rf >= 0.0 {
+                self.p[from].nextcp = Bp::new(fm.x + rf * fromunit.x, fm.y + rf * fromunit.y);
+                self.p[to].prevcp = Bp::new(tm.x - rt * tounit.x, tm.y - rt * tounit.y);
+                return self.make3(from, to);
+            }
+        }
+        let trylen = (tm.x - fm.x) * fromunit.x + (tm.y - fm.y) * fromunit.y;
+        if trylen > flen {
+            flen = trylen;
+        }
+        let trylen = (fm.x - tm.x) * tounit.x + (fm.y - tm.y) * tounit.y;
+        if trylen > tlen {
+            tlen = trylen;
+        }
+        for m in mid {
+            let trylen = (m.p.x - fm.x) * fromunit.x + (m.p.y - fm.y) * fromunit.y;
+            if trylen > flen {
+                flen = trylen;
+            }
+            let trylen = (m.p.x - tm.x) * tounit.x + (m.p.y - tm.y) * tounit.y;
+            if trylen > tlen {
+                tlen = trylen;
+            }
+        }
+        let fdotft = fromunit.x * ftunit.x + fromunit.y * ftunit.y;
+        let fmax = if fdotft > 0.0 { ftlen / fdotft } else { 1e10 };
+        let tdotft = -tounit.x * ftunit.x - tounit.y * ftunit.y;
+        let tmax = if tdotft > 0.0 { ftlen / tdotft } else { 1e10 };
+        // ApproxBounds.
+        let mut db = DotBounds { unit: ftunit, base: fm, len: ftlen, min: 0.0, max: ftlen };
+        let mut b = DBounds { minx: mid[0].p.x, maxx: mid[0].p.x, miny: mid[0].p.y, maxy: mid[0].p.y };
+        for m in &mid[1..] {
+            if m.p.x > b.maxx {
+                b.maxx = m.p.x;
+            }
+            if m.p.x < b.minx {
+                b.minx = m.p.x;
+            }
+            if m.p.y > b.maxy {
+                b.maxy = m.p.y;
+            }
+            if m.p.y < b.miny {
+                b.miny = m.p.y;
+            }
+            let dot = (m.p.x - db.base.x) * db.unit.x + (m.p.y - db.base.y) * db.unit.y;
+            if dot < db.min {
+                db.min = dot;
+            }
+            if dot > db.max {
+                db.max = dot;
+            }
+        }
+        let mut bestdiff = [1e20f64; TRY_CNT];
+        let (mut besti, mut bestj) = ([-1i32; TRY_CNT], [-1i32; TRY_CNT]);
+        let fdiff = flen / DECIMATION as f64;
+        let tdiff = tlen / DECIMATION as f64;
+        self.p[from].nextcp = fm;
+        let temp = self.new_spline(from, to, false);
+        for i in 1..DECIMATION {
+            self.p[from].nextcp.x += fdiff * fromunit.x;
+            self.p[from].nextcp.y += fdiff * fromunit.y;
+            self.p[to].prevcp = tm;
+            for j in 1..DECIMATION {
+                self.p[to].prevcp.x += tdiff * tounit.x;
+                self.p[to].prevcp.y += tdiff * tounit.y;
+                self.refigure(temp);
+                let curdiff = self.sigma_deltas(temp, mid, &b, &db);
+                for k in 0..TRY_CNT {
+                    if curdiff < bestdiff[k] {
+                        for l in (k + 1..TRY_CNT).rev() {
+                            bestdiff[l] = bestdiff[l - 1];
+                            besti[l] = besti[l - 1];
+                            bestj[l] = bestj[l - 1];
+                        }
+                        bestdiff[k] = curdiff;
+                        besti[k] = i;
+                        bestj[k] = j;
+                        break;
+                    }
+                }
+            }
+        }
+        let mut finaldiff = 1e20;
+        let (mut offn_, mut offp_) = (-1.0f64, -1.0f64);
+        let spline = self.make(from, to, false);
+        let set_n = |sp: &mut Splines, off: f64| sp.p[from].nextcp = Bp::new(fm.x + off * fromunit.x, fm.y + off * fromunit.y);
+        let set_p = |sp: &mut Splines, off: f64| sp.p[to].prevcp = Bp::new(tm.x + off * tounit.x, tm.y + off * tounit.y);
+        for k in -1..TRY_CNT as i32 {
+            if k < 0 {
+                let (ret, nextcp, prevcp) = self.approx_points_old(from, to, mid, false);
+                if ret & 1 == 0 || ret & 2 == 0 {
+                    continue;
+                }
+                let temp1 = (prevcp.x - tm.x) * tounit.x + (prevcp.y - tm.y) * tounit.y;
+                let temp2 = (nextcp.x - fm.x) * fromunit.x + (nextcp.y - fm.y) * fromunit.y;
+                if temp1 <= 0.0 || temp2 <= 0.0 {
+                    continue;
+                }
+                tlen = temp1;
+                flen = temp2;
+            } else {
+                let k = k as usize;
+                if bestj[k] < 0 || besti[k] < 0 {
+                    continue;
+                }
+                tlen = bestj[k] as f64 * tdiff;
+                flen = besti[k] as f64 * fdiff;
+            }
+            set_p(self, tlen);
+            set_n(self, flen);
+            self.refigure(spline);
+            let (mut bettern, mut betterp) = (0i32, 0i32);
+            let (mut incrn, mut incrp) = (tdiff / 2.0, fdiff / 2.0);
+            let (mut offn, mut offp) = (flen, tlen);
+            let mut nocnt = 0;
+            let mut curdiff = self.sigma_deltas(spline, mid, &b, &db);
+            let mut totcnt = 0;
+            loop {
+                set_n(self, offn + incrn);
+                set_p(self, offp);
+                self.refigure(spline);
+                let fadiff = self.sigma_deltas(spline, mid, &b, &db);
+                set_n(self, offn - incrn);
+                self.refigure(spline);
+                let mut fsdiff = self.sigma_deltas(spline, mid, &b, &db);
+                set_n(self, offn);
+                if offn - incrn <= 0.0 {
+                    fsdiff += 1e10;
+                }
+                set_p(self, offp + incrp);
+                self.refigure(spline);
+                let tadiff = self.sigma_deltas(spline, mid, &b, &db);
+                set_p(self, offp - incrp);
+                self.refigure(spline);
+                let mut tsdiff = self.sigma_deltas(spline, mid, &b, &db);
+                set_p(self, offp);
+                if offp - incrp <= 0.0 {
+                    tsdiff += 1e10;
+                }
+                if offn >= incrn && fsdiff < curdiff && (fsdiff < fadiff && fsdiff < tsdiff && fsdiff < tadiff) {
+                    offn -= incrn;
+                    if bettern > 0 {
+                        incrn /= 2.0;
+                    }
+                    bettern = -1;
+                    nocnt = 0;
+                    curdiff = fsdiff;
+                } else if offn + incrn < fmax && fadiff < curdiff && (fadiff <= fsdiff && fadiff < tsdiff && fadiff < tadiff) {
+                    offn += incrn;
+                    if bettern < 0 {
+                        incrn /= 2.0;
+                    }
+                    bettern = 1;
+                    nocnt = 0;
+                    curdiff = fadiff;
+                } else if offp >= incrp && tsdiff < curdiff && (tsdiff <= fsdiff && tsdiff <= fadiff && tsdiff < tadiff) {
+                    offp -= incrp;
+                    if betterp > 0 {
+                        incrp /= 2.0;
+                    }
+                    betterp = -1;
+                    nocnt = 0;
+                    curdiff = tsdiff;
+                } else if offp + incrp < tmax && tadiff < curdiff && (tadiff <= fsdiff && tadiff <= fadiff && tadiff <= tsdiff) {
+                    offp += incrp;
+                    if betterp < 0 {
+                        incrp /= 2.0;
+                    }
+                    betterp = 1;
+                    nocnt = 0;
+                    curdiff = tadiff;
+                } else {
+                    nocnt += 1;
+                    if nocnt > 6 {
+                        break;
+                    }
+                    incrn /= 2.0;
+                    incrp /= 2.0;
+                }
+                if curdiff < 1.0 {
+                    break;
+                }
+                if incrp < tdiff / 1024.0 || incrn < fdiff / 1024.0 {
+                    break;
+                }
+                totcnt += 1;
+                if totcnt > 200 {
+                    break;
+                }
+                if offn < 0.0 || offp < 0.0 {
+                    break;
+                }
+            }
+            if curdiff < finaldiff {
+                finaldiff = curdiff;
+                offn_ = offn;
+                offp_ = offp;
+            }
+        }
+        self.p[to].noprevcp = offp_ == 0.0;
+        self.p[from].nonextcp = offn_ == 0.0;
+        set_p(self, offp_);
+        set_n(self, offn_);
+        self.refigure(spline);
+        spline
     }
 
     #[allow(clippy::too_many_arguments)]

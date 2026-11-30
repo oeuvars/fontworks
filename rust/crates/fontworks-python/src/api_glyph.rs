@@ -627,23 +627,9 @@ impl PyGlyph {
     /// Applies the expressions to the outline and anchors, clamping to
     /// FontForge's coordinate range; returns the glyph.
     fn nltransform(slf: Bound<'_, Self>, xexpr: String, yexpr: String) -> PyResult<Bound<'_, Self>> {
-        let mut out = Ok(());
-        slf.borrow().edit(|_, g, _| {
-            out = geometry::nonlinear(&mut g.contours, &xexpr, &yexpr).and_then(|_| {
-                g.anchors.iter_mut().try_for_each(|a| {
-                    let (x, y) = (a.x, a.y);
-                    let clamp = |v: f64| v.clamp(-32768.0, 32767.0) as f64;
-                    a.x = clamp(geometry::eval(&xexpr, x, y)?);
-                    a.y = clamp(geometry::eval(&yexpr, x, y)?);
-                    Ok::<_, String>(())
-                })
-            });
-            g.contours.iter_mut().flat_map(|c| c.points.iter_mut()).for_each(|p| {
-                p.x = p.x.clamp(-32768.0, 32767.0);
-                p.y = p.y.clamp(-32768.0, 32767.0);
-            });
-        })?;
-        out.map_err(err)?;
+        use fontworks_core::splineutil::nonlineartrans as nl;
+        let (xe, ye) = nl::parse_pair(&xexpr, &yexpr).map_err(|_| pyo3::exceptions::PyTypeError::new_err("Unparseable expression."))?;
+        slf.borrow().edit(|f, g, q| nl::trans_glyph(g, q, &xe, &ye, nl::two_layers(f)))?;
         Ok(slf)
     }
     /// Removes the area of the glyph's background layer (or `layer`).
@@ -956,10 +942,15 @@ impl PyLayer {
     fn selfIntersects(&self) -> bool {
         geometry::self_intersects(&self.to_core())
     }
+    /// SSNLTrans: only the selected points move.
     fn nltransform(&mut self, xexpr: String, yexpr: String) -> PyResult<()> {
-        let mut c = self.to_core();
-        geometry::nonlinear(&mut c, &xexpr, &yexpr).map_err(err)?;
-        *self = PyLayer::from_core(&c, self.is_quadratic);
+        use fontworks_core::splineutil::nonlineartrans as nl;
+        let (xe, ye) = nl::parse_pair(&xexpr, &yexpr).map_err(|_| pyo3::exceptions::PyTypeError::new_err("Unparseable expression."))?;
+        let sel = self.selection_marks();
+        self.with(|g, q| {
+            g.lib.insert(fontworks_core::splineutil::POINT_SELECTED.to_string(), sel);
+            nl::trans_contours(g, q, &xe, &ye, false);
+        });
         Ok(())
     }
     fn addInflections(&mut self) {
@@ -2086,4 +2077,88 @@ impl PyDeviceTable {
     fn __repr__(&self) -> String {
         format!("{{{}}}", self.entries().iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join(", "))
     }
+}
+
+/// Python point kind (corner 0, curve 1, hvcurve 2, tangent 3) to
+/// FontForge's `pointtype` (curve 0, corner 1, tangent 2, hvcurve 3).
+const KIND_TO_PT: [i64; 4] = [1, 0, 3, 2];
+
+/// Gives core operations the point types Python keeps for the
+/// foreground ([`fontworks_core::splineutil::POINT_TYPES`]); true when it
+/// added them.
+pub fn types_to_core(g: &mut Glyph) -> bool {
+    let types = fontworks_core::splineutil::POINT_TYPES;
+    if g.lib.contains_key(types) {
+        return false;
+    }
+    let Some(plist::Value::Array(info)) = g.lib.get(&key("points.1")) else { return false };
+    let nonempty: Vec<&fontworks_core::Contour> = g.contours.iter().filter(|c| !c.points.is_empty()).collect();
+    if info.len() != nonempty.len() {
+        return false;
+    }
+    if nonempty.iter().zip(info).any(|(c, ci)| ci.as_array().is_none_or(|ps| ps.len() != c.points.len())) {
+        return false;
+    }
+    let info = info.clone();
+    // The model's smooth flag is FontForge's "not a corner".
+    for (c, ci) in g.contours.iter_mut().filter(|c| !c.points.is_empty()).zip(&info) {
+        for (p, pi) in c.points.iter_mut().zip(ci.as_array().unwrap()) {
+            let kind = pi.as_array().and_then(|a| a.first()).and_then(plist::Value::as_signed_integer).unwrap_or(0);
+            if p.on_curve() {
+                p.smooth = kind != CORNER;
+            }
+        }
+    }
+    let nonempty: Vec<&fontworks_core::Contour> = g.contours.iter().filter(|c| !c.points.is_empty()).collect();
+    let mut list = Vec::new();
+    for (c, ci) in nonempty.iter().zip(&info) {
+        let ps = ci.as_array().unwrap();
+        list.push(plist::Value::Array(
+            c.points
+                .iter()
+                .zip(ps)
+                .map(|(p, pi)| {
+                    let kind = pi.as_array().and_then(|a| a.first()).and_then(plist::Value::as_signed_integer).unwrap_or(0);
+                    plist::Value::Integer(if p.on_curve() { KIND_TO_PT[(kind & 3) as usize] } else { -1 }.into())
+                })
+                .collect(),
+        ));
+    }
+    g.lib.insert(types.to_string(), plist::Value::Array(list));
+    true
+}
+
+/// After a core operation: the point types it left become the Python
+/// ones again, and the list [`types_to_core`] added goes.
+pub fn types_from_core(g: &mut Glyph, added: bool) {
+    if !added {
+        return;
+    }
+    let types = fontworks_core::splineutil::POINT_TYPES;
+    let Some(plist::Value::Array(list)) = g.lib.remove(types) else { return };
+    let nonempty: Vec<&fontworks_core::Contour> = g.contours.iter().filter(|c| !c.points.is_empty()).collect();
+    if list.len() != nonempty.len() || nonempty.iter().zip(&list).any(|(c, t)| t.as_array().is_none_or(|t| t.len() != c.points.len())) {
+        g.lib.remove(&key("points.1"));
+        return;
+    }
+    let pt_to_kind = |t: i64| KIND_TO_PT.iter().position(|&k| k == t).unwrap_or(0) as i64;
+    let info = nonempty
+        .iter()
+        .zip(&list)
+        .map(|(c, t)| {
+            let t = t.as_array().unwrap();
+            plist::Value::Array(
+                c.points
+                    .iter()
+                    .zip(t)
+                    .map(|(p, t)| {
+                        let t = t.as_signed_integer().unwrap_or(-1);
+                        let kind = if p.on_curve() && t >= 0 { pt_to_kind(t) } else { 0 };
+                        plist::Value::Array(vec![plist::Value::Integer(kind.into()), plist::Value::Boolean(false)])
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    g.lib.insert(key("points.1"), plist::Value::Array(info));
 }
