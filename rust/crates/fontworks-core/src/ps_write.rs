@@ -733,11 +733,31 @@ mod tests {
     }
 
     fn ends(font: &Font, name: &str) -> Vec<(f64, f64)> {
-        font.outline(font.index_of(name).unwrap())
-            .iter()
-            .filter_map(|e| match *e {
-                PathEl::MoveTo(x, y) | PathEl::LineTo(x, y) | PathEl::QuadTo(_, _, x, y) | PathEl::CubicTo(_, _, _, _, x, y) => Some((x, y)),
-                PathEl::Close => None,
+        // splinesave.c writes contours reversed, first point kept; a straight
+        // closing segment (a line, or a curve whose controls lie on it) is
+        // left to closepath.
+        let path = font.ps_outline(font.index_of(name).unwrap());
+        let (mut start, mut last) = ((0.0, 0.0), (0.0, 0.0));
+        let on_chord = |a: (f64, f64), b: (f64, f64), p: (f64, f64)| ((b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)).abs() < 1e-9;
+        path.iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let closing = |x: f64, y: f64| (x, y) == start && matches!(path.get(i + 1), Some(PathEl::Close));
+                let from = last;
+                match *e {
+                    PathEl::MoveTo(x, y) | PathEl::LineTo(x, y) | PathEl::QuadTo(_, _, x, y) | PathEl::CubicTo(_, _, _, _, x, y) => last = (x, y),
+                    PathEl::Close => {}
+                }
+                match *e {
+                    PathEl::MoveTo(x, y) => {
+                        start = (x, y);
+                        Some((x, y))
+                    }
+                    PathEl::LineTo(x, y) if closing(x, y) => None,
+                    PathEl::CubicTo(a, b, c, d, x, y) if closing(x, y) && on_chord(from, (x, y), (a, b)) && on_chord(from, (x, y), (c, d)) => None,
+                    PathEl::LineTo(x, y) | PathEl::QuadTo(_, _, x, y) | PathEl::CubicTo(_, _, _, _, x, y) => Some((x, y)),
+                    PathEl::Close => None,
+                }
             })
             .collect()
     }
@@ -755,7 +775,9 @@ mod tests {
             let file = dir.join(format!("A.{ext}"));
             std::fs::write(&file, &bytes).unwrap();
             let back = crate::open(&file).unwrap();
-            assert_eq!(back.glyphs.len(), font.glyphs.len() + font.index_of(".notdef").is_none() as usize);
+            // Every glyph FontForge writes comes back (it skips the rest).
+            let written: Vec<&str> = (0..font.glyphs.len()).filter(|&i| font.worth_outputting(i)).map(|i| font.glyphs[i].name.as_str()).collect();
+            assert!(written.iter().all(|n| back.index_of(n).is_some()), "{ext}");
             assert_eq!(back.glyph("a").unwrap().advance, font.glyph("a").unwrap().advance);
         }
         let t3 = String::from_utf8(type3(&font)).unwrap();
@@ -813,7 +835,18 @@ mod tests {
         }
         let mut p = Pts(Vec::new());
         inst.evaluate_charstring(gid, &mut p).unwrap();
-        let want = ends(ms[0], name);
+        // The MM writer still draws the model's order (step 9 ports
+        // splinesave.c's MM charstrings, reversed like plain Type 1).
+        let model_ends = |f: &Font| -> Vec<(f64, f64)> {
+            f.outline(f.index_of(name).unwrap())
+                .iter()
+                .filter_map(|e| match *e {
+                    PathEl::MoveTo(x, y) | PathEl::LineTo(x, y) | PathEl::QuadTo(_, _, x, y) | PathEl::CubicTo(_, _, _, _, x, y) => Some((x, y)),
+                    PathEl::Close => None,
+                })
+                .collect()
+        };
+        let want = model_ends(ms[0]);
         assert_eq!(p.0.len(), want.len());
         assert!(p.0.iter().zip(&want).all(|(a, b)| (a.0 - b.0).abs() < 0.02 && (a.1 - b.1).abs() < 0.02), "{:?} vs {:?}", &p.0[..3], &want[..3]);
         // Halfway, each point is the masters' average.
@@ -821,7 +854,7 @@ mod tests {
         let half = f.instance(&halfway);
         let mut q = Pts(Vec::new());
         half.evaluate_charstring(gid, &mut q).unwrap();
-        let other = ends(ms[1], name);
+        let other = model_ends(ms[1]);
         assert!(q.0.iter().zip(want.iter().zip(&other)).all(|(a, (b, c))| (a.0 - (b.0 + c.0) / 2.0).abs() < 0.6 && (a.1 - (b.1 + c.1) / 2.0).abs() < 0.6));
     }
 }

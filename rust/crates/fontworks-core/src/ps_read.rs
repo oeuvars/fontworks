@@ -534,6 +534,28 @@ fn cid0(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
 pub fn cff(path: &Path, data: &[u8]) -> Result<Font, LoadError> {
     use read_fonts::FontRead;
     use read_fonts::ps::cff::dict::{Entry, entries};
+    // A PostScript FontSet resource (what FontForge writes as .cff):
+    // parsepfa.c takes `/Name LEN StartData ` or `(Binary) LEN StartData `
+    // and parses the LEN bytes that follow (hex when the type says Hex).
+    let unwrapped;
+    let data = match data.starts_with(b"%!").then(|| data.windows(9).position(|w| w == b"StartData")).flatten() {
+        Some(at) => {
+            let head = String::from_utf8_lossy(&data[..at]);
+            let mut words = head.split_whitespace().rev();
+            let len: usize = words.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0).ok_or_else(|| err("Failed to parse the StartData command properly, bad count"))?;
+            let hex = words.next().is_some_and(|t| t.starts_with("(H") || t.starts_with("(h"));
+            // "StartData" and the one character after it.
+            let body = data.get(at + 10..).unwrap_or_default();
+            unwrapped = if hex {
+                let digits: Vec<u8> = body.iter().copied().filter(|c| !c.is_ascii_whitespace()).take(len * 2).collect();
+                digits.chunks(2).map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap_or("00"), 16).unwrap_or(0)).collect()
+            } else {
+                body[..len.min(body.len())].to_vec()
+            };
+            &unwrapped[..]
+        }
+        None => data,
+    };
     let fref = read_fonts::ps::cff::CffFontRef::new(data, 0, None).map_err(|_| err("not a CFF font"))?;
     let cff = read_fonts::ps::cff::v1::Cff::read(read_fonts::FontData::new(data)).map_err(|_| err("not a CFF font"))?;
     let strings = cff.strings();
@@ -584,6 +606,10 @@ pub fn load(path: &Path) -> Result<Font, LoadError> {
     if data.first() == Some(&0x80) {
         return crate::type1::load_data(path, &data);
     }
+    // parsepfa.c: a FontSetInit resource holds a CFF after StartData.
+    if head.contains("FontSetInit") && head.contains("StartData") {
+        return cff(path, &data);
+    }
     if head.contains("/CIDFontType 2") || head.contains("/FontType 42") || head.starts_with("%!PS-TrueTypeFont") {
         return type42(path, &data);
     }
@@ -632,8 +658,7 @@ mod tests {
         assert_eq!(ends(&c, "cid00007"), ends(&sample, "cid00007"));
         assert_eq!(c.glyph("cid00007").unwrap().fd, Some(1));
         // Bare CFF, name-keyed and CID-keyed.
-        let order: Vec<String> = ambrosia.glyphs.iter().map(|g| g.name.clone()).collect();
-        let bare = crate::cff_write::cff(&ambrosia, &order).unwrap();
+        let bare = crate::cff_write::bare_font(&ambrosia);
         std::fs::write(dir.join("A.cff"), &bare).unwrap();
         let back = crate::open(dir.join("A.cff")).unwrap();
         assert_eq!((ends(&back, "a"), back.glyph("a").unwrap().advance), (ends(&ambrosia, "a"), ambrosia.glyph("a").unwrap().advance));

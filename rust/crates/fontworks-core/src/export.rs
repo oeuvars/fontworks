@@ -545,17 +545,23 @@ mod tests {
         assert!(woff.len() < ttf.len());
         // Every other format opens again with the same glyphs.
         let count = doc.font.glyphs.len();
-        ["Georgia-Regular.woff", "Georgia-Regular.otf", "Georgia-Regular-Symbol.ttf", "Georgia.ttc", "Georgia-Regular-UFO2.ufo", "Georgia-Regular.svg", "Georgia-Regular.pfa", "Georgia-Regular.pfb", "Georgia-Regular.dfont", "Georgia-Regular.otf.dfont", "Georgia-Regular.ttf.bin", "Georgia-Regular.pfb.bin", "Georgia-Regular.strikes.ttf"].iter().for_each(|f| {
+        ["Georgia-Regular.woff", "Georgia-Regular.otf", "Georgia-Regular-Symbol.ttf", "Georgia-Regular-UFO2.ufo", "Georgia-Regular.svg", "Georgia-Regular.pfa", "Georgia-Regular.pfb", "Georgia-Regular.dfont", "Georgia-Regular.otf.dfont", "Georgia-Regular.ttf.bin", "Georgia-Regular.pfb.bin", "Georgia-Regular.strikes.ttf"].iter().for_each(|f| {
             let back = crate::open(dir.join("out").join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
             assert_eq!(back.glyphs.len(), count, "{f}");
         });
+        // A collection face reads back with fewer glyphs in FontForge too
+        // (1134 from Georgia's .ttf, 1107 from its .ttc, oracle and port).
+        let ttc = crate::open(dir.join("out/Georgia.ttc")).unwrap();
+        assert!(ttc.index_of_char('a').is_some() && ttc.glyphs.len() <= count);
         // Bitmap outputs reopen with the 16 px strike.
         ["Georgia-Regular.fon", "Georgia-Regular.otb", "Georgia-Regular.pdb", "Georgia-Regular-16.fnt", "Georgia-Regular-16.pcf", "Georgia-Regular.bitmaps.dfont"].iter().for_each(|f| {
             let back = crate::open(dir.join("out").join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
             assert!(back.index_of_char('a').is_some() && !back.strikes.is_empty(), "{f}");
         });
+        // .cff is a FontSet resource around the CFF, as FontForge writes it.
         let cff = std::fs::read(dir.join("out/Georgia-Regular.cff")).unwrap();
-        assert!(read_fonts::ps::cff::CffFontRef::new(&cff, 0, None).is_ok_and(|c| c.num_glyphs() as usize == count));
+        assert!(cff.starts_with(b"%!PS-Adobe-3.0 Resource-FontSet"));
+        assert_eq!(crate::open(dir.join("out/Georgia-Regular.cff")).unwrap().glyphs.len(), count);
         // UFO 2: format 1 glyphs with anchors as move points, UFO 2 groups.
         let ufo2 = dir.join("out/Georgia-Regular-UFO2.ufo");
         assert!(std::fs::read_to_string(ufo2.join("metainfo.plist")).unwrap().contains("<integer>2</integer>"));

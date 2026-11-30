@@ -1423,8 +1423,9 @@ mod tests {
         let back = to_cubic(std::slice::from_ref(&q)).remove(0);
         let quads = q.points.iter().filter(|p| p.typ == QCurve).count();
         assert_eq!(back.points.iter().filter(|p| p.typ == Curve).count(), quads);
-        // A quadratic loop of control points starts at an implied point.
+        // A quadratic loop of control points starts at the implied point
+        // between its first two, as ttfbuildcontours creates it.
         let loop_ = Contour { points: vec![p(0., 10., OffCurve), p(10., 10., OffCurve), p(10., 0., OffCurve), p(0., 0., OffCurve)] };
-        assert_eq!(pts(&to_cubic(&[loop_]).remove(0))[0], (0., 5., true));
+        assert_eq!(pts(&to_cubic(&[loop_]).remove(0))[0], (5., 10., true));
     }
 }
