@@ -376,7 +376,13 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         return Err(LoadError::Io(std::io::Error::other("not a FontForge SFD file")));
     }
     let num = |k: &str| header.get(k).and_then(|v| v.trim().parse::<f64>().ok());
-    let quadratic = num("Order2") == Some(1.0);
+    // The foreground's `Layer: 1 <order2> "Fore" ...` line, which newer
+    // files write instead of (or after) Order2.
+    let fore_layer = lines.iter().take_while(|l| !l.starts_with("BeginChars:")).filter_map(|l| l.strip_prefix("Layer: ")).filter_map(|r| {
+        let mut it = r.split_whitespace();
+        (it.next()? == "1").then(|| it.next().and_then(|v| v.parse::<i32>().ok())).flatten()
+    }).last();
+    let quadratic = fore_layer.map_or(num("Order2") == Some(1.0), |o2| o2 != 0);
     let ascent = num("Ascent").unwrap_or(800.0);
     let descent = num("Descent").unwrap_or(200.0);
     let upm = ascent + descent;

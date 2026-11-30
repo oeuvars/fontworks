@@ -1018,12 +1018,15 @@ impl PyGlyph {
         })
     }
     #[getter]
-    fn hhints(&self) -> PyResult<Vec<(f64, f64)>> {
-        self.with(|f, i| fontworks_core::splinesave::glyph_hint_tuples(&f.glyphs[i]).0)
+    fn hhints<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        // A tuple of (start, width) tuples, as FontForge gives them.
+        let h = self.with(|f, i| fontworks_core::splinesave::glyph_hint_tuples(&f.glyphs[i]).0)?;
+        PyTuple::new(py, h)
     }
     #[getter]
-    fn vhints(&self) -> PyResult<Vec<(f64, f64)>> {
-        self.with(|f, i| fontworks_core::splinesave::glyph_hint_tuples(&f.glyphs[i]).1)
+    fn vhints<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let v = self.with(|f, i| fontworks_core::splinesave::glyph_hint_tuples(&f.glyphs[i]).1)?;
+        PyTuple::new(py, v)
     }
     #[setter]
     fn set_hhints(&self, h: Vec<(f64, f64)>) -> PyResult<()> {
