@@ -2540,7 +2540,10 @@ impl Gen1<'_> {
     /// HintSetup.
     fn hint_setup(&mut self, sc: &Sc, mask: &Option<HintMask>, break_subr: bool) {
         let Some(m) = mask else { return };
-        if self.noconflicts || (sc.hstem.is_empty() && sc.vstem.is_empty()) || m.iter().all(|b| *b == 0) {
+        // HintSetup's empty-mask test reads `to->hintmask[i]`, a pointer to
+        // a whole mask, so it never finds a mask empty: an all-zero mask
+        // still calls a hint subr.
+        if self.noconflicts || (sc.hstem.is_empty() && sc.vstem.is_empty()) {
             return;
         }
         let s = self.hint_subr(sc, m) as i32;
