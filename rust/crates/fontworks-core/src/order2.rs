@@ -49,12 +49,17 @@ struct Sp {
     /// A missing control whose stale number matched when FontForge first
     /// numbered the points, so it kept one ([`KEEPCP`]).
     keepcp: bool,
+    /// The coefficients of the spline from this point, and whether it is
+    /// a line, when they are not what SplineRefigure2 gives its points:
+    /// FontForge builds some splines from fitted coefficients and later
+    /// relinks or nudges them without refiguring ([`STALE`]).
+    coef: Option<([Spline1; 2], bool)>,
 }
 
 impl Sp {
     /// `SplinePointCreate`.
     fn new(me: P) -> Sp {
-        Sp { me, nextcp: me, prevcp: me, nonextcp: true, noprevcp: true, pt: Pt::Curve, next: None, prev: None, prev_linear: false, nextcpindex: 0xfffe, ttfindex: 0xfffe, dont: false, keepcp: false }
+        Sp { me, nextcp: me, prevcp: me, nonextcp: true, noprevcp: true, pt: Pt::Curve, next: None, prev: None, prev_linear: false, nextcpindex: 0xfffe, ttfindex: 0xfffe, dont: false, keepcp: false, coef: None }
     }
 }
 
@@ -71,6 +76,7 @@ impl Set {
     }
 
     fn link(&mut self, from: usize, to: usize, linear: bool) {
+        self.pts[from].coef = None;
         self.pts[from].next = Some(to);
         self.pts[to].prev = Some(from);
         self.pts[to].prev_linear = linear;
@@ -106,6 +112,28 @@ impl Set {
                 real_near(b, 0.0)
             });
         self.link(from, to, linear);
+    }
+
+    /// SplineRefigure2's coefficients for the spline from `from`.
+    fn fresh_coef(&self, from: usize) -> ([Spline1; 2], bool) {
+        let f = self.pts[from];
+        let t = self.pts[f.next.unwrap()];
+        if f.nonextcp && t.noprevcp {
+            return ([0, 1].map(|k| Spline1 { a: 0.0, b: 0.0, c: t.me[k] - f.me[k], d: f.me[k] }), true);
+        }
+        let z = |v: f64| if real_near(v, 0.0) { 0.0 } else { v };
+        let s = [0, 1].map(|k| {
+            let c = 2.0 * (f.nextcp[k] - f.me[k]);
+            let b = t.me[k] - f.me[k] - c;
+            Spline1 { a: 0.0, b: z(b), c: z(c), d: f.me[k] }
+        });
+        let linear = s[0].b == 0.0 && s[1].b == 0.0;
+        (s, linear)
+    }
+
+    /// The coefficients the spline from `from` actually has.
+    fn coef_of(&self, from: usize) -> ([Spline1; 2], bool) {
+        self.pts[from].coef.unwrap_or_else(|| self.fresh_coef(from))
     }
 
     /// The points from the first, following the splines.
@@ -268,10 +296,12 @@ fn compare_spline(ps: &Spline, ttf: &[Spline1; 2], tmin: f64, tmax: f64, err: f6
 fn make_quad_spline(o: &mut Set, start: usize, ttf: &[Spline1; 2], at: P, tmax: f64, ps: &Spline) -> usize {
     let end = o.create(at);
     let at = if tmax == 1.0 { ps.to } else { at };
+    // `*new = *ttf`: the spline keeps the fitted coefficients.
     if ttf[0].b == 0.0 && ttf[1].b == 0.0 {
         o.pts[end].noprevcp = true;
         o.pts[end].prevcp = at;
         o.link(start, end, true);
+        o.pts[start].coef = Some((*ttf, true));
     } else {
         let cp = [ttf[0].c / 2.0 + ttf[0].d, ttf[1].c / 2.0 + ttf[1].d];
         o.pts[end].prevcp = cp;
@@ -279,6 +309,7 @@ fn make_quad_spline(o: &mut Set, start: usize, ttf: &[Spline1; 2], at: P, tmax: 
         o.pts[start].nonextcp = false;
         o.pts[end].noprevcp = false;
         o.link(start, end, false);
+        o.pts[start].coef = Some((*ttf, false));
     }
     end
 }
@@ -309,6 +340,8 @@ fn linear_spline(o: &mut Set, ps: &Spline, start: usize, tmax: f64) -> usize {
     let end = o.create(at);
     o.pts[start].nextcp = o.pts[start].me;
     o.link(start, end, true);
+    let me = o.pts[start].me;
+    o.pts[start].coef = Some(([0, 1].map(|k| Spline1 { a: 0.0, b: 0.0, c: at[k] - me[k], d: me[k] }), true));
     end
 }
 
@@ -334,7 +367,15 @@ fn ttfapprox_range(o: &mut Set, ps: &Spline, mut tmin: f64, tmax: f64, mut start
             if cnt == 0 || o.pts[start].noprevcp {
                 return linear_spline(o, ps, start, tmax);
             }
-            // Close enough to the end: move the point there.
+            // Close enough to the end: move the point there; the spline
+            // into it only has its b terms moved by the cubic's end.
+            if let Some(p) = o.pts[start].prev {
+                let (mut c, lin) = o.coef_of(p);
+                let me = o.pts[start].me;
+                c[0].b += ps.to[0] - me[0];
+                c[1].b += ps.to[1] - me[1];
+                o.pts[p].coef = Some((c, lin));
+            }
             let sp = o.pts[start];
             o.pts[start].prevcp = [sp.prevcp[0] + (rend[0] - sp.me[0]), sp.prevcp[1] + (rend[1] - sp.me[1])];
             if let Some(p) = sp.prev.filter(|&p| !o.pts[p].nonextcp) {
@@ -629,10 +670,12 @@ fn already_quadratic(o: &mut Set, ps: &Spline, start: usize) -> Option<usize> {
         return None;
     }
     let sp = o.create(ps.to);
+    // The spline takes the cubic's own coefficients.
     if ps.known_linear {
         o.pts[start].nonextcp = true;
         o.pts[start].nextcp = o.pts[start].me;
         o.link(start, sp, true);
+        o.pts[start].coef = Some((ps.s, true));
     } else {
         let cp = [(x.c + 2.0 * x.d) / 2.0, (y.c + 2.0 * y.d) / 2.0];
         o.pts[start].nonextcp = false;
@@ -640,6 +683,7 @@ fn already_quadratic(o: &mut Set, ps: &Spline, start: usize) -> Option<usize> {
         o.pts[start].nextcp = cp;
         o.pts[sp].prevcp = cp;
         o.link(start, sp, false);
+        o.pts[start].coef = Some((ps.s, false));
     }
     Some(sp)
 }
@@ -689,6 +733,10 @@ fn ttf_cleanup(o: &mut Set) {
                 if test == 0 {
                     break;
                 }
+                // The spline into `test` now ends at `next`, unrefigured.
+                if let Some(p) = o.pts[test].prev {
+                    o.pts[p].coef = Some(o.coef_of(p));
+                }
                 let t = o.pts[test];
                 o.pts[next].prevcp = t.prevcp;
                 o.pts[next].noprevcp = t.noprevcp;
@@ -698,7 +746,10 @@ fn ttf_cleanup(o: &mut Set) {
                     o.pts[p].next = Some(next);
                 }
             } else {
+                // `test` takes over the spline from `next`, unrefigured.
+                let def = o.coef_of(next);
                 let n = o.pts[next];
+                o.pts[test].coef = Some(def);
                 o.pts[test].nextcp = n.nextcp;
                 o.pts[test].nonextcp = n.nonextcp;
                 o.pts[test].next = n.next;
@@ -1044,6 +1095,10 @@ fn ss_ttf_approx_set(c: &Contour, numbers: Option<&Numbers>) -> Option<(Set, boo
         o.pts[last].ttfindex = to.ttfindex;
     }
     if src.closed && last != 0 {
+        // The last spline now ends at the first point, unrefigured.
+        if let Some(p) = o.pts[last].prev {
+            o.pts[p].coef = Some(o.coef_of(p));
+        }
         let l = o.pts[last];
         o.pts[0].prevcp = l.prevcp;
         o.pts[0].noprevcp = l.noprevcp;
@@ -1361,6 +1416,7 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
     };
     let numbers = numbered.then(|| sfd_numbers(cs, &flat));
     let mut keep: Vec<Vec<usize>> = Vec::new();
+    let mut stale: Vec<Vec<(usize, [f64; 9])>> = Vec::new();
     *cs = if quadratic {
         // The points keep the cubic numbers; where FontForge's first
         // numbering then finds a stale number matching for a missing
@@ -1371,6 +1427,7 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
             .map(|(i, c)| {
                 let Some((o, closed)) = ss_ttf_approx_set(c, numbers.as_ref().and_then(|n| n.get(i))) else {
                     keep.push(Vec::new());
+                    stale.push(Vec::new());
                     return c.clone();
                 };
                 let order = o.walk();
@@ -1379,6 +1436,20 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
                 tt_add_points(&mut numbered, false, &mut pnum);
                 let ons: Vec<usize> = (0..out.points.len()).filter(|&k| out.points[k].on_curve()).collect();
                 keep.push(order.iter().enumerate().filter(|(_, p)| numbered.pts[**p].nonextcp && numbered.pts[**p].nextcpindex < 0xfffe).filter_map(|(k, _)| ons.get(k).copied()).collect());
+                // Splines whose coefficients are not their points' own.
+                stale.push(
+                    order
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| o.pts[**p].next.is_some())
+                        .filter_map(|(k, &p)| {
+                            let (c, lin) = o.coef_of(p);
+                            let (f, flin) = o.fresh_coef(p);
+                            let same = lin == flin && (0..2).all(|i| c[i].a == f[i].a && c[i].b == f[i].b && c[i].c == f[i].c && c[i].d == f[i].d);
+                            (!same).then(|| (k, [c[0].a, c[0].b, c[0].c, c[0].d, c[1].a, c[1].b, c[1].c, c[1].d, lin as i32 as f64]))
+                        })
+                        .collect(),
+                );
                 out
             })
             .collect()
@@ -1397,7 +1468,12 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
         g.lib.remove(IMPLIED);
         g.lib.remove(FLAT);
         g.lib.remove(KEEPCP);
+        g.lib.remove(STALE);
         g.lib.remove(crate::splineutil::DONT);
+        if stale.iter().any(|k| !k.is_empty()) {
+            let list = stale.iter().map(|c| plist::Value::Array(c.iter().map(|(k, d)| plist::Value::Array(std::iter::once(plist::Value::Integer((*k as u64).into())).chain(d.iter().map(|v| plist::Value::Real(*v))).collect())).collect())).collect();
+            g.lib.insert(STALE.to_string(), plist::Value::Array(list));
+        }
         if keep.iter().any(|k| !k.is_empty()) {
             g.lib.insert(KEEPCP.to_string(), plist::Value::Array(keep.iter().map(|m| plist::Value::Array(m.iter().map(|&i| plist::Value::Integer((i as u64).into())).collect())).collect()));
         }
@@ -1410,6 +1486,13 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
 /// from the cubic outline matched when FontForge first numbered them), so
 /// TrueType output and point numbers count it.
 pub const KEEPCP: &str = "com.fontworks.attr.ttKeptControl";
+
+/// Glyph lib key: per contour, the splines of a converted glyph whose
+/// coefficients are not what their points give (FontForge fits them, then
+/// relinks or nudges without refiguring): `[k, ax, bx, cx, dx, ay, by,
+/// cy, dy, linear]` for the spline from the `k`th on-curve point. Any
+/// refigure replaces them.
+pub const STALE: &str = "com.fontworks.attr.ttStaleSplines";
 
 /// Whether the font's outlines are quadratic: as a conversion or
 /// `font.is_quadratic` last set it, else as the format and outlines say.
@@ -1433,6 +1516,15 @@ pub fn convert_font_layer(font: &mut Font, layer: Layer, quadratic: bool) {
     if layer == Layer::Fore {
         set_order_flag(font, quadratic);
     }
+    if quadratic {
+        not_changed_since_hinted(font);
+    }
+}
+
+/// SFConvertLayerToOrder2 leaves every glyph not changed since last hinted.
+fn not_changed_since_hinted(font: &mut Font) {
+    let key = format!("{}changedsincelasthinted", crate::ATTR_PREFIX);
+    font.glyphs.iter_mut().for_each(|g| drop(g.lib.remove(&key)));
 }
 
 /// `SFConvertToOrder2` / `SFConvertToOrder3`: every layer of every glyph.
@@ -1445,6 +1537,9 @@ pub fn convert_font(font: &mut Font, quadratic: bool) {
         names.iter().for_each(|n| convert_glyph_layer(g, Layer::Named(n), quadratic, numbered));
     });
     set_order_flag(font, quadratic);
+    if quadratic {
+        not_changed_since_hinted(font);
+    }
 }
 
 #[cfg(test)]

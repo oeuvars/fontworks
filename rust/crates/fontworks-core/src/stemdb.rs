@@ -300,6 +300,8 @@ pub(super) struct GlyphData {
     pub bounds: DBounds,
     pub only_hv: bool,
     pub err: DistErrors,
+    /// FONTWORKS_GLYPH_DATA_DEBUG names this glyph: trace as GLYPH_DATA_DEBUG does.
+    pub debug: bool,
     lspace: Vec<Segment>,
     rspace: Vec<Segment>,
     bothspace: Vec<Segment>,
@@ -763,6 +765,10 @@ impl GlyphData {
                     self.points[idx].x_corner = 2;
                 }
             }
+        }
+        if self.debug {
+            let (pd, q) = (&self.points[idx], self.pt(sp).clone());
+            eprintln!("PI {idx} me {:.4} {:.4} ttf {} ncp {} nonext {} noprev {} nextcp {:.4} {:.4} prevcp {:.4} {:.4} nu {:.6} {:.6} pu {:.6} {:.6} nz {} pz {} nlin {} plin {} col {} xe {} ye {} xc {} yc {}", q.me.x, q.me.y, self.ttfindex[sp], self.nextcpindex[sp], q.nonextcp as i32, q.noprevcp as i32, q.nextcp.x, q.nextcp.y, q.prevcp.x, q.prevcp.y, pd.nextunit.x, pd.nextunit.y, pd.prevunit.x, pd.prevunit.y, pd.nextzero as i32, pd.prevzero as i32, pd.nextlinear as i32, pd.prevlinear as i32, pd.colinear as i32, pd.x_extr, pd.y_extr, pd.x_corner, pd.y_corner);
         }
         if HINT_DIAGONAL_INTERSECTIONS {
             let pd = &mut self.points[idx];
@@ -3450,6 +3456,22 @@ impl GlyphData {
             }
         }
         let bcnt = bothspace.len();
+        if self.debug {
+            let st = &self.stems[stem];
+            let mut o = format!("Active zones for stem l={:.2},{:.2} r={:.2},{:.2} dir={:.2},{:.2}:\n", st.left.x, st.left.y, st.right.x, st.right.y, st.unit.x, st.unit.y);
+            let seg = |o: &mut String, tag: &str, s: &Segment, both: bool| {
+                if both {
+                    *o += &format!("\t{tag} space\n");
+                } else {
+                    *o += &format!("\t{tag} space curved={}\n", s.curved);
+                }
+                *o += &format!("\t\tstart={:.2},base={:.2},curved={}\n\t\tend={:.2},base={:.2},curved={}\n", s.start, s.sbase, s.scurved, s.end, s.ebase, s.ecurved);
+            };
+            lspace.iter().take(lcnt).for_each(|s| seg(&mut o, "left", s, false));
+            rspace.iter().take(rcnt).for_each(|s| seg(&mut o, "right", s, false));
+            bothspace.iter().for_each(|s| seg(&mut o, "both", s, true));
+            eprintln!("{o}");
+        }
         let st = self.stems[stem].clone();
         let err = if st.unit.x == 0.0 || st.unit.y == 0.0 { self.err.hv } else { self.err.diag };
         let lmin = if st.lmin < -err { st.lmin } else { -err };
@@ -3623,6 +3645,11 @@ impl GlyphData {
         }
         self.stems[stem].len = len;
         self.stems[stem].clen = len + clen;
+        if self.debug {
+            let st = &self.stems[stem];
+            eprintln!("ACTIVE l={:.2},{:.2} acnt {acnt} activecnt {} len {len:.4} clen {:.4}", st.left.x, st.left.y, st.activecnt, len + clen);
+            st.active.iter().take(acnt).for_each(|a| eprintln!("  seg {:.4} {:.4} curved {}", a.start, a.end, a.curved));
+        }
         self.activespace = act;
     }
 }
@@ -5296,6 +5323,7 @@ pub(super) fn glyph_data_build_with(font: &Font, index: usize, bd: &BlueData, ex
         bounds,
         only_hv,
         err,
+        debug: std::env::var("FONTWORKS_GLYPH_DATA_DEBUG").is_ok_and(|v| v == "*" || v == g.name),
         lspace: Vec::new(),
         rspace: Vec::new(),
         bothspace: Vec::new(),

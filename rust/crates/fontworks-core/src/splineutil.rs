@@ -135,6 +135,10 @@ struct Sl {
     knownlinear: bool,
     knowncurved: bool,
     isquadratic: bool,
+    /// Coefficients FontForge gave the spline other than its points'
+    /// own (fitted in conversion, kept through relinks without
+    /// SplineRefigure): ax bx cx dx ay by cy dy, and 1 for a line.
+    stale: Option<[f64; 9]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -462,7 +466,20 @@ impl Splines {
     }
 
     fn refigure(&mut self, s: Sid) {
+        self.s[s].stale = None;
         if self.s[s].order2 { self.refigure2(s) } else { self.refigure3(s) }
+    }
+
+    /// Gives a spline the coefficients FontForge left it with (see
+    /// [`Sl::stale`]).
+    fn apply_stale(&mut self, s: Sid, def: [f64; 9]) {
+        let sl = &mut self.s[s];
+        sl.s = [Spline1 { a: def[0], b: def[1], c: def[2], d: def[3] }, Spline1 { a: def[4], b: def[5], c: def[6], d: def[7] }];
+        let linear = def[8] != 0.0;
+        sl.islinear = linear;
+        sl.knownlinear = linear;
+        sl.isquadratic = !linear;
+        sl.stale = Some(def);
     }
 
     fn refigure_opt(&mut self, s: Option<Sid>) {
@@ -3874,7 +3891,44 @@ fn glyph_splines(g: &Glyph, order2: bool) -> Splines {
     let has_code = g.instructions.as_ref().is_some_and(|c| !c.is_empty());
     let dont = read_dont(g);
     let keep = read_lists(g, crate::order2::KEEPCP);
-    Splines::from_marked_kept(&g.contours, order2, &read_marks(g), has_code, dont.as_deref(), &keep, &read_types(g), &read_selected(g))
+    let mut sp = Splines::from_marked_kept(&g.contours, order2, &read_marks(g), has_code, dont.as_deref(), &keep, &read_types(g), &read_selected(g));
+    if order2 {
+        apply_stale_list(&mut sp, g);
+    }
+    sp
+}
+
+/// The splines [`crate::order2::STALE`] lists keep FontForge's stale
+/// coefficients: per contour, the spline from its `k`th on-curve point.
+fn apply_stale_list(sp: &mut Splines, g: &Glyph) {
+    let Some(cs) = g.lib.get(crate::order2::STALE).and_then(plist::Value::as_array) else { return };
+    let sets: Vec<Ss> = sp.sets.iter().flatten().copied().collect();
+    let num = |v: &plist::Value| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)).unwrap_or(0.0);
+    for (ss, list) in sets.iter().zip(cs) {
+        let Some(list) = list.as_array() else { continue };
+        let mut splines = Vec::new();
+        let mut p = ss.first;
+        while let Some(n) = sp.p[p].next {
+            splines.push(n);
+            p = sp.s[n].to;
+            if p == ss.first {
+                break;
+            }
+        }
+        for e in list.iter().filter_map(plist::Value::as_array) {
+            let v: Vec<f64> = e.iter().map(num).collect();
+            if v.len() != 10 {
+                continue;
+            }
+            let Some(&s) = splines.get(v[0] as usize) else { continue };
+            let def = [v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]];
+            // Only where the spline still starts about where they did.
+            let f = sp.p[sp.s[s].from].me;
+            if rint(f.x) == rint(def[3]) && rint(f.y) == rint(def[7]) {
+                sp.apply_stale(s, def);
+            }
+        }
+    }
 }
 
 /// The points an SFD saved as selected, per contour: the contour's point
@@ -3903,6 +3957,30 @@ fn set_glyph(g: &mut Glyph, sp: &Splines) {
     if g.lib.contains_key(POINT_TYPES) {
         let list = sp.sets.iter().flatten().map(|ss| plist::Value::Array(sp.point_types(*ss).into_iter().map(|t| plist::Value::Integer(t.into())).collect())).collect();
         g.lib.insert(POINT_TYPES.to_string(), plist::Value::Array(list));
+    }
+    if sp.order2 && g.lib.contains_key(crate::order2::STALE) {
+        let list: Vec<plist::Value> = sp
+            .sets
+            .iter()
+            .flatten()
+            .map(|ss| {
+                let mut out = Vec::new();
+                let (mut p, mut k) = (ss.first, 0usize);
+                loop {
+                    let Some(n) = sp.p[p].next else { break };
+                    if let Some(d) = sp.s[n].stale {
+                        out.push(plist::Value::Array(std::iter::once(plist::Value::Integer((k as u64).into())).chain(d.iter().map(|v| plist::Value::Real(*v))).collect()));
+                    }
+                    k += 1;
+                    p = sp.s[n].to;
+                    if p == ss.first {
+                        break;
+                    }
+                }
+                plist::Value::Array(out)
+            })
+            .collect();
+        g.lib.insert(crate::order2::STALE.to_string(), plist::Value::Array(list));
     }
     if sp.order2 && g.lib.contains_key(crate::order2::KEEPCP) {
         let list = sp.point_marks(|p| p.keepcp).iter().map(|m| plist::Value::Array(m.iter().map(|&i| plist::Value::Integer((i as u64).into())).collect())).collect();
