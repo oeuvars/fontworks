@@ -1480,14 +1480,20 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             })
         }
         "Inline" => {
-            let (w, gap) = (n(arg(0), 10.0) as f64, n(arg(1), 20.0) as f64);
-            each(session, move |_, g, q| crate::ops::inline_effect(g, gap, w, q))
+            let (w, inset) = (n(arg(0), 0.0), n(arg(1), 0.0));
+            each(session, move |_, g, q| {
+                crate::splineutil::splinestroke::inline(g, w, inset, q);
+                Ok(())
+            })
         }
-        "Outline" | "Wireframe" => {
-            let w = n(arg(0), 10.0) as f64;
-            each(session, move |_, g, q| crate::ops::outline_effect(g, w, q))
+        "Outline" => {
+            let w = n(arg(0), 0.0);
+            each(session, move |_, g, q| {
+                crate::splineutil::splinestroke::outline(g, w, q);
+                Ok(())
+            })
         }
-        "Shadow" => {
+        "Shadow" | "Wireframe" => {
             let (angle, w) = (n(arg(0), -45.0).to_radians(), n(arg(2), 20.0));
             each(session, move |_, g, q| crate::ops::shadow(g, (w * angle.cos()).abs() as f64, -(w * angle.sin()).abs() as f64, q))
         }

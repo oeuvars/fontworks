@@ -2605,6 +2605,12 @@ impl Splines {
     /// SplineSetStroke over every contour; the result replaces them.
     fn stroke_all(&mut self, si: &StrokeInfo, order2: bool) {
         let srcs: Vec<Ss> = self.sets.iter().flatten().copied().collect();
+        let out = self.stroke_sets(srcs, si, order2);
+        self.sets = out.into_iter().map(Some).collect();
+    }
+
+    /// SplineSetStroke: the stroke of `srcs`, which stay as they are.
+    fn stroke_sets(&mut self, srcs: Vec<Ss>, si: &StrokeInfo, order2: bool) -> Vec<Ss> {
         let mut smpl = super::Simplify { flags: super::sf::FORCE_LINES | super::sf::MERGE_LINES | super::sf::SMOOTH_CURVES | super::sf::SET_START_TO_EXTREMUM, err: 0.25, tan_bounds: 0.1, linefixup: 0.005, linelenmax: 0.0 };
         let mr = if si.height != 0.0 { si.height / 2.0 } else { si.width / 2.0 };
         let ratio_al = match si.al {
@@ -2686,25 +2692,26 @@ impl Splines {
                 out.extend(self.set_stroke(ss, &mut c));
             }
         }
-        self.sets = out.into_iter().map(Some).collect();
-        if order2 {
-            self.convert_to_order2();
-        }
-        if si.rmov == Rmov::Layer {
-            self.remove_overlap(super::splineoverlap::Overlap::Remove);
-        }
-        if si.extrema {
-            for i in 0..self.sets.len() {
-                if self.sets[i].is_some() {
-                    self.set_add_extrema(i, super::Extrema::All, 1000.0);
+        self.with_sets(out, |sp| {
+            if order2 {
+                sp.convert_to_order2();
+            }
+            if si.rmov == Rmov::Layer {
+                sp.remove_overlap(super::splineoverlap::Overlap::Remove);
+            }
+            if si.extrema {
+                for i in 0..sp.sets.len() {
+                    if sp.sets[i].is_some() {
+                        sp.set_add_extrema(i, super::Extrema::All, 1000.0);
+                    }
                 }
             }
-        }
-        if si.simplify {
-            self.char_simplify(&smpl, None);
-        } else {
-            self.categorize_all();
-        }
+            if si.simplify {
+                sp.char_simplify(&smpl, None);
+            } else {
+                sp.categorize_all();
+            }
+        })
     }
 
     /// Appends another arena's contours, returning them.
@@ -2777,4 +2784,38 @@ pub fn unit_shape(n: i32) -> Contour {
     let mut sp = Splines { p: Vec::new(), s: Vec::new(), sets: Vec::new(), order2: false };
     let ss = sp.unit_shape(n);
     sp.set_contour(ss)
+}
+
+/// FVOutline on one glyph: the outline `width` wide around the contours,
+/// added to them.
+pub fn outline(g: &mut crate::font::Glyph, width: f64, order2: bool) {
+    if g.contours.is_empty() {
+        return;
+    }
+    let si = StrokeInfo { removeexternal: true, width: width * 2.0, ..Default::default() };
+    super::run(g, order2, |sp| {
+        let base: Vec<Ss> = sp.sets.iter().flatten().copied().collect();
+        let temp = sp.stroke_sets(base.clone(), &si, order2);
+        let all: Vec<Ss> = base.into_iter().chain(temp).collect();
+        let all = sp.sets_correct(all);
+        sp.sets = all.into_iter().map(Some).collect();
+    });
+}
+
+/// FVInline on one glyph: an outline `width` wide set in by `inset`.
+pub fn inline(g: &mut crate::font::Glyph, width: f64, inset: f64, order2: bool) {
+    if g.contours.is_empty() {
+        return;
+    }
+    let mut si = StrokeInfo { removeexternal: true, ..Default::default() };
+    super::run(g, order2, |sp| {
+        let base: Vec<Ss> = sp.sets.iter().flatten().copied().collect();
+        si.width = width * 2.0;
+        let temp = sp.stroke_sets(base.clone(), &si, order2);
+        si.width = (width + inset) * 2.0;
+        let temp2 = sp.stroke_sets(base.clone(), &si, order2);
+        let all: Vec<Ss> = base.into_iter().chain(temp).chain(temp2).collect();
+        let all = sp.sets_correct(all);
+        sp.sets = all.into_iter().map(Some).collect();
+    });
 }

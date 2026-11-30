@@ -138,36 +138,16 @@ pub fn thin(g: &mut Glyph, amount: f64, quadratic: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// The outline drawn as a hollow line `width` units thick, inside the
-/// original edge (FontForge's Outline effect).
+/// FontForge's Outline effect (FVOutline).
 pub fn outline_effect(g: &mut Glyph, width: f64, quadratic: bool) -> Result<(), String> {
-    let original = g.clone();
-    let mut inner = g.clone();
-    thin(&mut inner, width * 2.0, quadratic)?;
-    transform(&mut inner, [1.0, 0.0, 0.0, 1.0, width, 0.0]);
-    let result = linesweeper::binary_op(&to_kurbo(&original.contours), &to_kurbo(&inner.contours), linesweeper::FillRule::NonZero, linesweeper::BinaryOp::Difference).map_err(|e| e.to_string())?;
-    g.contours = result.contours().flat_map(|c| from_kurbo(&c.path, quadratic)).collect();
-    correct_direction(g, quadratic);
+    crate::splineutil::splinestroke::outline(g, width, quadratic);
     Ok(())
 }
 
-/// A thin line cut into the glyph `gap` units inside its edge (Inline).
+/// FontForge's Inline effect (FVInline): an outline `width` wide set in
+/// by `gap`.
 pub fn inline_effect(g: &mut Glyph, gap: f64, width: f64, quadratic: bool) -> Result<(), String> {
-    let original = g.contours.clone();
-    let shrunk = |amount: f64| -> Result<Vec<Contour>, String> {
-        let mut h = Glyph { contours: original.clone(), advance: g.advance, ..Default::default() };
-        thin(&mut h, amount * 2.0, quadratic)?;
-        transform(&mut h, [1.0, 0.0, 0.0, 1.0, amount, 0.0]);
-        Ok(h.contours)
-    };
-    let (outer, inner) = (shrunk(gap)?, shrunk(gap + width)?);
-    let ring = linesweeper::binary_op(&to_kurbo(&outer), &to_kurbo(&inner), linesweeper::FillRule::NonZero, linesweeper::BinaryOp::Difference).map_err(|e| e.to_string())?;
-    let cut = linesweeper::binary_op(&to_kurbo(&original), &ring.contours().fold(BezPath::new(), |mut p, c| {
-        p.extend(c.path.iter());
-        p
-    }), linesweeper::FillRule::NonZero, linesweeper::BinaryOp::Difference).map_err(|e| e.to_string())?;
-    g.contours = cut.contours().flat_map(|c| from_kurbo(&c.path, quadratic)).collect();
-    correct_direction(g, quadratic);
+    crate::splineutil::splinestroke::inline(g, width, gap, quadratic);
     Ok(())
 }
 
