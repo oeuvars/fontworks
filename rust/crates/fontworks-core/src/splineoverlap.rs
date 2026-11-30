@@ -726,7 +726,7 @@ impl Splines {
     }
 
     /// SplineSetReverse (without spiros, which the model has none of).
-    fn reverse_set(&mut self, ss: &mut Ss) {
+    pub(super) fn reverse_set(&mut self, ss: &mut Ss) {
         let Some(first_spline) = self.p[ss.first].next else { return };
         let swap_cps = |p: &mut Sp| {
             std::mem::swap(&mut p.nextcp, &mut p.prevcp);
@@ -786,7 +786,7 @@ impl Splines {
     /// encloses (1 clockwise, 0 counter-clockwise, -1 open or flat). The C
     /// counts edge crossings on scan lines; for the simple contours Exclude
     /// leaves the two agree.
-    fn is_clockwise(&self, ss: Ss) -> i32 {
+    pub(super) fn is_clockwise(&self, ss: Ss) -> i32 {
         if self.p[ss.first].prev.is_none() {
             return -1;
         }
@@ -3353,6 +3353,26 @@ pub fn remove_null_splines(g: &mut Glyph, order2: bool) {
         return;
     }
     let mut sp = glyph_splines(g, order2);
+    // The points each contour reaches, to see whether anything went.
+    let reach = |sp: &Splines| -> usize {
+        sp.sets
+            .iter()
+            .flatten()
+            .map(|ss| {
+                let mut n = 1;
+                let mut p = ss.first;
+                while let Some(s) = sp.p[p].next {
+                    p = sp.s[s].to;
+                    if p == ss.first || n > sp.p.len() {
+                        break;
+                    }
+                    n += 1;
+                }
+                n
+            })
+            .sum()
+    };
+    let before = reach(&sp);
     let mut ov = Ov { sp: &mut sp, m: Vec::new(), ml: Vec::new(), il: Vec::new() };
     for si in 0..ov.sp.sets.len() {
         let Some(ss) = ov.sp.sets[si] else { continue };
@@ -3363,7 +3383,9 @@ pub fn remove_null_splines(g: &mut Glyph, order2: bool) {
         }
         ov.rm_null_splines(si);
     }
-    set_glyph(g, &sp);
+    if reach(&sp) != before {
+        set_glyph(g, &sp);
+    }
 }
 
 /// `glyph.exclude(layer)` / `layer.exclude(other)`: `other` is appended
@@ -3376,7 +3398,7 @@ pub fn exclude(g: &mut Glyph, other: &[Contour], order2: bool) {
     let mut sp = glyph_splines(g, order2);
     other.iter().for_each(|c| {
         let before = sp.sets.len();
-        sp.add_contour(c, &[], false, None, &[]);
+        sp.add_contour(c, &[], false, None, &[], None, &[]);
         if let Some(ss) = sp.sets.get(before).copied().flatten() {
             sp.p[ss.first].selected = true;
         }

@@ -125,7 +125,7 @@ pub fn trans_glyph(font: &mut Font, index: usize, t: [f64; 6], selected: &[bool]
     }
 }
 
-fn dhints(g: &Glyph) -> Option<Vec<[f64; 6]>> {
+pub(crate) fn dhints(g: &Glyph) -> Option<Vec<[f64; 6]>> {
     let n = |v: &plist::Value| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)).unwrap_or(0.0);
     let d = g.lib.get(&format!("{}dhints", crate::ufo::ATTR_PREFIX))?.as_array()?;
     Some(d.iter().filter_map(|s| {

@@ -617,6 +617,15 @@ pub fn autohint_selected(font: &mut Font, selected: &[bool]) {
     autohint_into(font, crate::splineutil::stemdb::Which::Selected(selected));
 }
 
+/// `SplineCharAutoHint` on each listed glyph changed since last hinted
+/// and not manually hinted, in order.
+pub(crate) fn autohint_changed_among(font: &mut Font, list: &[bool]) {
+    let wanted = font.glyphs.iter().enumerate().any(|(i, g)| list.get(i).copied().unwrap_or(false) && g.lib.get(&format!("{}changedsincelasthinted", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_boolean) == Some(true));
+    if wanted {
+        autohint_into(font, crate::splineutil::stemdb::Which::ChangedAmong(list));
+    }
+}
+
 /// `SplineCharAutoHint` (glyph.autoHint()).
 pub fn autohint_glyph(font: &mut Font, index: usize) {
     autohint_into(font, crate::splineutil::stemdb::Which::One(index));
@@ -626,11 +635,18 @@ fn autohint_into(font: &mut Font, which: crate::splineutil::stemdb::Which) {
     use plist::Value;
     let mut scs = build(font);
     let hinted = crate::splineutil::stemdb::autohint(font, &mut scs, which);
+    let order2 = crate::order2::is_quadratic_font(font);
     for (i, sc) in scs.iter().enumerate().take(font.glyphs.len()) {
         if !hinted[i] {
             continue;
         }
         let g = &mut font.glyphs[i];
+        // GlyphDataBuild's SSsToMContours drops the glyph's zero-length splines.
+        crate::splineutil::splineoverlap::remove_null_splines(g, order2);
+        // SCFigureHintMasks reverses a glyph with conflicts there and back.
+        if order2 && (sc.hconflicts || sc.vconflicts) {
+            crate::splineutil::reverse_twice_numbered(g);
+        }
         let stem_list = |l: &[Stem]| Value::Array(l.iter().map(|s| Value::Array(vec![Value::Real(s.start), Value::Real(s.width), Value::Boolean(s.ghost), Value::Array(s.r#where.iter().flat_map(|w| [Value::Real(w.0), Value::Real(w.1)]).collect())])).collect());
         let mut d = plist::Dictionary::new();
         d.insert("h".into(), stem_list(&sc.hstem));
@@ -644,10 +660,41 @@ fn autohint_into(font: &mut Font, which: crate::splineutil::stemdb::Which) {
         sc.hstem.iter().for_each(|x| stems.add(true, x.start, if x.ghost { -x.width } else { x.width }));
         sc.vstem.iter().for_each(|x| stems.add(false, x.start, if x.ghost { -x.width } else { x.width }));
         g.stems = stems;
-        for k in ["changedsincelasthinted", "manualHints"] {
+        for k in ["changedsincelasthinted", "manualHints", "dhints", crate::sfd::DHINT_WHERE] {
             g.lib.remove(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
         }
     }
+}
+
+/// `FVAutoInstr` (font.autoInstr(), native AutoInstr()): FontForge's
+/// TrueType instructions for the selected glyphs worth outputting.
+/// With every glyph selected the old cvt, fpgm and prep go first.
+pub fn auto_instr_selected(font: &mut Font, selected: &[bool], all_selected: bool) {
+    use crate::splineutil::stemdb::nowakowski;
+    if all_selected {
+        font.programs = None;
+    }
+    let pick: Vec<bool> = (0..font.glyphs.len()).map(|i| selected.get(i).copied().unwrap_or(false) && font.worth_outputting(i)).collect();
+    let mut gic = nowakowski::Gic::for_font(font);
+    // Each glyph is autohinted just before it is instructed if it changed;
+    // hinting one never changes what an earlier one was instructed from,
+    // so all of them can be hinted first, in the same order.
+    let hint: Vec<bool> = (0..font.glyphs.len()).map(|i| pick[i] && nowakowski::refuses(font, i).is_none()).collect();
+    autohint_changed_among(font, &hint);
+    for i in 0..font.glyphs.len() {
+        if pick[i] {
+            nowakowski::auto_instr(font, i, &mut gic);
+        }
+    }
+    gic.finish(font);
+}
+
+/// glyph.autoInstr(): one glyph, with a context of its own.
+pub fn auto_instr_glyph(font: &mut Font, index: usize) {
+    use crate::splineutil::stemdb::nowakowski;
+    let mut gic = nowakowski::Gic::for_font(font);
+    nowakowski::auto_instr(font, index, &mut gic);
+    gic.finish(font);
 }
 
 pub(crate) fn build(font: &Font) -> Vec<Sc> {

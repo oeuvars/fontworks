@@ -55,10 +55,13 @@ fn index_lists(lists: &[Vec<usize>]) -> Option<plist::Value> {
 /// line from a point whose control has a TrueType number (`m`/`l`/`c`
 /// flags `,ttf,nextcp`) is a quadratic spline with its control on that
 /// point, as FontForge's `SplineRefigure2` keeps it.
-fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usize>>, Vec<Vec<usize>>) {
+fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usize>>, Vec<Vec<usize>>, Vec<Vec<usize>>) {
     let mut contours: Vec<Contour> = Vec::new();
     let mut implied: Vec<Vec<usize>> = Vec::new();
     let mut marks: Vec<usize> = Vec::new();
+    // Points flagged never to be interpolated (SFD_PTFLAG_INTERPOLATE_NEVER).
+    let mut donts: Vec<Vec<usize>> = Vec::new();
+    let mut dont: Vec<usize> = Vec::new();
     let mut flats: Vec<Vec<usize>> = Vec::new();
     let mut flat: Vec<usize> = Vec::new();
     // The last point's nextcpindex: 0xfffe none yet, 0xffff not numbered.
@@ -99,6 +102,7 @@ fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usi
                 finish(&mut current, &mut contours);
                 implied.push(std::mem::take(&mut marks));
                 flats.push(std::mem::take(&mut flat));
+                donts.push(std::mem::take(&mut dont));
                 current.push(Point { x: v[0], y: v[1], typ: PointType::Move, smooth });
             }
             ("l", 2..) => current.push(Point { x: v[0], y: v[1], typ: if numbered_line { PointType::QCurve } else { PointType::Line }, smooth }),
@@ -125,15 +129,20 @@ fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usi
         if marked && !current.is_empty() {
             marks.push(current.len() - 1);
         }
+        if quadratic && flags & 0x100 != 0 && !closing && !current.is_empty() {
+            dont.push(current.len() - 1);
+        }
         last_ncp = ncp;
     });
     finish(&mut current, &mut contours);
     implied.push(marks);
     flats.push(flat);
+    donts.push(dont);
     // The first entries belong to the contour before the first `m`.
     implied.remove(0);
     flats.remove(0);
-    (contours, implied, flats)
+    donts.remove(0);
+    (contours, implied, flats, donts)
 }
 
 /// FontForge's point type (0 curve, 1 corner, 2 tangent, 3 hv curve) for
@@ -720,7 +729,7 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                 others.entry(layer).or_default().push(l);
             }
         });
-        let (contours, implied, flat) = splines_marked(&fore, quadratic);
+        let (contours, implied, flat, dont) = splines_marked(&fore, quadratic);
         raw.glyph.contours = contours;
         crate::splinesave::stash_sfd(&mut raw.glyph, block, &fore);
         let (types, selected) = point_types(&fore, quadratic);
@@ -735,6 +744,10 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         }
         if let Some(v) = index_lists(&flat) {
             raw.glyph.lib.insert(crate::order2::FLAT.to_string(), v);
+        }
+        if quadratic && !raw.glyph.contours.is_empty() {
+            let v = crate::splineutil::sfd_dont_marks(&raw.glyph, &dont);
+            raw.glyph.lib.insert(crate::splineutil::DONT.to_string(), v);
         }
         let guessed = !raw.glyph.contours.is_empty() && renumbered_on_load(text, block);
         if guessed {

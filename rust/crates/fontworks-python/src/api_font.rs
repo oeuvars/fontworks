@@ -849,6 +849,18 @@ impl PyFont {
         let mut s = self.f.lock().unwrap();
         if data.is_none() {
             s.font.extra.tables.remove(&tag);
+            // The programs and cvt are the font's programs.
+            if let Some(p) = s.font.programs.as_mut() {
+                match tag.trim_end() {
+                    "fpgm" => p.fpgm.clear(),
+                    "prep" => p.prep.clear(),
+                    "cvt" => p.cvt.clear(),
+                    _ => {}
+                }
+            }
+            if tag == "maxp" {
+                s.font.extra.lib.remove(&format!("{}ttf.maxp", fontworks_core::ATTR_PREFIX));
+            }
         } else {
             let bytes: Vec<u8> = match data.extract::<String>() {
                 Ok(t) => t.into_bytes(),

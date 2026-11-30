@@ -1926,11 +1926,12 @@ impl PyFont {
         let sel = s.selected.clone();
         fontworks_core::splinesave::autohint_selected(&mut s.font, &sel);
     }
-    fn autoInstr(&self) -> PyResult<()> {
+    /// FVAutoInstr: FontForge's instructions for the selected glyphs.
+    fn autoInstr(&self) {
         let mut s = self.f.lock().unwrap();
-        let (p, _) = fontworks_core::autohint::autohint(&mut s.font).map_err(err)?;
-        s.font.programs = Some(p);
-        Ok(())
+        let sel = s.selected.clone();
+        let all = !sel.is_empty() && sel.iter().all(|b| *b);
+        fontworks_core::splinesave::auto_instr_selected(&mut s.font, &sel, all);
     }
     /// Slants the font; FontForge's keyword options (condensing, serif
     /// and stem changes) are taken, and `italic_angle` sets the slant.

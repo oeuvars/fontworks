@@ -10,6 +10,9 @@
 //! Arithmetic keeps the C's doubles and fuses multiply-adds where clang
 //! contracts them (one product per `+`/`-`, the left one first).
 
+#[path = "nowakowski.rs"]
+pub(crate) mod nowakowski;
+
 use super::splineoverlap::{Mid, Ov};
 use super::*;
 use crate::font::Font;
@@ -4433,7 +4436,7 @@ impl GlyphData {
     /// `GDBundleStems` without dependencies (`needs_deps` false): the
     /// stems PostScript may use, sorted into horizontal, vertical and
     /// italic bundles.
-    fn bundle_stems(&mut self, maxtoobig: u8) {
+    fn bundle_stems(&mut self, maxtoobig: u8, needs_deps: bool) {
         // HV stems with only potential points on an edge are not for
         // PostScript hints.
         for i in 0..self.stems.len() {
@@ -4535,6 +4538,525 @@ impl GlyphData {
         self.hbundle = Some(h);
         self.vbundle = Some(v);
         self.ibundle = ib;
+        if !needs_deps {
+            return;
+        }
+        for b in [Bundle::H, Bundle::V] {
+            let list = if b == Bundle::H { self.hbundle.as_ref() } else { self.vbundle.as_ref() }.unwrap().stemlist.clone();
+            list.iter().for_each(|&st| self.look_for_master_hv_stem(st));
+            list.iter().for_each(|&st| self.clear_unneeded_deps(st));
+        }
+    }
+}
+
+// ------------------------------------ what only the autoinstructor needs
+
+impl GlyphData {
+    fn bundle_list(&self, b: Option<Bundle>) -> Vec<usize> {
+        match b {
+            Some(Bundle::H) => self.hbundle.as_ref().map(|b| b.stemlist.clone()),
+            Some(Bundle::V) => self.vbundle.as_ref().map(|b| b.stemlist.clone()),
+            Some(Bundle::I) => self.ibundle.as_ref().map(|b| b.stemlist.clone()),
+            None => None,
+        }
+        .unwrap_or_default()
+    }
+
+    /// `MarkDStemCorner`: a ghost-like HV stem for a diagonal stem's
+    /// corner point that has none.
+    fn mark_dstem_corner(&mut self, pd: usize) {
+        let x_dir = self.points[pd].x_corner;
+        let has_stem = {
+            let p = &self.points[pd];
+            p.prevstems.iter().chain(p.nextstems.iter()).any(|&st| {
+                let s = &self.stems[st];
+                let hv = is_unit_hv(s.unit, true);
+                s.toobig == 0 && ((x_dir != 0 && hv == 1) || (x_dir == 0 && hv == 2))
+            })
+        };
+        if has_stem {
+            return;
+        }
+        let peak = self.is_spline_peak(pd, x_dir != 0, x_dir != 0, 2);
+        let unit = Bp::new((x_dir == 0) as i32 as f64, x_dir as f64);
+        let me = self.me(self.points[pd].sp.unwrap());
+        // The C leaves both edges unset when the point is no peak.
+        let (mut left, mut right) = (Bp::default(), Bp::default());
+        if peak > 0 {
+            left = Bp::new(if x_dir != 0 { me.x + 21.0 } else { me.x }, me.y);
+            right = Bp::new(me.x, if x_dir != 0 { me.y } else { me.y - 20.0 });
+        } else if peak < 0 {
+            left = Bp::new(me.x, if x_dir != 0 { me.y } else { me.y + 21.0 });
+            right = Bp::new(if x_dir != 0 { me.x - 20.0 } else { me.x }, me.y);
+        }
+        let is_l = self.is_correct_side(pd, true, true, unit);
+        let found = (0..self.stems.len()).find(|&i| self.stems[i].toobig == 0 && units_parallel(unit, self.stems[i].unit, true) && self.on_stem(i, me, is_l));
+        let stem = found.unwrap_or_else(|| {
+            let st = self.new_stem(unit, left, right);
+            self.stems[st].ghost = true;
+            st
+        });
+        self.add_to_stem(stem, Some(pd), None, 2, 0, 0);
+    }
+
+    /// `MarkDStemCorners`.
+    fn mark_dstem_corners(&mut self) {
+        let e = self.err.hv;
+        for i in 0..self.stems.len() {
+            if self.stems[i].toobig != 0 || is_unit_hv(self.stems[i].unit, true) != 0 || self.stems[i].chunks.is_empty() {
+                continue;
+            }
+            let n = self.stems[i].chunks.len();
+            for c in [self.stems[i].chunks[0], self.stems[i].chunks[n - 1]] {
+                let (Some(l), Some(r)) = (c.l, c.r) else { continue };
+                let (pl, pr) = (&self.points[l], &self.points[r]);
+                if (pl.base.x - pr.base.x).abs() > e && (pl.base.y - pr.base.y).abs() > e && ((pl.x_corner == 1 && pr.y_corner == 1) || (pl.y_corner == 1 && pr.x_corner == 1)) {
+                    self.mark_dstem_corner(l);
+                    self.mark_dstem_corner(r);
+                }
+            }
+        }
+    }
+
+    /// `ValidConflictingStem`.
+    fn valid_conflicting_stem(&self, s1: usize, s2: usize) -> bool {
+        let (a, b) = (&self.stems[s1], &self.stems[s2]);
+        let x_dir = a.unit.y.abs() > a.unit.x.abs();
+        let (ix, nx) = (x_dir as usize, (!x_dir) as usize);
+        let at = |p: Bp, u: Bp| co(p, nx) - (co(p, ix) * co(u, nx)) / co(u, ix);
+        let (mut st1, mut e1) = (at(a.left, a.unit), at(a.right, a.unit));
+        let (mut st2, mut e2) = (at(b.left, b.unit), at(b.right, b.unit));
+        if st1 > e1 {
+            std::mem::swap(&mut st1, &mut e1);
+        }
+        if st2 > e2 {
+            std::mem::swap(&mut st2, &mut e2);
+        }
+        if st2 >= e1 || st1 >= e2 {
+            return false;
+        }
+        if (a.lpcnt > 0 || a.rpcnt > 0) && b.lpcnt == 0 && b.rpcnt == 0 && !b.ghost {
+            return false;
+        }
+        if a.bbox && !b.bbox {
+            return false;
+        }
+        if a.blue >= 0 && b.blue < 0 {
+            return false;
+        }
+        if a.blue >= 0 && b.blue >= 0 && a.blue != b.blue {
+            return false;
+        }
+        !(a.ghost && !b.ghost)
+    }
+
+    /// `HasDependentStem`.
+    fn has_dependent_stem(&self, master: usize, slave: usize) -> bool {
+        self.stems[slave].master.is_some() && self.stems[master].dependent.iter().any(|d| d.stem == slave || self.has_dependent_stem(d.stem, slave))
+    }
+
+    /// `PreferEndDep`.
+    fn prefer_end_dep(&self, stem: usize, smaster: usize, emaster: usize, s_type: u8, e_type: u8) -> bool {
+        let st = &self.stems[stem];
+        let hv = is_unit_hv(st.unit, true);
+        if hv == 0 {
+            return false;
+        }
+        if (s_type == b'a' && e_type != b'a') || (s_type == b'm' && e_type == b'i') {
+            return false;
+        } else if (e_type == b'a' && s_type != b'a') || (e_type == b'm' && s_type == b'i') {
+            return true;
+        }
+        let (sm, em) = (&self.stems[smaster], &self.stems[emaster]);
+        if s_type == b'm' && s_type == e_type {
+            let sdist = if hv == 1 { (sm.right.y - st.right.y).abs() } else { (sm.left.x - st.left.x).abs() };
+            let edist = if hv == 1 { (em.left.y - st.left.y).abs() } else { (em.right.x - st.right.x).abs() };
+            edist < sdist
+        } else {
+            em.clen > sm.clen
+        }
+    }
+
+    /// The edge positions and their allowed ranges LookForMasterHVStem
+    /// compares: start, end, smin, smax, emin, emax.
+    fn hv_edge_ranges(&self, stem: usize, is_x: bool) -> [f64; 6] {
+        let st = &self.stems[stem];
+        let e2 = 2.0 * self.err.hv;
+        if is_x {
+            let (start, end) = (st.right.y, st.left.y);
+            [start, end, start - st.rmin - e2, start - st.rmax + e2, end - st.lmin - e2, end - st.lmax + e2]
+        } else {
+            let (start, end) = (st.left.x, st.right.x);
+            [start, end, start + st.lmax - e2, start + st.lmin + e2, end + st.rmax - e2, end + st.rmin + e2]
+        }
+    }
+
+    /// `LookForMasterHVStem`: the stem this one should be positioned
+    /// from, and how ('a' aligned edges, 'm' linked, 'i' interpolated).
+    fn look_for_master_hv_stem(&mut self, stem: usize) {
+        let bundle = self.stems[stem].bundle;
+        let is_x = bundle == Some(Bundle::H);
+        let [start, end, smin, smax, emin, emax] = self.hv_edge_ranges(stem, is_x);
+        let (mut smaster, mut emaster): (Option<usize>, Option<usize>) = (None, None);
+        let (mut stype, mut etype) = (0u8, 0u8);
+        let list = self.bundle_list(bundle);
+        let blue = self.stems[stem].blue;
+        let bd_blue = |b: i32| self.bd.blues[b as usize][0];
+        for &tstem in &list {
+            let [tstart, tend, tsmin, tsmax, temin, temax] = self.hv_edge_ranges(tstem, is_x);
+            if stem == tstem || tend < start || tstart > end || !self.valid_conflicting_stem(stem, tstem) || self.has_dependent_stem(stem, tstem) {
+                continue;
+            }
+            let (st, ts) = (&self.stems[stem], &self.stems[tstem]);
+            if st.clen > ts.clen && self.valid_conflicting_stem(tstem, stem) {
+                continue;
+            }
+            let (ts_ghost, ts_width, ts_clen, ts_blue) = (ts.ghost, ts.width, ts.clen, ts.blue);
+            let st_width = st.width;
+            self.stems[stem].confl_cnt += 1;
+            let allow_s = (!ts_ghost || ts_width == 21.0) && (blue == -1 || blue != ts_blue || bd_blue(blue) < 0.0);
+            let allow_e = (!ts_ghost || ts_width == 20.0) && (blue == -1 || blue != ts_blue || bd_blue(blue) > 0.0);
+            let clen = |m: Option<usize>| m.map_or(0.0, |m| self.stems[m].clen);
+            if allow_s && tstart > smin && tstart < smax && start > tsmin && start < tsmax && (blue == -1 || real_near(tstart, start)) {
+                if smaster.is_none() || stype != b'a' || clen(smaster) < ts_clen {
+                    smaster = Some(tstem);
+                    stype = b'a';
+                }
+            } else if allow_e && tend > emin && tend < emax && end > temin && end < temax && (blue == -1 || real_near(tend, end)) {
+                if emaster.is_none() || etype != b'a' || clen(emaster) < ts_clen {
+                    emaster = Some(tstem);
+                    etype = b'a';
+                }
+            } else if tstart > start && tend < end {
+                if allow_s && (smaster.is_none() || stype == b'i' || (stype == b'm' && clen(smaster) < ts_clen)) {
+                    smaster = Some(tstem);
+                    stype = b'm';
+                }
+                if allow_e && (emaster.is_none() || etype == b'i' || (etype == b'm' && clen(emaster) < ts_clen)) {
+                    emaster = Some(tstem);
+                    etype = b'm';
+                }
+            } else if tstart < start && tend > end {
+                let link_to_s = allow_s && (start - tstart < tend - end);
+                if link_to_s && (smaster.is_none() || (stype == b'i' && clen(smaster) < ts_clen)) {
+                    smaster = Some(tstem);
+                    stype = b'i';
+                } else if !link_to_s && (emaster.is_none() || (etype == b'i' && clen(emaster) < ts_clen)) {
+                    emaster = Some(tstem);
+                    etype = b'i';
+                }
+            } else if (tstart < start && start < tend && tend < end) || (start < tstart && tstart < end && end < tend) {
+                let ssdist = (start - tstart).abs();
+                let sedist = (start - tend).abs();
+                let esdist = (end - tstart).abs();
+                let eedist = (end - tend).abs();
+                if allow_s
+                    && (!allow_e || (st_width < ts_width / 3.0 && ssdist < eedist) || (ssdist <= eedist && ssdist <= sedist && ssdist <= esdist))
+                    && (smaster.is_none() || (stype == b'i' || (stype == b'm' && clen(smaster) < ts_clen)))
+                {
+                    smaster = Some(tstem);
+                    stype = b'm';
+                } else if allow_e
+                    && (!allow_s || (st_width < ts_width / 3.0 && eedist < ssdist) || (eedist <= ssdist && eedist <= sedist && eedist <= esdist))
+                    && (emaster.is_none() || (etype == b'i' || (etype == b'm' && clen(emaster) < ts_clen)))
+                {
+                    emaster = Some(tstem);
+                    etype = b'm';
+                } else if allow_s && allow_e && (smaster.is_none() || (stype == b'i' && clen(smaster) < ts_clen)) && sedist <= esdist && sedist <= ssdist && sedist <= eedist {
+                    smaster = Some(tstem);
+                    stype = b'i';
+                } else if allow_s && allow_e && (emaster.is_none() || (etype == b'i' && clen(emaster) < ts_clen)) && esdist <= sedist && esdist <= ssdist && esdist <= eedist {
+                    emaster = Some(tstem);
+                    etype = b'i';
+                }
+            }
+        }
+        if let (Some(sm), Some(em)) = (smaster, emaster) {
+            if self.prefer_end_dep(stem, sm, em, stype, etype) {
+                smaster = None;
+            } else {
+                emaster = None;
+            }
+        }
+        if let Some(m) = smaster {
+            self.stems[stem].master = Some(m);
+            self.stems[m].dependent.push(DependentStem { stem, dep_type: stype, lbase: !is_x });
+        } else if let Some(m) = emaster {
+            self.stems[stem].master = Some(m);
+            self.stems[m].dependent.push(DependentStem { stem, dep_type: etype, lbase: is_x });
+        }
+    }
+
+    /// `ClearUnneededDeps`.
+    fn clear_unneeded_deps(&mut self, stem: usize) {
+        let Some(master) = self.stems[stem].master else { return };
+        if self.stems[stem].confl_cnt == 1 && self.stems[master].master.is_some() {
+            self.stems[stem].master = None;
+            if let Some(k) = self.stems[master].dependent.iter().position(|d| d.stem == stem) {
+                self.stems[master].dependent.remove(k);
+            }
+        }
+    }
+
+    /// `AddSerifOrBall`.
+    fn add_serif_or_ball(&mut self, master: usize, slave: usize, lbase: bool, is_ball: bool) {
+        let (m, sl) = (&self.stems[master], &self.stems[slave]);
+        let e2 = 2.0 * self.err.hv;
+        let (width, min, max) = if lbase {
+            let w = (sl.right.x - m.left.x).mul_add(m.unit.y, -((sl.right.y - m.left.y) * m.unit.x)).abs();
+            (w, w + sl.rmax - e2, w + sl.rmin + e2)
+        } else {
+            let w = (m.right.x - sl.left.x).mul_add(m.unit.y, -((m.right.y - sl.left.y) * m.unit.x)).abs();
+            (w, w - sl.lmin - e2, w - sl.lmax + e2)
+        };
+        let serifs = self.stems[master].serifs.clone();
+        for ts in &serifs {
+            if ts.stem == slave && ts.lbase == lbase {
+                return;
+            } else if ts.width > min && ts.width < max && ts.lbase == lbase {
+                for j in 0..self.stems[slave].chunks.len() {
+                    let c = self.stems[slave].chunks[j];
+                    let (spd, next) = if lbase { (c.r, c.rnext) } else { (c.l, c.lnext) };
+                    if let Some(spd) = spd {
+                        if self.is_stem_assigned_to_point(spd, ts.stem, next != 0).is_none() {
+                            self.add_to_stem(ts.stem, Some(spd), None, next as i32, 0, 0);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        self.stems[master].serifs.push(DependentSerif { stem: slave, width, lbase, is_ball });
+        // The dependent stem belongs to the bundle without being listed.
+        self.stems[slave].bundle = self.stems[master].bundle;
+    }
+
+    /// `IsBall`.
+    fn is_ball(&self, pd: Option<usize>, master: usize, lbase: bool) -> bool {
+        let Some(pd) = pd else { return false };
+        let p = &self.points[pd];
+        if p.x_extr != 1 && p.y_extr != 1 {
+            return false;
+        }
+        let m = &self.stems[master];
+        let is_x = is_unit_hv(m.unit, true) == 1;
+        let (lbp, rbp) = if lbase { (m.left, p.base) } else { (p.base, m.right) };
+        let min = if is_x { rbp.y } else { lbp.x };
+        let max = if is_x { lbp.y } else { rbp.x };
+        let sp = p.sp.unwrap();
+        let mut ends = [None, None];
+        for (k, forward) in [true, false].into_iter().enumerate() {
+            let mut peak_passed = false;
+            let start = if forward { self.pt(sp).next } else { self.pt(sp).prev };
+            let mut test = start;
+            let mut dir = if forward { p.nextunit } else { p.prevunit };
+            while let Some(t) = test {
+                let tp = if forward { self.s_to(t) } else { self.s_from(t) };
+                let tpd = self.ptindex[tp];
+                if self.is_stem_assigned_to_point(tpd, master, forward).is_some() {
+                    ends[k] = Some(tpd);
+                    break;
+                }
+                let q = &self.points[tpd];
+                let coord = if is_x { q.base.y } else { q.base.x };
+                let u = if forward { q.nextunit } else { q.prevunit };
+                let mut dot = u.x.mul_add(dir.x, u.y * dir.y);
+                if dot == 0.0 && !peak_passed {
+                    dir = u;
+                    dot = 1.0;
+                    peak_passed = true;
+                }
+                test = if forward { self.pt(tp).next } else { self.pt(tp).prev };
+                if !(test.is_some() && test != start && dot > 0.0 && coord >= min && coord <= max) {
+                    break;
+                }
+            }
+        }
+        let (Some(nbase), Some(pbase)) = (ends[0], ends[1]) else { return false };
+        m.chunks.iter().any(|c| (c.l == Some(nbase) && c.r == Some(pbase)) || (c.l == Some(pbase) && c.r == Some(nbase)))
+    }
+
+    /// `GetSerifData`: the stem a serif or ball terminal hangs from.
+    fn get_serif_data(&mut self, stem: usize) {
+        let st = self.stems[stem].clone();
+        let is_x = is_unit_hv(st.unit, true) == 1;
+        let list = self.bundle_list(Some(if is_x { Bundle::H } else { Bundle::V }));
+        let start = if is_x { st.right.y } else { st.left.x };
+        let end = if is_x { st.left.y } else { st.right.x };
+        let (mut allow_s, mut allow_e) = (true, true);
+        let (mut s_ball, mut e_ball) = (false, false);
+        let (mut smaster, mut emaster): (Option<usize>, Option<usize>) = (None, None);
+        let (mut smend, mut emstart) = (0.0, 0.0);
+        for i in 0..st.chunks.len() {
+            if !(allow_s || allow_e) {
+                break;
+            }
+            let c = self.stems[stem].chunks[i];
+            let (spd, snext) = if is_x { (c.r, c.rnext) } else { (c.l, c.lnext) };
+            let (epd, enext) = if is_x { (c.l, c.lnext) } else { (c.r, c.rnext) };
+            if let Some(s) = spd.filter(|_| allow_e) {
+                let tl = if snext != 0 { self.points[s].nextstems.clone() } else { self.points[s].prevstems.clone() };
+                for t in tl {
+                    let ts = &self.stems[t];
+                    if real_near(ts.unit.x, st.unit.x) && real_near(ts.unit.y, st.unit.y) && ts.toobig == 0 {
+                        e_ball = self.is_ball(epd, t, !is_x);
+                        self.stems[stem].chunks[i].is_ball = e_ball;
+                        if e_ball {
+                            self.stems[stem].chunks[i].ball_m = Some(t);
+                            emaster = Some(t);
+                            emstart = if is_x { self.stems[t].right.y } else { self.stems[t].left.x };
+                        }
+                        allow_s = false;
+                    }
+                }
+            }
+            if let Some(e) = epd.filter(|_| allow_s) {
+                let tl = if enext != 0 { self.points[e].nextstems.clone() } else { self.points[e].prevstems.clone() };
+                for t in tl {
+                    let ts = &self.stems[t];
+                    if ts.unit.x == st.unit.x && ts.unit.y == st.unit.y && ts.toobig == 0 {
+                        s_ball = self.is_ball(spd, t, is_x);
+                        self.stems[stem].chunks[i].is_ball = s_ball;
+                        if s_ball {
+                            self.stems[stem].chunks[i].ball_m = Some(t);
+                            smaster = Some(t);
+                            smend = if is_x { self.stems[t].left.y } else { self.stems[t].right.x };
+                        }
+                        allow_e = false;
+                    }
+                }
+            }
+        }
+        for &t in &list {
+            let ts = self.stems[t].clone();
+            if ts.unit.x != st.unit.x || ts.unit.y != st.unit.y || ts.toobig != 0 || ts.width >= st.width {
+                continue;
+            }
+            let tstart = if is_x { ts.right.y } else { ts.left.x };
+            let tend = if is_x { ts.left.y } else { ts.right.x };
+            if tstart >= start && tend <= end {
+                if allow_s && tstart > start {
+                    for j in 0..ts.chunks.len() {
+                        if smaster == Some(t) {
+                            break;
+                        }
+                        let c = ts.chunks[j];
+                        let (spd, snext, eidx) = if is_x { (c.l, c.lnext, c.l_e_idx) } else { (c.r, c.rnext, c.r_e_idx) };
+                        if let Some(spd) = spd {
+                            if self.connects_across_to_stem(spd, snext != 0, stem, is_x, eidx) && (smaster.is_none() || smend - start > tend - start) {
+                                smaster = Some(t);
+                                smend = tend;
+                            }
+                        }
+                    }
+                }
+                if allow_e && tend < end {
+                    for j in 0..ts.chunks.len() {
+                        if emaster == Some(t) {
+                            break;
+                        }
+                        let c = ts.chunks[j];
+                        let (epd, enext, eidx) = if is_x { (c.r, c.rnext, c.r_e_idx) } else { (c.l, c.lnext, c.l_e_idx) };
+                        if let Some(epd) = epd {
+                            if self.connects_across_to_stem(epd, enext != 0, stem, !is_x, eidx) && (emaster.is_none() || end - emstart > end - tstart) {
+                                emaster = Some(t);
+                                emstart = tstart;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(m) = smaster {
+            self.add_serif_or_ball(m, stem, is_x, s_ball);
+        }
+        if let Some(m) = emaster {
+            self.add_serif_or_ball(m, stem, !is_x, e_ball);
+        }
+    }
+
+    /// `ActiveOverlap`.
+    fn active_overlap(&self, s1: usize, s2: usize) -> f64 {
+        let (a, b) = (&self.stems[s1], &self.stems[s2]);
+        let is_x = (is_unit_hv(a.unit, true) == 2) as usize;
+        let (base1, base2) = (co(a.left, is_x), co(b.left, is_x));
+        let mut len = 0.0;
+        let mut j = 0;
+        for i in 0..a.activecnt {
+            let (s1, e1) = (base1 + a.active[i].start, base1 + a.active[i].end);
+            while j < b.activecnt {
+                let (s2, e2) = (base2 + b.active[j].start, base2 + b.active[j].end);
+                if s2 > e1 {
+                    break;
+                }
+                j += 1;
+                if e2 < s1 {
+                    continue;
+                }
+                let s = if s2 < s1 { s1 } else { s2 };
+                let e = if e2 > e1 { e1 } else { e2 };
+                if e < s {
+                    continue;
+                }
+                len += e - s;
+            }
+        }
+        len
+    }
+
+    /// `StemPairsSimilar`.
+    fn stem_pairs_similar(&self, s1: usize, s2: usize, ts1: usize, ts2: usize) -> bool {
+        let e = self.err.hv;
+        let w = |i: usize| self.stems[i].width;
+        let c = |i: usize| self.stems[i].clen;
+        let near = |a: f64, b: f64| a >= b - e && a <= b + e;
+        let normal = near(w(ts1), w(s1)) && near(w(ts2), w(s2));
+        let reversed = near(w(ts1), w(s2)) && near(w(ts2), w(s1));
+        if normal {
+            let (o1, o2) = (self.active_overlap(s1, ts1), self.active_overlap(s2, ts2));
+            o1 > c(s1) / 3.0 && o1 > c(ts1) / 3.0 && o2 > c(s2) / 3.0 && o2 > c(ts2) / 3.0
+        } else if reversed {
+            let (o1, o2) = (self.active_overlap(s1, ts2), self.active_overlap(s2, ts1));
+            o1 > c(s1) / 3.0 && o1 > c(ts2) / 3.0 && o2 > c(s2) / 3.0 && o2 > c(ts1) / 3.0
+        } else {
+            false
+        }
+    }
+
+    /// `FindCounterGroups`.
+    fn find_counter_groups(&mut self, is_v: bool) {
+        let list = self.bundle_list(Some(if is_v { Bundle::V } else { Bundle::H }));
+        let e = self.err.hv;
+        let gap = |a: &StemData, b: &StemData| if is_v { a.left.x - b.right.x } else { a.right.y - b.left.y };
+        let mut prevm: Option<usize> = None;
+        for i in 0..list.len() {
+            let curm = list[i];
+            let mut prev = curm;
+            if self.stems[curm].master.is_some() {
+                continue;
+            }
+            let Some(pm) = prevm.filter(|_| self.stems[curm].prev_c_m.is_none()) else {
+                prevm = Some(curm);
+                continue;
+            };
+            let mdist = gap(&self.stems[curm], &self.stems[pm]);
+            for &cur in &list[i + 1..] {
+                if self.stems[cur].master.is_some() {
+                    continue;
+                }
+                if self.stems[cur].prev_c_m.is_some() {
+                    prev = cur;
+                    continue;
+                }
+                let dist = gap(&self.stems[cur], &self.stems[prev]);
+                if mdist > dist - e && mdist < dist + e && self.stem_pairs_similar(pm, curm, prev, cur) {
+                    self.stems[prev].next_c_m = Some(pm);
+                    self.stems[cur].prev_c_m = Some(curm);
+                }
+                prev = cur;
+            }
+            prevm = Some(curm);
+        }
     }
 }
 
@@ -4550,18 +5072,92 @@ pub(super) fn blue_fuzz(font: &Font) -> i32 {
 
 /// `GlyphDataInit` and `GlyphDataBuild` (`use_existing` false, as the
 /// autohinter calls it) for a glyph's foreground.
+/// The hints a glyph already has, which `GlyphDataBuild` starts from when
+/// `use_existing` is set (the TrueType autoinstructor).
+pub(super) struct Existing {
+    pub hstem: Vec<crate::splinesave::Stem>,
+    pub vstem: Vec<crate::splinesave::Stem>,
+    /// Diagonal hints: left, right, unit.
+    pub dstem: Vec<[f64; 6]>,
+}
+
 pub(super) fn glyph_data_build(font: &Font, index: usize, bd: &BlueData) -> Option<GlyphData> {
+    glyph_data_build_with(font, index, bd, None)
+}
+
+/// `SSTtfNumberPoints` (or, with references, the 0xfffe marks
+/// SCNumberPoints gives the splines): each point's `ttfindex` and
+/// `nextcpindex`, and the point count. `cp_first` says, per spline set,
+/// that its TrueType contour starts on the control point before the first
+/// on-curve point, as the numbers read from the file had it.
+pub(super) fn ttf_number_points(sp: &Splines, cp_first: &[bool], has_refs: bool) -> (Vec<usize>, Vec<usize>, usize) {
+    let np = sp.p.len();
+    let (mut ttf, mut ncp) = (vec![0xfffe; np], vec![0xfffe; np]);
+    let mut pnum = 0usize;
+    for (si, set) in sp.sets.iter().enumerate() {
+        let Some(ss) = *set else { continue };
+        let first = ss.first;
+        if has_refs {
+            let mut p = first;
+            loop {
+                ttf[p] = 0xfffe;
+                if !sp.p[p].nonextcp {
+                    ncp[p] = 0xfffe;
+                }
+                let Some(n) = sp.p[p].next else { break };
+                p = sp.s[n].to;
+                if p == first {
+                    break;
+                }
+            }
+            continue;
+        }
+        let starts_with_cp = !sp.p[first].noprevcp && (cp_first.get(si).copied().unwrap_or(false) || sp.sp_interpolate(first));
+        if starts_with_cp {
+            if let Some(pr) = sp.p[first].prev {
+                ncp[sp.s[pr].from] = pnum;
+                pnum += 1;
+            }
+        }
+        let mut p = first;
+        loop {
+            if sp.sp_interpolate(p) {
+                ttf[p] = 0xffff;
+            } else {
+                ttf[p] = pnum;
+                pnum += 1;
+            }
+            let next_to = sp.p[p].next.map(|n| sp.s[n].to);
+            if sp.p[p].nonextcp && ncp[p] != pnum && !sp.p[p].keepcp {
+                ncp[p] = 0xffff;
+            } else if !starts_with_cp || next_to.is_some_and(|t| t != first) {
+                ncp[p] = pnum;
+                pnum += 1;
+            }
+            let Some(t) = next_to else { break };
+            p = t;
+            if p == first {
+                break;
+            }
+        }
+    }
+    (ttf, ncp, if has_refs { 0 } else { pnum })
+}
+
+/// `GlyphDataBuild`, from the glyph's own hints when `existing` is given.
+pub(super) fn glyph_data_build_with(font: &Font, index: usize, bd: &BlueData, existing: Option<&Existing>) -> Option<GlyphData> {
     let g = &font.glyphs[index];
     // Only one layer is hinted, and references are not.
     if g.contours.is_empty() {
         return None;
     }
+    let use_existing = existing.is_some();
     let order2 = crate::order2::is_quadratic_font(font);
     // An int in the C (ascent + descent).
     let emsize = (font.info.units_per_em as i32) as f64;
     let mut sp = glyph_splines(g, order2);
     // GlyphDataInit.
-    let only_hv = !DETECT_DIAGONAL_STEMS;
+    let only_hv = !DETECT_DIAGONAL_STEMS && (!use_existing || existing.is_some_and(|e| e.dstem.is_empty()));
     let err = DistErrors { hv: 0.0035 * emsize, diag: 0.0065 * emsize, curve: 0.022 * emsize };
     let italic = font.info.italic_angle;
     let (has_slant, slant_unit) = if italic != 0.0 {
@@ -4570,41 +5166,92 @@ pub(super) fn glyph_data_build(font: &Font, index: usize, bd: &BlueData) -> Opti
     } else {
         (false, Bp::new(0.0, 1.0))
     };
+    // Points read from glyf are never interpolated.
+    if order2 && font.format == crate::Format::TrueType {
+        sp.p.iter_mut().filter(|p| !p.implied).for_each(|p| p.dontinterpolate = true);
+    }
     // SSsToMContours cleans the contours (zero-length splines), so it
     // runs before anything else looks at them.
     let mut ov = Ov::new(&mut sp, Vec::new());
     let ms = ov.sss_to_mcontours_pub();
     let mono = ov.take_monos();
-    // SCNumberPoints for cubic contours: each point, and two more for
-    // control points towards the next. (The references FontForge numbers
-    // first only shift these numbers, which nothing here compares.)
     let np = sp.p.len();
-    let (mut ptindex, mut ttfindex, nextcpindex) = (vec![NONE16; np], vec![NONE16; np], vec![NONE16; np]);
-    let mut pnum = 0usize;
-    for si in 0..sp.sets.len() {
-        let Some(ss) = sp.sets[si] else { continue };
-        let mut p = ss.first;
-        loop {
-            ttfindex[p] = pnum;
-            pnum += 1;
-            let Some(n) = sp.p[p].next else { break };
-            let to = sp.s[n].to;
-            if !sp.p[p].nonextcp || !sp.p[to].noprevcp {
-                pnum += 2;
-            }
-            p = to;
-            if p == ss.first {
-                break;
+    let (mut ptindex, ttfindex, nextcpindex, realcnt, mut pcnt);
+    if order2 {
+        // SCNumberPoints for TrueType: SSTtfNumberPoints.
+        let cp_first: Vec<bool> = g.contours.iter().filter(|c| !c.points.is_empty()).map(|c| c.is_closed() && c.points.len() > 1 && !c.points[0].on_curve() && c.points[1].on_curve()).collect();
+        let (t, n, cnt) = ttf_number_points(&sp, &cp_first, !g.components.is_empty());
+        ttfindex = t;
+        nextcpindex = n;
+        realcnt = cnt;
+        pcnt = cnt;
+        ptindex = vec![NONE16; np];
+        // Temporary numbers for the implied points, then for the 0xfffe
+        // ones of a glyph with references.
+        for mark in [0xffff, 0xfffe] {
+            for si in 0..sp.sets.len() {
+                let Some(ss) = sp.sets[si] else { continue };
+                let mut p = ss.first;
+                loop {
+                    if mark == 0xffff && ttfindex[p] < realcnt {
+                        ptindex[p] = ttfindex[p];
+                    } else if ttfindex[p] == mark {
+                        ptindex[p] = pcnt;
+                        pcnt += 1;
+                    }
+                    let Some(n) = sp.p[p].next else { break };
+                    p = sp.s[n].to;
+                    if p == ss.first {
+                        break;
+                    }
+                }
             }
         }
-    }
-    let realcnt = pnum;
-    let pcnt = pnum;
-    for p in 0..np {
-        if ttfindex[p] < realcnt {
-            ptindex[p] = ttfindex[p];
+    } else {
+        // SCNumberPoints for cubic contours: each point, and two more for
+        // control points towards the next. (The references FontForge numbers
+        // first only shift these numbers, which nothing here compares.)
+        let (mut pi, mut ti) = (vec![NONE16; np], vec![NONE16; np]);
+        let mut pnum = 0usize;
+        for si in 0..sp.sets.len() {
+            let Some(ss) = sp.sets[si] else { continue };
+            let mut p = ss.first;
+            loop {
+                ti[p] = pnum;
+                pnum += 1;
+                let Some(n) = sp.p[p].next else { break };
+                let to = sp.s[n].to;
+                if !sp.p[p].nonextcp || !sp.p[to].noprevcp {
+                    pnum += 2;
+                }
+                p = to;
+                if p == ss.first {
+                    break;
+                }
+            }
         }
+        for p in 0..np {
+            if ti[p] < pnum {
+                pi[p] = ti[p];
+            }
+        }
+        ptindex = pi;
+        ttfindex = ti;
+        nextcpindex = vec![NONE16; np];
+        realcnt = pnum;
+        pcnt = pnum;
     }
+    let norefpcnt = if order2 && !g.components.is_empty() { realcnt } else { pcnt };
+    let contourends: Vec<i32> = sp
+        .sets
+        .iter()
+        .flatten()
+        .map(|ss| {
+            let last = sp.p[ss.first].prev.map_or(ss.last, |pr| sp.s[pr].from);
+            (if ttfindex[last] == 0xffff { nextcpindex[last] } else { ttfindex[last] }) as i32
+        })
+        .chain(std::iter::once(-1))
+        .collect();
     let (minx, miny, maxx, maxy) = font.exact_bounds(index).unwrap_or_default();
     let bounds = DBounds { minx, maxx, miny, maxy };
     let mut sspace = Vec::new();
@@ -4633,9 +5280,9 @@ pub(super) fn glyph_data_build(font: &Font, index: usize, bd: &BlueData) -> Opti
         has_slant,
         slant_unit,
         italic_angle: italic,
-        contourends: Vec::new(),
+        contourends,
         realcnt,
-        norefpcnt: pcnt,
+        norefpcnt,
         pcnt,
         points: vec![PointData::default(); pcnt],
         stems: Vec::new(),
@@ -4711,24 +5358,73 @@ pub(super) fn glyph_data_build(font: &Font, index: usize, bd: &BlueData) -> Opti
             }
         }
     }
+    if let Some(e) = existing {
+        // _StemInfoToStemData for the vertical, then the horizontal hints,
+        // then _DStemInfoToStemData.
+        let b = gd.bounds;
+        let hv = gd.err.hv;
+        for (is_v, list) in [(true, &e.vstem), (false, &e.hstem)] {
+            for si in list {
+                let dir = Bp::new(if is_v { 0.0 } else { 1.0 }, if is_v { 1.0 } else { 0.0 });
+                let left = if is_v { Bp::new(si.start, 0.0) } else { Bp::new(0.0, si.start + si.width) };
+                let right = if is_v { Bp::new(si.start + si.width, 0.0) } else { Bp::new(0.0, si.start) };
+                let st = gd.new_stem(dir, left, right);
+                gd.stems[st].ghost = si.ghost;
+                if (is_v && left.x >= b.minx && left.x < b.minx + hv && right.x > b.maxx - hv && right.x <= b.maxx)
+                    || (!is_v && right.y >= b.miny && right.y < b.miny + hv && left.y > b.maxy - hv && left.y <= b.maxy)
+                {
+                    gd.stems[st].bbox = true;
+                }
+                gd.stems[st].positioned = true;
+            }
+        }
+        for d in &e.dstem {
+            let st = gd.new_stem(Bp::new(d[4], d[5]), Bp::new(d[0], d[1]), Bp::new(d[2], d[3]));
+            gd.stems[st].positioned = true;
+        }
+    }
     for i in 0..gd.pcnt {
         if gd.points[i].sp.is_none() {
             continue;
         }
         if gd.points[i].prev_e_cnt > 0 {
-            let ecnt = gd.build_stem(i, false, false, false, 0);
+            let ecnt = gd.build_stem(i, false, false, use_existing, 0);
             if ecnt == 0 && gd.points[i].prev_e_cnt > 1 {
                 gd.build_stem(i, false, false, false, 1);
             }
         }
         if gd.points[i].next_e_cnt > 0 {
-            let ecnt = gd.build_stem(i, true, false, false, 0);
+            let ecnt = gd.build_stem(i, true, false, use_existing, 0);
             if ecnt == 0 && gd.points[i].next_e_cnt > 1 {
                 gd.build_stem(i, true, false, false, 1);
             }
         }
         if gd.points[i].bothedge.is_some() {
             gd.diagonal_corner_stem(i, false);
+        }
+        // Corner extrema snap to the hints already there, if no stem has
+        // taken them (only for the autoinstructor).
+        let p = &gd.points[i];
+        if use_existing && (p.x_corner != 0 || p.y_corner != 0) {
+            let (xc, yc) = (p.x_corner != 0, p.y_corner != 0);
+            let (mut has_h, mut has_v) = (false, false);
+            for list in [&p.prevstems, &p.nextstems] {
+                for &st in list {
+                    if !((xc && !has_v) || (yc && !has_h)) {
+                        break;
+                    }
+                    match is_unit_hv(gd.stems[st].unit, true) {
+                        1 => has_h = true,
+                        2 => has_v = true,
+                        _ => {}
+                    }
+                }
+            }
+            if xc && !has_v {
+                gd.half_stem_no_opposite(i, None, Bp::new(0.0, 1.0), 2);
+            } else if yc && !has_h {
+                gd.half_stem_no_opposite(i, None, Bp::new(1.0, 0.0), 2);
+            }
         }
     }
     gd.assign_line_points_to_stems();
@@ -4776,7 +5472,18 @@ pub(super) fn glyph_data_build(font: &Font, index: usize, bd: &BlueData) -> Opti
         gd.check_for_bounding_box_hints();
     }
     gd.check_for_ghost_hints();
-    gd.bundle_stems(0);
+    if use_existing {
+        gd.mark_dstem_corners();
+    }
+    gd.bundle_stems(0, use_existing);
+    if use_existing {
+        for i in 0..gd.stems.len() {
+            if gd.stems[i].toobig == 1 && is_unit_hv(gd.stems[i].unit, true) != 0 {
+                gd.get_serif_data(i);
+            }
+        }
+        gd.find_counter_groups(true);
+    }
     debug_dump(&gd, &g.name);
     Some(gd)
 }
@@ -5301,6 +6008,10 @@ pub(crate) enum Which<'a> {
     Selected(&'a [bool]),
     /// `SplineCharAutoHint` on one glyph.
     One(usize),
+    /// `SplineCharAutoHint`, in order, on each listed glyph changed since
+    /// last hinted and not manually hinted (what the autoinstructor does
+    /// before instructing a glyph).
+    ChangedAmong(&'a [bool]),
 }
 
 /// FontForge's autohinter on `which` glyphs: their new stems go into
@@ -5334,6 +6045,17 @@ pub(crate) fn autohint(font: &Font, scs: &mut [Sc], which: Which) -> Vec<bool> {
                 if pick[i] {
                     st.manual[i] = false;
                     sfsc_autohint(font, scs, &mut st, &bd, i);
+                }
+            }
+            st.hinted
+        }
+        Which::ChangedAmong(sel) => {
+            let bd = quick_blues(font);
+            let ticked = vec![false; font.glyphs.len()];
+            let mut st = HintState { changed, manual, ticked, hinted: none };
+            for i in 0..n {
+                if sel.get(i).copied().unwrap_or(false) && st.changed[i] && !st.manual[i] {
+                    full_autohint(font, scs, &mut st, &bd, i);
                 }
             }
             st.hinted
@@ -5394,6 +6116,34 @@ impl GlyphData {
                         o += &format!("\tchunk r={:.2},{:.2} potential={}\n", b.x, b.y, c.rpotential as i32);
                     }
                     (None, None) => {}
+                }
+            }
+            o += "\n";
+        }
+        if self.hbundle.is_some() || self.vbundle.is_some() {
+            o += &format!("\nDumping HV stem bundles for {name}\n");
+        }
+        for (tag, b) in [("H", &self.hbundle), ("V", &self.vbundle), ("I", &self.ibundle)] {
+            if let Some(b) = b {
+                for &st in &b.stemlist {
+                    let s = &self.stems[st];
+                    o += &format!("{tag} stem l={:.2},{:.2} r={:.2},{:.2} slave={}\n", s.left.x, s.left.y, s.right.x, s.right.y, s.master.is_some() as i32);
+                    for d in &s.dependent {
+                        let t = &self.stems[d.stem];
+                        o += &format!("\tslave l={:.2},{:.2} r={:.2},{:.2} mode={} left={}\n", t.left.x, t.left.y, t.right.x, t.right.y, d.dep_type as char, d.lbase as i32);
+                    }
+                    for d in &s.serifs {
+                        let t = &self.stems[d.stem];
+                        o += &format!("\tserif l={:.2},{:.2} r={:.2},{:.2} ball={} left={}\n", t.left.x, t.left.y, t.right.x, t.right.y, d.is_ball as i32, d.lbase as i32);
+                    }
+                    if tag == "V" {
+                        if let Some(m) = s.prev_c_m {
+                            o += &format!("\tprev counter master: l={:.2} r={:.2}\n", self.stems[m].left.x, self.stems[m].right.x);
+                        }
+                        if let Some(m) = s.next_c_m {
+                            o += &format!("\tnext counter master: l={:.2} r={:.2}\n", self.stems[m].left.x, self.stems[m].right.x);
+                        }
+                    }
                 }
             }
             o += "\n";

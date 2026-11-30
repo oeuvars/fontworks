@@ -1942,9 +1942,12 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             })
         }
         "AutoInstr" => {
+            // FVAutoInstr: the selected glyphs worth outputting.
             let open = session.font()?;
-            let (programs, _) = crate::autohint::autohint(&mut open.font)?;
-            open.font.programs = Some(programs);
+            let mut sel = vec![false; open.font.glyphs.len()];
+            selected(open).into_iter().for_each(|i| sel[i] = true);
+            let all = !sel.is_empty() && sel.iter().all(|b| *b);
+            crate::splinesave::auto_instr_selected(&mut open.font, &sel, all);
             Ok(Value::Void)
         }
         "AddInstrs" => {

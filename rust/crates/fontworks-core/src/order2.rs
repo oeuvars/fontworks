@@ -46,17 +46,20 @@ struct Sp {
     nextcpindex: u32,
     ttfindex: u32,
     dont: bool,
+    /// A missing control whose stale number matched when FontForge first
+    /// numbered the points, so it kept one ([`KEEPCP`]).
+    keepcp: bool,
 }
 
 impl Sp {
     /// `SplinePointCreate`.
     fn new(me: P) -> Sp {
-        Sp { me, nextcp: me, prevcp: me, nonextcp: true, noprevcp: true, pt: Pt::Curve, next: None, prev: None, prev_linear: false, nextcpindex: 0xfffe, ttfindex: 0xfffe, dont: false }
+        Sp { me, nextcp: me, prevcp: me, nonextcp: true, noprevcp: true, pt: Pt::Curve, next: None, prev: None, prev_linear: false, nextcpindex: 0xfffe, ttfindex: 0xfffe, dont: false, keepcp: false }
     }
 }
 
 /// A spline set: its points (some unlinked once dropped) from `pts[0]`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Set {
     pts: Vec<Sp>,
 }
@@ -1090,7 +1093,7 @@ fn tt_add_points(o: &mut Set, cp_first: bool, pnum: &mut u32) -> Vec<(f64, f64, 
             *pnum - 1
         };
         let sp = o.pts[i];
-        if sp.nonextcp && sp.nextcpindex != *pnum {
+        if sp.nonextcp && sp.nextcpindex != *pnum && !sp.keepcp {
             o.pts[i].nextcpindex = 0xffff;
         } else if !starts_with_cp || sp.next.is_some_and(|n| n != 0) {
             o.pts[i].nextcpindex = *pnum;
@@ -1289,6 +1292,7 @@ pub fn tt_contours(font: &Font, g: &Glyph) -> Vec<Vec<(f64, f64, bool)>> {
     let implied = index_lists(g, IMPLIED);
     let read_from_glyf = font.format == crate::Format::TrueType;
     let has_code = g.instructions.as_ref().is_some_and(|c| !c.is_empty());
+    let dont = crate::splineutil::read_dont(g);
     let mut pnum = 0;
     g.contours
         .iter()
@@ -1297,8 +1301,16 @@ pub fn tt_contours(font: &Font, g: &Glyph) -> Vec<Vec<(f64, f64, bool)>> {
             let (mut o, cp_first) = if quad {
                 let src = Source::of(c, None)?;
                 let mut o = set_of(&src);
+                let keep = index_lists(g, KEEPCP);
                 o.pts.iter_mut().zip(&src.idx).for_each(|(p, idx)| {
-                    p.dont = idx.is_some_and(|i| read_from_glyf || (has_code && !implied.get(ci).is_some_and(|v| v.contains(&i))));
+                    p.keepcp = idx.is_some_and(|i| keep.get(ci).is_some_and(|v| v.contains(&i)));
+                    p.dont = idx.is_some_and(|i| {
+                        read_from_glyf
+                            || match &dont {
+                                Some(d) => d.get(ci).is_some_and(|v| v.contains(&i)),
+                                None => has_code && !implied.get(ci).is_some_and(|v| v.contains(&i)),
+                            }
+                    });
                 });
                 (o, src.cp_first)
             } else {
@@ -1348,7 +1360,31 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
         },
     };
     let numbers = numbered.then(|| sfd_numbers(cs, &flat));
-    *cs = if quadratic { to_quadratic_numbered(cs, numbers.as_deref()) } else { to_cubic(cs) };
+    let mut keep: Vec<Vec<usize>> = Vec::new();
+    *cs = if quadratic {
+        // The points keep the cubic numbers; where FontForge's first
+        // numbering then finds a stale number matching for a missing
+        // control, that control keeps a TrueType number.
+        let mut pnum = 0;
+        cs.iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let Some((o, closed)) = ss_ttf_approx_set(c, numbers.as_ref().and_then(|n| n.get(i))) else {
+                    keep.push(Vec::new());
+                    return c.clone();
+                };
+                let order = o.walk();
+                let out = contour_of(&o, &order, closed, true);
+                let mut numbered = o.clone();
+                tt_add_points(&mut numbered, false, &mut pnum);
+                let ons: Vec<usize> = (0..out.points.len()).filter(|&k| out.points[k].on_curve()).collect();
+                keep.push(order.iter().enumerate().filter(|(_, p)| numbered.pts[**p].nonextcp && numbered.pts[**p].nextcpindex < 0xfffe).filter_map(|(k, _)| ons.get(k).copied()).collect());
+                out
+            })
+            .collect()
+    } else {
+        to_cubic(cs)
+    };
     let index = match layer {
         Layer::Back => Some(0),
         Layer::Fore => Some(1),
@@ -1360,9 +1396,20 @@ pub fn convert_glyph_layer(g: &mut Glyph, layer: Layer, quadratic: bool, numbere
     if layer == Layer::Fore {
         g.lib.remove(IMPLIED);
         g.lib.remove(FLAT);
+        g.lib.remove(KEEPCP);
+        g.lib.remove(crate::splineutil::DONT);
+        if keep.iter().any(|k| !k.is_empty()) {
+            g.lib.insert(KEEPCP.to_string(), plist::Value::Array(keep.iter().map(|m| plist::Value::Array(m.iter().map(|&i| plist::Value::Integer((i as u64).into())).collect())).collect()));
+        }
     }
     g.mark_changed();
 }
+
+/// Glyph lib key: per contour, the on-curve points of a converted glyph
+/// whose missing next control still has a TrueType number (a stale number
+/// from the cubic outline matched when FontForge first numbered them), so
+/// TrueType output and point numbers count it.
+pub const KEEPCP: &str = "com.fontworks.attr.ttKeptControl";
 
 /// Whether the font's outlines are quadratic: as a conversion or
 /// `font.is_quadratic` last set it, else as the format and outlines say.

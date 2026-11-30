@@ -260,18 +260,14 @@ impl PyAWContext {
 
 #[pymethods]
 impl PyGlyph {
-    /// TrueType instructions for this glyph from the font's autohinter.
-    fn autoInstr(&self) -> PyResult<()> {
-        let mut s = self.f.lock().unwrap();
-        let i = s.font.index_of(&self.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
-        let mut hinted = s.font.clone();
-        let (programs, _) = fontworks_core::autohint::autohint(&mut hinted).map_err(err)?;
-        let code = hinted.glyphs[i].instructions.clone().unwrap_or_else(|| fontworks_core::hinting::glyph_program(&hinted, i));
-        if s.font.programs.is_none() {
-            s.font.programs = Some(programs);
+    /// NowakowskiSCAutoInstr with a context of its own; returns the glyph.
+    fn autoInstr(slf: PyRef<'_, Self>) -> PyResult<PyRef<'_, Self>> {
+        {
+            let mut s = slf.f.lock().unwrap();
+            let i = s.font.index_of(&slf.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
+            fontworks_core::splinesave::auto_instr_glyph(&mut s.font, i);
         }
-        s.font.glyphs[i].instructions = Some(code);
-        Ok(())
+        Ok(slf)
     }
 }
 
