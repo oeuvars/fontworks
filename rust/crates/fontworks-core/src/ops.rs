@@ -261,34 +261,13 @@ pub fn correct_direction(g: &mut Glyph, quadratic: bool) {
 /// contours run clockwise and each contour inside runs the other way to
 /// the one around it, whatever the curve order. A reversed closed contour
 /// keeps its first point (SplineSetReverse).
-pub fn ff_correct_direction(g: &mut Glyph) -> bool {
-    let paths: Vec<BezPath> = g.contours.iter().map(|c| to_kurbo(std::slice::from_ref(c))).collect();
-    let depths: Vec<usize> = g
-        .contours
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let Some(p) = c.points.iter().find(|p| p.on_curve()) else { return 0 };
-            let probe = KPoint::new(p.x as f64, p.y as f64);
-            (0..paths.len()).filter(|&j| j != i && paths[j].winding(probe) != 0).count()
-        })
-        .collect();
-    let mut changed = false;
-    g.contours.iter_mut().zip(depths).filter(|(c, _)| c.is_closed()).for_each(|(c, depth)| {
-        let area = signed_area(c);
-        // Positive area is counter-clockwise with y up.
-        let want_ccw = depth % 2 == 1;
-        if area != 0.0 && (area > 0.0) != want_ccw {
-            crate::problems::reverse_keeping_start(c);
-            changed = true;
-        }
-    });
-    changed
+pub fn ff_correct_direction(g: &mut Glyph, order2: bool) -> bool {
+    crate::splineutil::correct_direction(g, order2)
 }
 
 /// FVCorrectDir: references flipped by their transform cannot be
 /// corrected, so they are unlinked first, then the contours corrected.
-pub fn ff_correct_direction_unlinking(font: &Font, g: &mut Glyph) {
+pub fn ff_correct_direction_unlinking(font: &Font, g: &mut Glyph, order2: bool) {
     let flipped = |c: &Component| {
         let t = c.transform;
         t[0] * t[3] < 0.0 || (t[0] == 0.0 && t[1] * t[2] > 0.0)
@@ -297,7 +276,7 @@ pub fn ff_correct_direction_unlinking(font: &Font, g: &mut Glyph) {
     g.components = flip;
     unlink_refs(font, g, None);
     g.components = keep;
-    ff_correct_direction(g);
+    ff_correct_direction(g, order2);
 }
 
 pub fn round(g: &mut Glyph) {

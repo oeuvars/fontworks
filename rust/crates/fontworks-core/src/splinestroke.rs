@@ -1000,7 +1000,7 @@ impl Splines {
     }
 
     /// SplineSetFindBounds on some contours.
-    fn sets_find_bounds(&self, sets: &[Ss]) -> DBounds {
+    pub(super) fn sets_find_bounds(&self, sets: &[Ss]) -> DBounds {
         let mut b = DBounds::default();
         for &ss in sets {
             let Some(n) = self.p[ss.first].next else { continue };
@@ -1084,18 +1084,9 @@ impl Splines {
 
     /// SplineSetsCorrect on some contours (the model's Correct Direction).
     fn sets_correct(&mut self, sets: Vec<Ss>) -> Vec<Ss> {
-        let contours: Vec<Contour> = sets.iter().map(|&ss| self.set_contour(ss)).collect();
-        let mut g = crate::font::Glyph { contours: contours.clone(), ..Default::default() };
-        crate::ops::ff_correct_direction(&mut g);
-        sets.into_iter()
-            .zip(contours.iter().zip(&g.contours))
-            .map(|(mut ss, (b, a))| {
-                if b != a {
-                    self.reverse_set(&mut ss);
-                }
-                ss
-            })
-            .collect()
+        self.with_sets(sets, |sp| {
+            sp.sets_correct_all();
+        })
     }
 
     // --------------------------------------------------------- the nib

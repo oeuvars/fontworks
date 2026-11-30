@@ -29,6 +29,8 @@ pub(crate) mod stemdb;
 pub mod nonlineartrans;
 #[path = "splinestroke.rs"]
 pub mod splinestroke;
+#[path = "edgelist.rs"]
+mod edgelist;
 
 /// Glyph lib key: per foreground contour, FontForge's type for each point
 /// (0 curve, 1 corner, 2 tangent, 3 hv curve, -1 for control points), as
@@ -4511,6 +4513,13 @@ pub fn add_inflections(g: &mut Glyph, order2: bool) {
 /// SplineCharBalance.
 pub fn balance(g: &mut Glyph, order2: bool) {
     run(g, order2, |sp| sp.each_spline(Splines::balance));
+}
+
+/// SplineSetsCorrect on the glyph's foreground.
+pub fn correct_direction(g: &mut Glyph, order2: bool) -> bool {
+    let mut changed = false;
+    run(g, order2, |sp| changed = sp.sets_correct_all());
+    changed
 }
 
 /// SplineCharHarmonize.

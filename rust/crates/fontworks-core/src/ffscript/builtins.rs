@@ -1643,8 +1643,8 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             }
             Ok(())
         }),
-        "CorrectDirection" => each(session, |f, g, _| {
-            crate::ops::ff_correct_direction_unlinking(f, g);
+        "CorrectDirection" => each(session, |f, g, q| {
+            crate::ops::ff_correct_direction_unlinking(f, g, q);
             Ok(())
         }),
         "MakeLine" => each(session, |_, g, _| {

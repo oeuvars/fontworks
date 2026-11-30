@@ -825,7 +825,7 @@ impl PyLayer {
     /// one that cannot become splines is an error (the layer is left as is).
     fn correctDirection(&mut self) -> PyResult<()> {
         self.check()?;
-        self.with(|g, _| drop(fontworks_core::ops::ff_correct_direction(g)));
+        self.with(|g, q| drop(fontworks_core::ops::ff_correct_direction(g, q)));
         Ok(())
     }
     #[pyo3(signature = (*args, **kw))]
@@ -1167,7 +1167,7 @@ impl PyGlyph {
         self.edit(|f, g, q| fontworks_core::splineutil::add_extrema(g, mode, api_more::em_of(f), q))
     }
     fn correctDirection(&self) -> PyResult<()> {
-        self.edit(|_, g, _| drop(fontworks_core::ops::ff_correct_direction(g)))
+        self.edit(|_, g, q| drop(fontworks_core::ops::ff_correct_direction(g, q)))
     }
     fn canonicalStart(&self) -> PyResult<()> {
         self.edit(|_, g, q| fontworks_core::splineutil::canonical_start(g, q))
@@ -1948,7 +1948,7 @@ impl PyFont {
         });
     }
     fn correctDirection(&self) {
-        self.each_selected(|f, g, _| fontworks_core::ops::ff_correct_direction_unlinking(f, g));
+        self.each_selected(|f, g, q| fontworks_core::ops::ff_correct_direction_unlinking(f, g, q));
     }
     /// FVAutoHint: the selected glyphs worth outputting.
     fn autoHint(&self) {

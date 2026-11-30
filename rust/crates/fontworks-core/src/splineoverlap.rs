@@ -782,34 +782,6 @@ impl Splines {
         }
     }
 
-    /// SplinePointListIsClockwise, by the sign of the area the contour
-    /// encloses (1 clockwise, 0 counter-clockwise, -1 open or flat). The C
-    /// counts edge crossings on scan lines; for the simple contours Exclude
-    /// leaves the two agree.
-    pub(super) fn is_clockwise(&self, ss: Ss) -> i32 {
-        if self.p[ss.first].prev.is_none() {
-            return -1;
-        }
-        let mut area = 0.0;
-        let mut first: Option<Sid> = None;
-        let mut s = self.p[ss.first].next;
-        while let Some(sid) = s {
-            if Some(sid) == first {
-                break;
-            }
-            first.get_or_insert(sid);
-            let mut last = self.from_me(sid);
-            for k in 1..=16 {
-                let t = k as f64 / 16.0;
-                let cur = Bp::new(self.ev(sid, t, 0), self.ev(sid, t, 1));
-                area += last.x * cur.y - cur.x * last.y;
-                last = cur;
-            }
-            s = self.p[self.s[sid].to].next;
-        }
-        if area < 0.0 { 1 } else if area > 0.0 { 0 } else { -1 }
-    }
-
     fn set_is_selected(&self, ss: Ss) -> bool {
         let mut sp = ss.first;
         loop {
