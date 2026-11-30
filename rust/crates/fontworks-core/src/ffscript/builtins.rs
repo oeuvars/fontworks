@@ -1323,8 +1323,18 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "ChangeWeight" => {
-            let d = n(arg(0), 0.0) as f64;
-            each(session, move |_, g, q| if d >= 0.0 { crate::ops::embolden(g, d, q) } else { crate::ops::thin(g, -d, q) })
+            // bChangeWeight: FVEmbolden, automatic type and counters,
+            // overlap removed, no serif height.
+            use crate::splineutil::scstyles::{embolden, CounterType, EmboldenType, LcgZones};
+            let d = n(arg(0), 0.0);
+            let open = session.font()?;
+            let mut zones = LcgZones::new(d, CounterType::Auto, 0.0, 0.9, true);
+            zones.init(&open.font, EmboldenType::Auto);
+            for i in selected(open) {
+                embolden(&mut open.font, i, EmboldenType::Auto, &mut zones);
+            }
+            open.changed = true;
+            Ok(Value::Void)
         }
         "SmallCaps" => {
             let open = session.font()?;

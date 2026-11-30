@@ -154,8 +154,48 @@ impl PyContour {
     }
 }
 
+/// The stroke-based weight change the generic-change approximation still
+/// uses (genericGlyphChange is not yet FontForge's ChangeGlyph).
 pub fn change_weight(g: &mut Glyph, width: f64, q: bool) -> Result<(), String> {
     if width >= 0.0 { fontworks_core::ops::embolden(g, width, q) } else { fontworks_core::ops::thin(g, -width, q) }
+}
+
+/// `CW_ParseArgs`: the embolden type and zones from changeWeight's
+/// arguments. Without custom zones the top bound is half the ascent, the
+/// zones a quarter and three quarters of it (ints, as in FontForge).
+#[allow(clippy::too_many_arguments)]
+pub fn cw_parse_args(f: &Font, stroke_width: f64, ty: &str, serif_height: f64, serif_fuzz: f64, counter_type: &str, removeoverlap: i32, custom_zones: Option<&Bound<'_, PyAny>>) -> PyResult<(fontworks_core::splineutil::scstyles::EmboldenType, fontworks_core::splineutil::scstyles::LcgZones)> {
+    use fontworks_core::splineutil::scstyles::{CounterType, EmboldenType, LcgZones};
+    let ty = match ty {
+        "lcg" | "LCG" => EmboldenType::Lcg,
+        "cjk" | "CJK" => EmboldenType::Cjk,
+        "auto" => EmboldenType::Auto,
+        "custom" => EmboldenType::Custom,
+        other => return Err(pyo3::exceptions::PyTypeError::new_err(format!("Unknown embolden type: {other}"))),
+    };
+    let ct = match counter_type {
+        "squish" => CounterType::Squish,
+        "retain" => CounterType::Retain,
+        "auto" => CounterType::Auto,
+        other => return Err(pyo3::exceptions::PyTypeError::new_err(format!("Unknown counter type: {other}"))),
+    };
+    let mut z = LcgZones::new(stroke_width, ct, serif_height, serif_fuzz, removeoverlap != 0);
+    let mut just_top = true;
+    match custom_zones {
+        None => z.top_bound = fontworks_core::pfminfo::ascent(f) / 2,
+        Some(o) if o.is_instance_of::<pyo3::types::PyInt>() => z.top_bound = o.extract::<i64>()? as i32,
+        Some(o) if o.is_instance_of::<PyTuple>() => {
+            let (a, b, c, d): (i32, i32, i32, i32) = o.extract()?;
+            (z.top_bound, z.top_zone, z.bottom_zone, z.bottom_bound) = (a, b, c, d);
+            just_top = false;
+        }
+        Some(_) => {}
+    }
+    if just_top {
+        z.top_zone = 3 * z.top_bound / 4;
+        z.bottom_zone = z.top_bound / 4;
+    }
+    Ok((ty, z))
 }
 
 /// The counter info `condenseExtend` builds from its arguments.
@@ -597,12 +637,17 @@ impl PyGlyph {
     fn canonicalContours(&self) -> PyResult<()> {
         self.edit(|_, g, _| canonical_contours(g))
     }
-    #[pyo3(signature = (stroke_width, *args))]
-    fn changeWeight(&self, stroke_width: f64, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = args;
-        let mut out = Ok(());
-        self.edit(|_, g, q| out = change_weight(g, stroke_width as f64, q))?;
-        out.map_err(err)
+    /// PyFFGlyph_changeWeight: ScriptSCEmbolden.
+    #[pyo3(signature = (stroke_width, r#type = "auto", serif_height = -1.0, serif_fuzz = 0.9, counter_type = "auto", removeoverlap = 0, custom_zones = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn changeWeight<'py>(slf: Bound<'py, Self>, stroke_width: f64, r#type: &str, serif_height: f64, serif_fuzz: f64, counter_type: &str, removeoverlap: i32, custom_zones: Option<&Bound<'py, PyAny>>) -> PyResult<Bound<'py, Self>> {
+        slf.borrow().with(|f, i| -> PyResult<()> {
+            let (ty, mut zones) = cw_parse_args(f, stroke_width, r#type, serif_height, serif_fuzz, counter_type, removeoverlap, custom_zones)?;
+            zones.init(f, ty);
+            fontworks_core::splineutil::scstyles::embolden(f, i, ty, &mut zones);
+            Ok(())
+        })??;
+        Ok(slf)
     }
     /// PyFFGlyph_condenseExtend: `c_factor` is a fraction, made a percent;
     /// `sb_factor`, when given, is taken as a percent already.

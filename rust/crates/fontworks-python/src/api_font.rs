@@ -1561,10 +1561,20 @@ impl PyFont {
             Ok(())
         })
     }
-    #[pyo3(signature = (stroke_width, *args))]
-    fn changeWeight(&self, stroke_width: f64, args: &Bound<'_, PyTuple>) -> PyResult<()> {
-        let _ = args;
-        self.each_try(|_, g, q| crate::api_glyph::change_weight(g, stroke_width as f64, q))
+    /// PyFFFont_changeWeight: FVEmbolden on the selection.
+    #[pyo3(signature = (stroke_width, r#type = "auto", serif_height = -1.0, serif_fuzz = 0.9, counter_type = "auto", removeoverlap = 0, custom_zones = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn changeWeight(&self, stroke_width: f64, r#type: &str, serif_height: f64, serif_fuzz: f64, counter_type: &str, removeoverlap: i32, custom_zones: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+        let mut s = self.f.lock().unwrap();
+        let (ty, mut zones) = crate::api_glyph::cw_parse_args(&s.font, stroke_width, r#type, serif_height, serif_fuzz, counter_type, removeoverlap, custom_zones)?;
+        zones.init(&s.font, ty);
+        let sel = s.selected.clone();
+        for i in 0..s.font.glyphs.len() {
+            if sel.get(i).copied().unwrap_or(false) {
+                fontworks_core::splineutil::scstyles::embolden(&mut s.font, i, ty, &mut zones);
+            }
+        }
+        Ok(())
     }
     /// PyFFFont_condenseExtend: FVCondenseExtend, with the info's layer
     /// left at 0 (the background) as FontForge's memset leaves it.
