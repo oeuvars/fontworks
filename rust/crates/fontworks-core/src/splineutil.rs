@@ -23,6 +23,8 @@ use crate::outline::{Contour, Point, PointType};
 
 #[path = "splineoverlap.rs"]
 pub mod splineoverlap;
+#[path = "stemdb.rs"]
+pub(crate) mod stemdb;
 
 /// Glyph lib key: per foreground contour, FontForge's type for each point
 /// (0 curve, 1 corner, 2 tangent, 3 hv curve, -1 for control points), as

@@ -38,7 +38,7 @@ pub enum Overlap {
     FiSel,
 }
 
-type Mid = usize;
+pub(super) type Mid = usize;
 type Iid = usize;
 type Lid = usize;
 
@@ -53,16 +53,16 @@ struct Pre {
 }
 
 #[derive(Clone, Debug, Default)]
-struct Mono {
-    s: Sid,
-    tstart: f64,
-    tend: f64,
+pub(super) struct Mono {
+    pub(super) s: Sid,
+    pub(super) tstart: f64,
+    pub(super) tend: f64,
     otstart: f64,
     otend: f64,
     next: Option<Mid>,
     prev: Option<Mid>,
-    xup: bool,
-    yup: bool,
+    pub(super) xup: bool,
+    pub(super) yup: bool,
     isneeded: bool,
     isunneeded: bool,
     mutual_collapse: bool,
@@ -70,15 +70,15 @@ struct Mono {
     start: Option<Iid>,
     end: Option<Iid>,
     b: DBounds,
-    other: f64,
-    t: f64,
-    linked: Option<Mid>,
+    pub(super) other: f64,
+    pub(super) t: f64,
+    pub(super) linked: Option<Mid>,
     /// Oldest first; the C's list runs newest first.
     pending: Vec<Pre>,
 }
 
 impl Mono {
-    fn up(&self, which: usize) -> bool {
+    pub(super) fn up(&self, which: usize) -> bool {
         if which == 0 { self.xup } else { self.yup }
     }
 }
@@ -134,7 +134,7 @@ unsafe extern "C" {
 
 /// The C library's `qsort`, which FontForge sorts with: it is not stable,
 /// and which of two equal keys comes first decides later choices.
-fn c_qsort<T: Copy>(v: &mut [T], cmp: extern "C" fn(*const c_void, *const c_void) -> c_int) {
+pub(super) fn c_qsort<T: Copy>(v: &mut [T], cmp: extern "C" fn(*const c_void, *const c_void) -> c_int) {
     if v.len() > 1 {
         // SAFETY: the slice is valid for its length, T is plain data, and
         // the comparators only read two elements of type T.
@@ -310,11 +310,11 @@ fn iterate_solve(sp: &Spline1) -> [f64; 3] {
 
 /// `SplinesIntersect`'s answer: the points and both splines' t values,
 /// -1 after the last.
-struct Crossings {
-    found: i32,
-    pts: [Bp; 9],
-    t1s: [f64; 10],
-    t2s: [f64; 10],
+pub(super) struct Crossings {
+    pub(super) found: i32,
+    pub(super) pts: [Bp; 9],
+    pub(super) t1s: [f64; 10],
+    pub(super) t2s: [f64; 10],
 }
 
 impl Splines {
@@ -827,11 +827,29 @@ impl Splines {
 
 // ------------------------------------------------------- the algorithm
 
-struct Ov<'a> {
+pub(super) struct Ov<'a> {
     sp: &'a mut Splines,
     m: Vec<Mono>,
     ml: Vec<Ml>,
     il: Vec<Il>,
+}
+
+impl<'a> Ov<'a> {
+    /// The monotonics of a glyph's arena, for stemdb.
+    pub(super) fn new(sp: &'a mut Splines, m: Vec<Mono>) -> Ov<'a> {
+        Ov { sp, m, ml: Vec::new(), il: Vec::new() }
+    }
+    pub(super) fn take_monos(self) -> Vec<Mono> {
+        self.m
+    }
+    /// `SSsToMContours` for stemdb (it ignores the overlap type).
+    pub(super) fn sss_to_mcontours_pub(&mut self) -> Option<Mid> {
+        self.sss_to_mcontours(Overlap::Remove)
+    }
+    /// `SplinesIntersect` for stemdb.
+    pub(super) fn splines_intersect_pub(&self, s1: Sid, s2: Sid) -> Crossings {
+        self.sp.splines_intersect(s1, s2)
+    }
 }
 
 impl Ov<'_> {
@@ -2339,7 +2357,7 @@ impl Ov<'_> {
 
     /// `MonotonicFindAt`: the monotonics crossing the line `which == test`,
     /// ordered along it, with two `None`s after them.
-    fn find_at(&mut self, ms: Option<Mid>, which: usize, test: f64) -> Vec<Option<Mid>> {
+    pub(super) fn find_at(&mut self, ms: Option<Mid>, which: usize, test: f64) -> Vec<Option<Mid>> {
         let nw = 1 - which;
         let mut space: Vec<Mid> = Vec::new();
         for m in self.linked(ms) {

@@ -221,7 +221,7 @@ pub(crate) struct Stem {
 }
 
 /// StemListAnyConflicts: marks overlapping stems.
-fn mark_conflicts(stems: &mut [Stem]) -> bool {
+pub(crate) fn mark_conflicts(stems: &mut [Stem]) -> bool {
     stems.iter_mut().for_each(|s| s.hasconflicts = false);
     let mut any = false;
     for i in 0..stems.len() {
@@ -512,6 +512,15 @@ fn splineset(c: &Contour, order2: bool) -> Option<Ss> {
 }
 
 /// The FontForge view of every glyph, in font order (`sf->glyphs`).
+/// [`build`], with glyphs changed since they were last hinted hinted
+/// again first, as FontForge does before PostScript output
+/// (`autohint_before_generate`).
+pub(crate) fn build_hinted(font: &Font) -> Vec<Sc> {
+    let mut scs = build(font);
+    crate::splineutil::stemdb::autohint_font(font, &mut scs);
+    scs
+}
+
 pub(crate) fn build(font: &Font) -> Vec<Sc> {
     let order2 = crate::order2::is_quadratic_font(font);
     let mut scs: Vec<Sc> = font
@@ -814,7 +823,7 @@ fn simple_counter_masks(sc: &mut Sc) {
 }
 
 /// SCFigureHintMasks.
-fn figure_hint_masks(sc: &mut Sc) {
+pub(crate) fn figure_hint_masks(sc: &mut Sc) {
     sc.splines.iter_mut().for_each(|s| s.pts.iter_mut().for_each(|p| p.hintmask = None));
     sc.refs.iter_mut().for_each(|r| r.splines.iter_mut().for_each(|s| s.pts.iter_mut().for_each(|p| p.hintmask = None)));
     if !sc.hconflicts && !sc.vconflicts {

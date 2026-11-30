@@ -330,7 +330,7 @@ fn encoding(font: &Font, scs: &[Sc]) -> Vec<String> {
 /// A Type 1 font as FontForge's `.pfa` (hex) or `.pfb` (`binary`) output.
 pub fn type1(font: &Font, binary: bool) -> Vec<u8> {
     let round = true;
-    let mut scs = ss::build(font);
+    let mut scs = ss::build_hinted(font);
     let private = crate::psdict::entries(font);
     let get = |k: &str| private.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     let name = ps_name(font);

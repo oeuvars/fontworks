@@ -828,7 +828,7 @@ pub(crate) fn build(font: &Font, cid: bool, round: bool, bare: bool) -> Built {
 
 /// [`build`], with every glyph written when `keep_all`.
 fn build_with(font: &Font, cid: bool, round: bool, bare: bool, keep_all: bool) -> Built {
-    let mut scs = ss::build(font);
+    let mut scs = ss::build_hinted(font);
     if keep_all {
         scs.iter_mut().for_each(|s| s.worth = true);
     }
