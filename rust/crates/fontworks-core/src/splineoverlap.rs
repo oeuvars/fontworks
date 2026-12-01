@@ -134,7 +134,7 @@ unsafe extern "C" {
 
 /// The C library's `qsort`, which FontForge sorts with: it is not stable,
 /// and which of two equal keys comes first decides later choices.
-pub(super) fn c_qsort<T: Copy>(v: &mut [T], cmp: extern "C" fn(*const c_void, *const c_void) -> c_int) {
+pub(crate) fn c_qsort<T: Copy>(v: &mut [T], cmp: extern "C" fn(*const c_void, *const c_void) -> c_int) {
     if v.len() > 1 {
         // SAFETY: the slice is valid for its length, T is plain data, and
         // the comparators only read two elements of type T.

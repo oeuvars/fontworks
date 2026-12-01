@@ -55,6 +55,8 @@ pub(crate) struct Read {
     pub ligature_classes: Vec<(String, String)>,
     /// Anchor class names in the font's order (sf->anchor).
     pub anchor_order: Vec<String>,
+    /// Per glyph, the subtables of its PST lines in file order (sc->possub).
+    pub pst_order: HashMap<String, Vec<String>>,
 }
 
 /// The line kinds [`read`] wants from a glyph block.
@@ -826,6 +828,8 @@ pub(crate) fn read(header: &[&str], glyphs: &[GlyphIn], resolve: &dyn Fn(usize, 
 
     // Glyph entries, in file order.
     let mut old_psts: Vec<Vec<OldPst>> = Vec::new();
+    // Each glyph's PSTs in file order: a subtable, or an old record's index.
+    let mut pst_refs: Vec<Vec<Result<(usize, usize), usize>>> = Vec::new();
     let mut old_kerns: Vec<Vec<OldKern>> = Vec::new();
     let mut seen: Vec<(&str, Option<u32>)> = Vec::new();
     for g in glyphs {
@@ -833,6 +837,7 @@ pub(crate) fn read(header: &[&str], glyphs: &[GlyphIn], resolve: &dyn Fn(usize, 
         let mine = crate::lookups::glyph_script(&g.name, g.unicode);
         let mut script = String::new();
         let (mut psts, mut kerns) = (Vec::new(), Vec::new());
+        let mut refs = Vec::new();
         for line in &g.lines {
             let Some((key, rest)) = line.split_once(':') else { continue };
             let mut c = Cur::new(rest);
@@ -934,10 +939,17 @@ pub(crate) fn read(header: &[&str], glyphs: &[GlyphIn], resolve: &dyn Fn(usize, 
                 _ => vec![Rule::Ligature { glyph: me.clone(), parts: names(data) }],
             };
             match target {
-                Some((l, s)) => lks[l].subs[s].rules.extend(rules),
-                None => psts.extend(rules.into_iter().map(|rule| OldPst { kind, tag: tag.clone(), sli, flags, rule, sub: None })),
+                Some((l, s)) => {
+                    refs.push(Ok((l, s)));
+                    lks[l].subs[s].rules.extend(rules)
+                }
+                None => {
+                    refs.push(Err(psts.len()));
+                    psts.extend(rules.into_iter().map(|rule| OldPst { kind, tag: tag.clone(), sli, flags, rule, sub: None }))
+                }
             }
         }
+        pst_refs.push(refs);
         old_psts.push(psts);
         old_kerns.push(kerns);
         seen.push((&g.name, g.unicode));
@@ -952,6 +964,25 @@ pub(crate) fn read(header: &[&str], glyphs: &[GlyphIn], resolve: &dyn Fn(usize, 
         lks.iter().enumerate().for_each(|(i, l)| if l.gpos() { gpos.push(i) } else { gsub.push(i) });
     }
 
+    let pst_order: HashMap<String, Vec<String>> = glyphs
+        .iter()
+        .zip(&pst_refs)
+        .enumerate()
+        .filter(|(_, (_, r))| r.len() > 1)
+        .map(|(gi, (g, refs))| {
+            let names = refs
+                .iter()
+                .filter_map(|r| {
+                    let (l, s) = match r {
+                        Ok(t) => *t,
+                        Err(i) => old_psts[gi].get(*i)?.sub?,
+                    };
+                    lks[l].subs[s].name.clone()
+                })
+                .collect();
+            (g.name.clone(), names)
+        })
+        .collect();
     // The model's lookups, GSUB first.
     let lookup_names: Vec<String> = lks.iter().map(|l| l.name.clone().unwrap_or_default()).collect();
     let call_name = |c: &Call| match c {
@@ -1015,7 +1046,7 @@ pub(crate) fn read(header: &[&str], glyphs: &[GlyphIn], resolve: &dyn Fn(usize, 
     let names_of: HashMap<String, usize> = kcs.iter().enumerate().filter_map(|(k, kc)| kc.sub.map(|(l, s)| (lks[l].subs[s].name.clone().unwrap_or_default(), k))).collect();
     kern_tables.into_iter().for_each(|t| by_order.push((names_of.get(&t.subtable).copied().unwrap_or(usize::MAX), t)));
     by_order.sort_by_key(|(k, _)| *k);
-    Ok(Read { lookups, mark_classes, mark_sets, kern_tables: by_order.into_iter().map(|(_, t)| t).collect(), ligature_classes, anchor_order: acs.iter().map(|a| a.name.clone()).collect() })
+    Ok(Read { lookups, mark_classes, mark_sets, kern_tables: by_order.into_iter().map(|(_, t)| t).collect(), ligature_classes, anchor_order: acs.iter().map(|a| a.name.clone()).collect(), pst_order })
 }
 
 // ------------------------------------------------------------ sfd1.c
@@ -1247,9 +1278,22 @@ fn assign(a: &mut Assign, glyphs: &[GlyphIn], psts: &mut [Vec<OldPst>], kerns: &
 
     // GSUB lookups in feature order (a stable sort of the reversed list).
     let gsub_order: Vec<i64> = a.gsub.iter().map(|&i| a.lks[i].features.iter().map(|(t, _)| feature_index(t, order)).fold(30000, i64::min)).collect();
-    let mut keyed: Vec<(i64, usize)> = gsub_order.into_iter().zip(a.gsub.iter().copied()).collect();
-    keyed.sort_by_key(|(k, _)| *k);
-    *a.gsub = keyed.into_iter().map(|(_, i)| i).collect();
+    // order_lookups through the C library's qsort, which is not stable:
+    // lookups of equal order come out as its partitioning leaves them.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Keyed {
+        key: i32,
+        at: usize,
+    }
+    extern "C" fn order_lookups(a: *const std::ffi::c_void, b: *const std::ffi::c_void) -> std::ffi::c_int {
+        // SAFETY: called by qsort on elements of a `[Keyed]`.
+        let (a, b) = unsafe { (*a.cast::<Keyed>(), *b.cast::<Keyed>()) };
+        a.key - b.key
+    }
+    let mut keyed: Vec<Keyed> = gsub_order.into_iter().zip(a.gsub.iter().copied()).map(|(key, at)| Keyed { key: key as i32, at }).collect();
+    crate::splineutil::splineoverlap::c_qsort(&mut keyed, order_lookups);
+    *a.gsub = keyed.into_iter().map(|k| k.at).collect();
 
     // NameOTLookup
     for list in [a.gsub.clone(), a.gpos.clone()] {

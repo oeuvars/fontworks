@@ -751,8 +751,17 @@ pub fn lookup_name_with(kind: &str, features: &[(String, Vec<(String, Vec<String
     let (fl, friendly) = match chosen {
         Some((i, n)) => (Some(i), n),
         None => {
-            let fl = features.iter().position(|(t, _)| !mac(t));
-            (fl, fl.map_or_else(|| kind_name(kind).to_string(), |i| format!("{} '{}'", kind_name(kind), features[i].0)))
+            // NameOTLookup's loop stops at the first Apple feature, so only
+            // a lookup with one gets a tag here (a C quirk kept).
+            let fl = features.iter().position(|(t, _)| mac(t));
+            // "%s '%c%c%c%c'" of the Apple feature's (feature << 16 | setting):
+            // a zero byte ends the C string there.
+            let quoted = |tag: &str| -> String {
+                let Some((f, s)) = crate::aat::parse_mac_tag(tag) else { return format!("'{tag}'") };
+                let text: String = std::iter::once(b'\'').chain([(f >> 8) as u8, f as u8, (s >> 8) as u8, s as u8]).chain(std::iter::once(b'\'')).map(char::from).collect();
+                text.split('\0').next().unwrap_or("").to_string()
+            };
+            (fl, fl.map_or_else(|| kind_name(kind).to_string(), |i| format!("{} {}", kind_name(kind), quoted(&features[i].0))))
         }
     };
     let script = fl.or((!features.is_empty()).then_some(0)).and_then(|i| {

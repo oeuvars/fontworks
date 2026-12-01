@@ -1044,6 +1044,12 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         })
     });
     font.lookups = ot.lookups;
+    // Each glyph's PSTs in the file's order, for the writer.
+    font.glyphs.iter_mut().for_each(|g| {
+        if let Some(order) = ot.pst_order.get(&g.name) {
+            g.lib.insert(format!("{}pstorder", crate::ufo::ATTR_PREFIX), plist::Value::Array(order.iter().map(|n| plist::Value::String(n.clone())).collect()));
+        }
+    });
     if !ot.anchor_order.is_empty() {
         font.extra.lib.insert(format!("{}anchorclassorder", crate::ufo::ATTR_PREFIX), plist::Value::Array(ot.anchor_order.iter().map(|n| plist::Value::String(n.clone())).collect()));
     }
@@ -2159,7 +2165,14 @@ fn write_single(font: &Font) -> String {
             o += &pickled(d);
         }
         // Kerning pairs, then the PST list with the carets where they were.
-        let lines: Vec<&str> = ot.glyph_lines.get(&g.name).map_or(Vec::new(), |t| t.split_inclusive('\n').collect());
+        let mut lines: Vec<&str> = ot.glyph_lines.get(&g.name).map_or(Vec::new(), |t| t.split_inclusive('\n').collect());
+        // PSTs in the glyph's own order (sc->possub) where the file gave one.
+        if let Some(order) = gattr("pstorder").and_then(plist::Value::as_array) {
+            let order: Vec<&str> = order.iter().filter_map(plist::Value::as_string).collect();
+            let sub_of = |l: &str| l.split_once(": \"").and_then(|(_, r)| r.split_once('"')).map(|(n, _)| n.to_string());
+            let kerns = lines.iter().take_while(|l| l.starts_with("Kerns2:") || l.starts_with("VKerns2:")).count();
+            lines[kerns..].sort_by_key(|l| sub_of(l).and_then(|n| order.iter().position(|o| *o == n)).unwrap_or(usize::MAX));
+        }
         let mut caret_at = gattr("caretpos").and_then(plist::Value::as_signed_integer).map_or(usize::MAX, |v| v as usize);
         let mut psts_seen = 0;
         for l in lines {
