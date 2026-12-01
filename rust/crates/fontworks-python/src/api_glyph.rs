@@ -204,52 +204,219 @@ pub fn counter_info(c_factor: f64, c_add: f64, sb_factor: Option<f64>, sb_add: O
     fontworks_core::splineutil::scstyles::CounterInfo::new(c_factor, c_add, sb_factor.unwrap_or(c_factor), sb_add.unwrap_or(c_add), correct != 0, background)
 }
 
-/// `genericGlyphChange`'s keyword arguments.
-pub struct GenericChange {
-    stem_add: f64,
-    stem_scale: f64,
-    h_scale: f64,
-    h_add: f64,
-    lsb: (f64, f64),
-    rsb: (f64, f64),
-    v_scale: f64,
+/// The arguments of a PyArg format, positional in keyword order: each
+/// given value by its keyword's place.
+pub fn pyarg_values<'py>(keys: &[&str], args: &Bound<'py, PyTuple>, kw: Option<&Bound<'py, PyDict>>) -> PyResult<Vec<Option<Bound<'py, PyAny>>>> {
+    if args.len() > keys.len() {
+        return Err(PyTypeError::new_err(format!("function takes at most {} arguments ({} given)", keys.len(), args.len())));
+    }
+    let mut vals: Vec<Option<Bound<'py, PyAny>>> = vec![None; keys.len()];
+    for (i, a) in args.iter().enumerate() {
+        vals[i] = Some(a);
+    }
+    if let Some(kw) = kw {
+        for (k, v) in kw.iter() {
+            let k: String = k.extract()?;
+            let Some(i) = keys.iter().position(|n| *n == k) else {
+                return Err(PyTypeError::new_err(format!("'{k}' is an invalid keyword argument for this function")));
+            };
+            vals[i] = Some(v);
+        }
+    }
+    Ok(vals)
 }
 
-impl GenericChange {
-    pub fn from_kw(kw: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-        let get = |k: &str, d: f64| -> PyResult<f64> { kw.and_then(|kw| kw.get_item(k).ok().flatten()).map_or(Ok(d), |v| v.extract()) };
-        let stem_scale = get("stemScale", get("stemWidthScale", 1.0)?)?;
-        Ok(GenericChange {
-            stem_add: get("stemAdd", get("stemWidthAdd", 0.0)?)?,
-            stem_scale,
-            h_scale: get("hCounterScale", 1.0)?,
-            h_add: get("hCounterAdd", 0.0)?,
-            lsb: (get("lsbScale", get("hCounterScale", 1.0)?)?, get("lsbAdd", 0.0)?),
-            rsb: (get("rsbScale", get("hCounterScale", 1.0)?)?, get("rsbAdd", 0.0)?),
-            v_scale: get("vScale", 1.0)?,
-        })
-    }
-    pub fn apply(&self, font: &Font, g: &mut Glyph, q: bool) -> Result<(), String> {
-        let i = font.index_of(&g.name).ok_or("no such glyph")?;
-        let stem = font.glyphs[i].stems.v.first().map_or(font.info.units_per_em * 0.08, |s| s.1.abs());
-        let add = self.stem_add + stem * (self.stem_scale - 1.0);
-        if add.abs() > 0.01 {
-            change_weight(g, add, q)?;
+/// `PyFFParse_genericGlyphChange`.
+pub fn parse_generic_change(args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<fontworks_core::splineutil::scstyles::change::GenericChange> {
+    use fontworks_core::splineutil::scstyles::change::{GenericChange, GlyphChangeType, PositionMap};
+    const KEYS: [&str; 25] = [
+        "stemType", "thickThreshold", "stemScale", "stemAdd", "stemHeightScale", "thinStemScale", "stemHeightAdd", "thinStemAdd", "stemWidthScale", "thickStemScale", "stemWidthAdd", "thickStemAdd", "processDiagonalStems",
+        "hCounterType", "hCounterScale", "hCounterAdd", "lsbScale", "lsbAdd", "rsbScale", "rsbAdd", "vCounterType", "vCounterScale", "vCounterAdd", "vScale", "vMap",
+    ];
+    let vals = pyarg_values(&KEYS, args, kw)?;
+    let d = |i: usize, def: f64| -> PyResult<f64> { vals[i].as_ref().map_or(Ok(def), |v| v.extract::<f64>()) };
+    let st = |i: usize, def: &str| -> PyResult<String> { vals[i].as_ref().map_or(Ok(def.to_string()), |v| v.extract::<String>()) };
+    let stemtype = st(0, "uniform")?;
+    let thickthreshold = d(1, 0.0)?;
+    let (stemscale, stemadd) = (d(2, 0.0)?, d(3, 0.0)?);
+    let (stemheightscale, thinstemscale, stemheightadd, thinstemadd) = (d(4, 0.0)?, d(5, 0.0)?, d(6, 0.0)?, d(7, 0.0)?);
+    let (stemwidthscale, thickstemscale, stemwidthadd, thickstemadd) = (d(8, 0.0)?, d(9, 0.0)?, d(10, 0.0)?, d(11, 0.0)?);
+    let processdiagonalstems = vals[12].as_ref().map_or(Ok(1), |v| v.extract::<i64>())?;
+    let hcountertype = st(13, "uniform")?;
+    let (counter_scale, counter_add, lsb_scale, lsb_add, rsb_scale, rsb_add) = (d(14, 0.0)?, d(15, 0.0)?, d(16, 0.0)?, d(17, 0.0)?, d(18, 0.0)?, d(19, 0.0)?);
+    let vcountertype = st(20, "mapped")?;
+    let (vcounter_scale, vcounter_add, vscale) = (d(21, 0.0)?, d(22, 0.0)?, d(23, 1.0)?);
+    let te = |m: String| Err(PyTypeError::new_err(m));
+    let mut g = GenericChange { gc: GlyphChangeType::Generic, ..Default::default() };
+    match stemtype.to_lowercase().as_str() {
+        "uniform" => {
+            if stemscale <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for stemScale: {}.", fmt_g(stemscale)));
+            }
+            g.stem_width_scale = stemscale;
+            g.stem_height_scale = stemscale;
+            g.stem_width_add = stemadd;
+            g.stem_height_add = stemadd;
         }
-        if self.v_scale != 1.0 {
-            fontworks_core::ops::transform(g, [1.0, 0.0, 0.0, self.v_scale, 0.0, 0.0]);
+        "thickthin" => {
+            if thinstemscale <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for thinStemScale: {}.", fmt_g(thinstemscale)));
+            }
+            if thickstemscale <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for thickStemScale: {}.", fmt_g(thickstemscale)));
+            }
+            if thickthreshold <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for thickThreshold: {}.", fmt_g(thickthreshold)));
+            }
+            g.stem_width_scale = thickstemscale;
+            g.stem_width_add = thickstemadd;
+            g.stem_height_scale = thinstemscale;
+            g.stem_height_add = thinstemadd;
+            g.stem_threshold = thickthreshold;
         }
-        let mut f = font.clone();
-        f.glyphs[i] = g.clone();
-        let Some(b) = f.bounds(i) else { return Ok(()) };
-        let width = (b.2 - b.0).max(1.0);
-        let new_width = width * self.h_scale + self.h_add;
-        let k = new_width / width;
-        let (lsb, rsb) = (b.0 * self.lsb.0 + self.lsb.1, (g.advance - b.2) * self.rsb.0 + self.rsb.1);
-        fontworks_core::ops::transform(g, [k, 0.0, 0.0, 1.0, lsb - b.0 * k, 0.0]);
-        g.advance = lsb + new_width + rsb;
-        Ok(())
+        "horizontalvertical" => {
+            if stemheightscale <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for stemHeightScale: {}.", fmt_g(stemheightscale)));
+            }
+            if stemwidthscale <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for stemWidthScale: {}.", fmt_g(stemwidthscale)));
+            }
+            g.stem_width_scale = stemwidthscale;
+            g.stem_width_add = stemwidthadd;
+            g.stem_height_scale = stemheightscale;
+            g.stem_height_add = stemheightadd;
+        }
+        _ => return te(format!("Unexpected value for stemType: {stemtype}\n (Try: 'uniform', 'thickThin', or 'horizontalVertical')")),
     }
+    g.dstem_control = processdiagonalstems != 0;
+    if g.stem_height_add != g.stem_width_add {
+        if (g.stem_height_add == 0.0 && g.stem_width_add != 0.0) || (g.stem_height_add != 0.0 && g.stem_width_add == 0.0) {
+            return te("The horizontal and vertical stem add amounts must either both be zero, or neither may be 0".into());
+        }
+        // A sign difference fails this too.
+        if g.stem_height_add / g.stem_width_add > 4.0 || g.stem_height_add / g.stem_width_add < 0.25 {
+            return te("The horizontal and vertical stem add amounts may not differ by more than a factor of 4".into());
+        }
+    }
+    match hcountertype.to_lowercase().as_str() {
+        "uniform" => {
+            if counter_scale <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for hCounterScale: {}.", fmt_g(counter_scale)));
+            }
+            (g.hcounter_scale, g.lsb_scale, g.rsb_scale) = (counter_scale, counter_scale, counter_scale);
+            (g.hcounter_add, g.lsb_add, g.rsb_add) = (counter_add, counter_add, counter_add);
+        }
+        "nonuniform" => {
+            if counter_scale <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for hCounterScale: {}.", fmt_g(counter_scale)));
+            }
+            if lsb_scale <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for lsbScale: {}.", fmt_g(lsb_scale)));
+            }
+            if rsb_scale <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for rsbScale: {}.", fmt_g(rsb_scale)));
+            }
+            (g.hcounter_scale, g.lsb_scale, g.rsb_scale) = (counter_scale, lsb_scale, rsb_scale);
+            (g.hcounter_add, g.lsb_add, g.rsb_add) = (counter_add, lsb_add, rsb_add);
+        }
+        "center" => g.center_in_hor_advance = 1,
+        "retainscale" => g.center_in_hor_advance = 2,
+        _ => return te(format!("Unexpected value for hCounterType: {hcountertype}\n (Try: 'uniform', 'nonUniform', 'retain', or 'scale')")),
+    }
+    match vcountertype.to_lowercase().as_str() {
+        "scaled" => {
+            if vcounter_scale <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for vCounterScale: {}.", fmt_g(vcounter_scale)));
+            }
+            g.vcounter_scale = vcounter_scale;
+            g.vcounter_add = vcounter_add;
+            g.use_vert_mapping = false;
+        }
+        "mapped" => {
+            g.use_vert_mapping = true;
+            if vscale <= 0.0 {
+                return te(format!("Unexpected (or unspecified) value for vScale: {}.", fmt_g(vscale)));
+            }
+            g.v_scale = vscale;
+            let seq = vals[24].as_ref().filter(|v| !v.is_none() && !v.is_instance_of::<PyString>() && v.cast::<pyo3::types::PySequence>().is_ok());
+            let Some(seq) = seq else { return te("vMap should be a tuple (or some other sequence type).".into()) };
+            let seq = seq.cast::<pyo3::types::PySequence>()?;
+            for i in 0..seq.len()? {
+                let sub = seq.get_item(i)?;
+                let ok = !sub.is_instance_of::<PyString>() && sub.cast::<pyo3::types::PySequence>().is_ok_and(|t| t.len().is_ok_and(|n| n == 3));
+                if !ok {
+                    return te("vMap should be a tuple of 3-tuples.".into());
+                }
+                let (current, desired, cur_width): (f64, f64, f64) = sub.extract()?;
+                g.m.push(PositionMap { current, desired, cur_width, ..Default::default() });
+            }
+        }
+        _ => return te(format!("Unexpected value for vCounterType: {vcountertype}\n (Try: 'scaled', or 'mapped')")),
+    }
+    Ok(g)
+}
+
+/// C's `%g` for the argument errors.
+fn fmt_g(v: f64) -> String {
+    let s = format!("{v}");
+    s.strip_suffix(".0").map_or(s.clone(), str::to_string)
+}
+
+/// `PyFFFont_addSmallCaps`'s settings.
+pub fn parse_small_caps(font: &mut Font, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<fontworks_core::splineutil::scstyles::change::GenericChange> {
+    use fontworks_core::splineutil::scstyles::change::{small_caps_find_constants, GenericChange, GlyphChangeType, PositionMap};
+    const KEYS: [&str; 10] = ["scheight", "capheight", "lcstem", "ucstem", "symbols", "letter_extension", "symbol_extension", "stem_height_factor", "hscale", "vscale"];
+    let vals = pyarg_values(&KEYS, args, kw)?;
+    let d = |i: usize| -> PyResult<f64> { vals[i].as_ref().map_or(Ok(0.0), |v| v.extract::<f64>()) };
+    let (scheight, capheight, lc_width, uc_width) = (d(0)?, d(1)?, d(2)?, d(3)?);
+    let dosymbols = vals[4].as_ref().map_or(Ok(0), |v| v.extract::<i64>())?;
+    let letters = vals[5].as_ref().map_or(Ok("sc".to_string()), |v| v.extract::<String>())?;
+    let symbols = vals[6].as_ref().map_or(Ok("taboldstyle".to_string()), |v| v.extract::<String>())?;
+    let (vstem_factor, hscale, vscale) = (d(7)?, d(8)?, d(9)?);
+    let mut small = small_caps_find_constants(font);
+    let mut g = GenericChange {
+        gc: GlyphChangeType::SmallCaps,
+        extension_for_letters: letters,
+        extension_for_symbols: symbols,
+        hcounter_scale: 0.66,
+        v_scale: 0.675,
+        use_vert_mapping: true,
+        dstem_control: true,
+        // The baseline, down and up: InitZoneMappings keeps the first.
+        m: vec![PositionMap { cur_width: -1.0, ..Default::default() }, PositionMap { cur_width: 1.0, ..Default::default() }],
+        ..Default::default()
+    };
+    if lc_width != 0.0 {
+        small.lc_stem_width = lc_width;
+    }
+    if uc_width != 0.0 {
+        small.uc_stem_width = uc_width;
+    }
+    g.stem_width_scale = small.lc_stem_width / small.uc_stem_width;
+    g.stem_height_scale = g.stem_width_scale;
+    g.do_smallcap_symbols = dosymbols != 0;
+    if vstem_factor != 0.0 {
+        g.stem_height_scale = vstem_factor;
+    }
+    if scheight > 0.0 {
+        small.scheight = scheight;
+    }
+    if capheight > 0.0 {
+        small.capheight = capheight;
+    }
+    if small.capheight > 0.0 {
+        g.v_scale = small.scheight / small.capheight;
+        g.hcounter_scale = g.v_scale;
+    }
+    if hscale > 0.0 {
+        g.hcounter_scale = hscale;
+    }
+    g.lsb_scale = g.hcounter_scale;
+    g.rsb_scale = g.hcounter_scale;
+    if vscale > 0.0 {
+        g.v_scale = vscale;
+    }
+    Ok(g)
 }
 
 /// FontForge's validation_state bits for one glyph.
@@ -659,12 +826,16 @@ impl PyGlyph {
             fontworks_core::splineutil::scstyles::condense_extend(f, i, &mut ci);
         })
     }
-    #[pyo3(signature = (**kw))]
-    fn genericGlyphChange(&self, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
-        let change = GenericChange::from_kw(kw)?;
-        let mut out = Ok(());
-        self.edit(|f, g, q| out = change.apply(f, g, q))?;
-        out.map_err(err)
+    /// PyFFGlyph_genericGlyphChange: SmallCapsFindConstants (which may
+    /// autohint the stem letters), then ChangeGlyph in place.
+    #[pyo3(signature = (*args, **kw))]
+    fn genericGlyphChange(&self, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        use fontworks_core::splineutil::scstyles::change::{generic_change_glyph, small_caps_find_constants};
+        let mut gc = parse_generic_change(args, kw)?;
+        self.with(|f, i| {
+            let small = small_caps_find_constants(f);
+            generic_change_glyph(f, i, &mut gc, &small);
+        })
     }
     /// Applies the expressions to the outline and anchors, clamping to
     /// FontForge's coordinate range; returns the glyph.

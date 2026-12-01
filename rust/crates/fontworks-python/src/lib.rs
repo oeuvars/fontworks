@@ -2046,7 +2046,9 @@ impl PyFont {
         }
         let mut s = self.f.lock().unwrap();
         let sel = s.selected.clone();
-        make_italic(&mut s.font, &sel, &mut ii);
+        // References keep the outlines they were made with (see RefSnapshot).
+        let snap = fontworks_core::splineutil::scstyles::change::reference_snapshot(&s.font);
+        fontworks_core::splineutil::scstyles::change::with_reference_snapshot(snap, || make_italic(&mut s.font, &sel, &mut ii));
         Ok(())
     }
     fn __repr__(&self) -> String {

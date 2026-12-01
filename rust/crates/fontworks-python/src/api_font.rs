@@ -1590,23 +1590,26 @@ impl PyFont {
             }
         }
     }
-    #[pyo3(signature = (**kw))]
-    fn genericGlyphChange(&self, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
-        let change = crate::api_glyph::GenericChange::from_kw(kw)?;
-        self.each_try(|f, g, q| change.apply(f, g, q))
-    }
-    #[pyo3(signature = (**kw))]
-    fn addSmallCaps(&self, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
-        let _ = kw;
+    /// PyFFFont_genericGlyphChange: FVGenericChange on the selection.
+    #[pyo3(signature = (*args, **kw))]
+    fn genericGlyphChange(&self, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        use fontworks_core::splineutil::scstyles::change::{generic_change, small_caps_find_constants};
+        let mut gc = crate::api_glyph::parse_generic_change(args, kw)?;
         let mut s = self.f.lock().unwrap();
-        let q = quadratic(&s.font);
-        let made = fontworks_core::ops::build_scaled(&s.font, fontworks_core::ops::ScaledSet::SmallCaps, q);
-        made.into_iter().for_each(|g| {
-            if s.font.index_of(&g.name).is_none() && s.font.add_glyph(&g.name, None, g.advance).is_ok() {
-                let i = s.font.index_of(&g.name).unwrap();
-                s.font.glyphs[i] = g;
-            }
-        });
+        let small = small_caps_find_constants(&mut s.font);
+        let sel = s.selected.clone();
+        generic_change(&mut s.font, &sel, &mut gc, &small);
+        let n = s.font.glyphs.len();
+        s.selected.resize(n, false);
+        Ok(())
+    }
+    /// PyFFFont_addSmallCaps: FVAddSmallCaps on the selection.
+    #[pyo3(signature = (*args, **kw))]
+    fn addSmallCaps(&self, args: &Bound<'_, PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let mut s = self.f.lock().unwrap();
+        let mut gc = crate::api_glyph::parse_small_caps(&mut s.font, args, kw)?;
+        let sel = s.selected.clone();
+        fontworks_core::splineutil::scstyles::change::add_small_caps(&mut s.font, &sel, &mut gc);
         let n = s.font.glyphs.len();
         s.selected.resize(n, false);
         Ok(())

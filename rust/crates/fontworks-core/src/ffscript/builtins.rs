@@ -1388,7 +1388,9 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             }
             let open = session.font()?;
             let sel = open.selected.clone();
-            make_italic(&mut open.font, &sel, ii);
+            // References keep the outlines they were made with (see RefSnapshot).
+            let snap = crate::splineutil::scstyles::change::reference_snapshot(&open.font);
+            crate::splineutil::scstyles::change::with_reference_snapshot(snap, || make_italic(&mut open.font, &sel, ii));
             open.changed = true;
             Ok(Value::Void)
         }
@@ -1407,16 +1409,66 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "SmallCaps" => {
+            // bSmallCaps: FVAddSmallCaps with symbols, the baseline and the
+            // cap height mapped.
+            use crate::splineutil::scstyles::change::{add_small_caps, small_caps_find_constants, GenericChange, GlyphChangeType, PositionMap};
+            if a.len() > 4 {
+                return Err("Wrong number of arguments".into());
+            }
+            let num = |i: usize, v: &Value| match v {
+                Value::Real(r) => Ok(*r),
+                Value::Int(n) => Ok(*n as f64),
+                _ => Err(format!("Bad argument {i} type in SmallCaps")),
+            };
+            // FontForge tests `u.ival` whatever the type: for a real, the low
+            // 32 bits of the double, so 0.5 or 0.75 count as unset.
+            let set = |v: &Value| match v {
+                Value::Real(r) => r.to_bits() as u32 != 0,
+                Value::Int(n) => *n as i32 != 0,
+                _ => true,
+            };
             let open = session.font()?;
-            let q = quadratic(&open.font);
-            let made = crate::ops::build_scaled(&open.font, crate::ops::ScaledSet::SmallCaps, q);
-            made.into_iter().for_each(|g| {
-                if open.font.index_of(&g.name).is_none() && open.font.add_glyph(&g.name, None, g.advance).is_ok() {
-                    let i = open.font.index_of(&g.name).unwrap();
-                    open.font.glyphs[i] = g;
-                }
-            });
+            let mut small = small_caps_find_constants(&mut open.font);
+            let mut gc = GenericChange {
+                gc: GlyphChangeType::SmallCaps,
+                extension_for_letters: "sc".into(),
+                extension_for_symbols: "taboldstyle".into(),
+                hcounter_scale: 0.66,
+                lsb_scale: 0.66,
+                rsb_scale: 0.66,
+                use_vert_mapping: true,
+                do_smallcap_symbols: true,
+                v_scale: 0.675,
+                dstem_control: true,
+                ..Default::default()
+            };
+            let mut v_scale = 0.66;
+            if let Some(v) = a.first() {
+                v_scale = num(1, v)?;
+            }
+            small.vscale = v_scale;
+            gc.v_scale = v_scale;
+            let mut h_scale = v_scale;
+            if let Some(v) = a.get(1).filter(|v| set(v)) {
+                h_scale = num(2, v)?;
+            }
+            (gc.hcounter_scale, gc.lsb_scale, gc.rsb_scale) = (h_scale, h_scale, h_scale);
+            let mut stem_w = 0.93;
+            if let Some(v) = a.get(2) {
+                stem_w = num(3, v)?;
+            }
+            let mut stem_h = stem_w;
+            if let Some(v) = a.get(3).filter(|v| set(v)) {
+                stem_h = num(4, v)?;
+            }
+            gc.stem_height_scale = stem_h;
+            gc.stem_width_scale = stem_w;
+            small.scheight = small.capheight * small.vscale;
+            gc.m = vec![PositionMap { cur_width: -1.0, ..Default::default() }, PositionMap { current: small.capheight, desired: small.scheight, cur_width: 1.0, ..Default::default() }];
+            let sel = open.selected.clone();
+            add_small_caps(&mut open.font, &sel, &mut gc);
             open.selected.resize(open.font.glyphs.len(), false);
+            open.changed = true;
             Ok(Value::Void)
         }
         "MoveReference" | "PositionReference" => {

@@ -1911,13 +1911,10 @@ impl Ctx<'_> {
             } else if ii.cyrl_dje && uni == 0x448 {
                 self.replace_with_reference(&mut w, 'm' as u32, true);
             } else if ii.cyrl_dje && uni == 0x452 {
-                // ItalReplaceWithSmallCaps: clears the layer, then ChangeGlyph
-                // from `T` (not ported yet).
-                if self.get_char('T' as u32).is_some() {
-                    w.sp = Splines { p: Vec::new(), s: Vec::new(), sets: Vec::new(), order2: self.order2 };
-                    let g = &mut self.font.glyphs[idx];
-                    g.contours.clear();
-                    g.components.clear();
+                // ItalReplaceWithSmallCaps: ChangeGlyph from `T` writes the
+                // glyph (and frees its hints), so it is read back.
+                if super::change::replace_with_small_caps(self.font, idx, 'T' as u32) {
+                    w = self.load(idx);
                 }
             }
             if ii.cyrl_dzhe && uni == 0x45f {
@@ -2007,7 +2004,7 @@ fn find_hint_overlaps(hints: &[H], min_coord: f64, max_coord: f64) -> (Vec<Overl
 }
 
 /// `InterpolateVal`.
-fn interpolate_val(a: f64, b: f64, a1: f64, b1: f64, val: f64) -> f64 {
+pub(super) fn interpolate_val(a: f64, b: f64, a1: f64, b1: f64, val: f64) -> f64 {
     let (mut w1, mut w2) = (0.5, 0.5);
     if !real_near(a, b) {
         w1 = (b - val) / (b - a);
@@ -2019,7 +2016,7 @@ fn interpolate_val(a: f64, b: f64, a1: f64, b1: f64, val: f64) -> f64 {
 
 impl Splines {
     /// `IsExtremum`.
-    fn is_extremum_k(&self, p: Pid, k: usize) -> bool {
+    pub(super) fn is_extremum_k(&self, p: Pid, k: usize) -> bool {
         if self.p[p].next.is_none() || self.p[p].prev.is_none() {
             return false;
         }

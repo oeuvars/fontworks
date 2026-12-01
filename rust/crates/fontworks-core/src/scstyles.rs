@@ -7,6 +7,8 @@
 
 #[path = "scstyles_italic.rs"]
 pub mod italic;
+#[path = "scstyles_change.rs"]
+pub mod change;
 
 use super::stemdb::{quick_blues_layer, BlueData};
 use super::{Bp, Pid, Splines, Ss};
