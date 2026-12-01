@@ -293,7 +293,7 @@ impl Splines {
             if orig.is_some_and(|i| selected.contains(&i)) {
                 self.p[sp].selected = true;
             }
-            if self.order2 && orig.is_some_and(|i| dont.is_some_and(|d| d.contains(&i))) {
+            if orig.is_some_and(|i| dont.is_some_and(|d| d.contains(&i))) {
                 self.p[sp].dontinterpolate = true;
             }
             if self.order2 && orig.is_some_and(|i| keep.contains(&i)) {
@@ -4728,4 +4728,78 @@ mod tests {
         canonical_contours(&mut g);
         assert_eq!(g.contours.iter().map(|c| c.points[0].x).collect::<Vec<_>>(), vec![0., 20., 50.]);
     }
+}
+
+/// SFDDumpSplineSet for a glyph's foreground (or, with `background`, its
+/// background, which carries no point marks): each spline set from its
+/// first point, `m`, then `l` after a linear spline with no control into
+/// the point, else `c` with both controls; the closed set's first point
+/// again at the end. Flags: point type, selection (SaveEditorState is on),
+/// TrueType-implied, never-interpolate, and the open-path end; order 2
+/// points add `,ttfindex,nextcpindex` (SSTtfNumberPoints). Coordinates
+/// in "%.12g".
+pub(crate) fn sfd_spline_text(g: &Glyph, order2: bool, background: bool) -> String {
+    let sp = if background { Splines::from_contours(&g.background, order2) } else { glyph_splines(g, order2) };
+    let (ttf, ncp) = if order2 {
+        let cp_first = if background { Vec::new() } else { crate::order2::cp_first_list(g) };
+        let (t, n, _) = stemdb::ttf_number_points(&sp, &cp_first, !background && !g.components.is_empty());
+        (t, n)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let f = |v: f64| crate::ffscript::format_g_prec(v, 12);
+    // The file's other flag bits, per set, while its point count stands.
+    let kept: Vec<Vec<i64>> = if background {
+        Vec::new()
+    } else {
+        g.lib.get(&format!("{}ptbits", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_array).map_or(Vec::new(), |cs| cs.iter().map(|c| c.as_array().map_or(Vec::new(), |v| v.iter().filter_map(plist::Value::as_signed_integer).collect())).collect())
+    };
+    let mut o = String::new();
+    for (si, ss) in sp.sets.iter().flatten().enumerate() {
+        let open = sp.p[ss.first].prev.is_none();
+        let pts = sp.set_points(*ss);
+        let bits = kept.get(si).filter(|b| b.len() == pts.len());
+        let mut first: Option<Pid> = None;
+        let mut p = ss.first;
+        loop {
+            let pt = &sp.p[p];
+            match (first, pt.prev) {
+                (None, _) | (_, None) => o += &format!("{} {} m ", f(pt.me.x), f(pt.me.y)),
+                (Some(_), Some(s)) if sp.s[s].islinear && pt.noprevcp => o += &format!(" {} {} l ", f(pt.me.x), f(pt.me.y)),
+                (Some(_), Some(s)) => {
+                    let from = &sp.p[sp.s[s].from];
+                    o += &format!(" {} {} {} {} {} {} c ", f(from.nextcp.x), f(from.nextcp.y), f(pt.prevcp.x), f(pt.prevcp.y), f(pt.me.x), f(pt.me.y));
+                }
+            }
+            let ty = match pt.pointtype {
+                Pt::Curve => 0,
+                Pt::Corner => 1,
+                Pt::Tangent => 2,
+                Pt::HvCurve => 3,
+            };
+            let mut flags = ty | (u32::from(pt.selected) << 2) | (u32::from(order2 && pt.implied) << 7) | (u32::from(pt.dontinterpolate) << 8);
+            if pt.next.is_none() && open {
+                flags |= 0x400;
+            }
+            if let Some(b) = bits.and_then(|b| pts.iter().position(|&q| q == p).map(|k| b[k])) {
+                flags |= b as u32;
+            }
+            o += &flags.to_string();
+            if order2 {
+                let (t, n) = (ttf.get(p).copied().unwrap_or(0xfffe), ncp.get(p).copied().unwrap_or(0xfffe));
+                if t != 0xfffe && n != 0xfffe {
+                    o += &format!(",{}", if t == 0xffff { "-1".to_string() } else { t.to_string() });
+                    o += &format!(",{}", if n == 0xffff { "-1".to_string() } else { n.to_string() });
+                }
+            }
+            o += "\n";
+            if Some(p) == first {
+                break;
+            }
+            first.get_or_insert(p);
+            let Some(n) = pt.next else { break };
+            p = sp.s[n].to;
+        }
+    }
+    o
 }

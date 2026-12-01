@@ -56,6 +56,34 @@ fn index_lists(lists: &[Vec<usize>]) -> Option<plist::Value> {
 /// line from a point whose control has a TrueType number (`m`/`l`/`c`
 /// flags `,ttf,nextcp`) is a quadratic spline with its control on that
 /// point, as FontForge's `SplineRefigure2` keeps it.
+/// The flag bits an SFD point keeps that the outline model does not hold
+/// otherwise (default controls, rounding, acceptable extrema), per
+/// contour, one per point line (the closing repeat left out).
+fn point_bits(lines: &[&str]) -> Vec<Vec<i64>> {
+    let mut out: Vec<Vec<i64>> = Vec::new();
+    let mut first: Option<(f64, f64)> = None;
+    for line in lines {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let Some(op_at) = parts.iter().position(|t| *t == "m" || *t == "l" || *t == "c") else { continue };
+        let v: Vec<f64> = parts[..op_at].iter().filter_map(|t| t.parse().ok()).collect();
+        if v.len() < 2 {
+            continue;
+        }
+        let me = (v[v.len() - 2], v[v.len() - 1]);
+        let flags: i64 = parts.get(op_at + 1).and_then(|f| f.split(|c| c == ',' || c == 'x').next()?.parse().ok()).unwrap_or(0);
+        if parts[op_at] == "m" {
+            out.push(Vec::new());
+            first = Some(me);
+        } else if first.is_some_and(|f| (f.0 - me.0).abs() < 0.01 && (f.1 - me.1).abs() < 0.01) {
+            continue;
+        }
+        if let Some(c) = out.last_mut() {
+            c.push(flags & 0x278);
+        }
+    }
+    out
+}
+
 fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usize>>, Vec<Vec<usize>>, Vec<Vec<usize>>) {
     let mut contours: Vec<Contour> = Vec::new();
     let mut implied: Vec<Vec<usize>> = Vec::new();
@@ -130,7 +158,7 @@ fn splines_marked(lines: &[&str], quadratic: bool) -> (Vec<Contour>, Vec<Vec<usi
         if marked && !current.is_empty() {
             marks.push(current.len() - 1);
         }
-        if quadratic && flags & 0x100 != 0 && !closing && !current.is_empty() {
+        if flags & 0x100 != 0 && !closing && !current.is_empty() {
             dont.push(current.len() - 1);
         }
         last_ncp = ncp;
@@ -818,8 +846,29 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                 others.entry(layer).or_default().push(l);
             }
         });
-        let (contours, implied, flat, dont) = splines_marked(&fore, quadratic);
+        let (contours, implied, flat, mut dont) = splines_marked(&fore, quadratic);
+        // SFDGetMinimumDistances: both points of each old minimum distance
+        // become never-interpolate (numbered over the foreground's points in
+        // set order; one before the outline finds no points).
+        let md_at = block.iter().position(|l| l.starts_with("MinimumDistance:"));
+        let fore_at = block.iter().position(|l| l.trim() == "Fore");
+        if let Some(md) = md_at.filter(|&m| fore_at.is_some_and(|f| f < m)).and_then(|m| block[m].strip_prefix("MinimumDistance:")) {
+            let on: Vec<(usize, usize)> = contours.iter().enumerate().flat_map(|(ci, c)| c.points.iter().enumerate().filter(|(_, p)| p.on_curve()).map(move |(pi, _)| (ci, pi))).collect();
+            for e in md.split_whitespace() {
+                for v in e.trim_start_matches('x').split(',').filter_map(|v| v.parse::<i64>().ok()) {
+                    if let Some(&(ci, pi)) = usize::try_from(v).ok().and_then(|v| on.get(v)) {
+                        if !dont[ci].contains(&pi) {
+                            dont[ci].push(pi);
+                        }
+                    }
+                }
+            }
+        }
         raw.glyph.contours = contours;
+        let bits = point_bits(&fore);
+        if bits.iter().flatten().any(|b| *b != 0) {
+            raw.glyph.lib.insert(format!("{}ptbits", crate::ufo::ATTR_PREFIX), plist::Value::Array(bits.iter().map(|c| plist::Value::Array(c.iter().map(|b| plist::Value::Integer((*b).into())).collect())).collect()));
+        }
         crate::splinesave::stash_sfd(&mut raw.glyph, block, &fore);
         let (types, selected) = point_types(&fore, quadratic);
         if let Some(v) = types {
@@ -836,6 +885,8 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         }
         if quadratic && !raw.glyph.contours.is_empty() {
             let v = crate::splineutil::sfd_dont_marks(&raw.glyph, &dont);
+            raw.glyph.lib.insert(crate::splineutil::DONT.to_string(), v);
+        } else if let Some(v) = index_lists(&dont) {
             raw.glyph.lib.insert(crate::splineutil::DONT.to_string(), v);
         }
         let guessed = !raw.glyph.contours.is_empty() && renumbered_on_load(text, block);
@@ -1052,6 +1103,12 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         crate::fontinfo::set(&mut font, "note", Some(plist::Value::String(text)));
     }
     let head_end = text.find("\nBeginChars:").unwrap_or(text.len());
+    // The font's guideline layer (sf->grid), kept as its spline lines.
+    if let Some(g0) = text[..head_end].find("\nGrid\n") {
+        let body = &text[g0 + 6..head_end];
+        let end = body.find("EndSplineSet").unwrap_or(0);
+        font.extra.lib.insert(attr("grid"), plist::Value::String(body[..end].to_string()));
+    }
     // The encoding map's size as the file had it (map->enccount).
     if let Some(n) = text[head_end..].lines().nth(1).and_then(|l| l.strip_prefix("BeginChars:")).and_then(|r| r.split_whitespace().next()).and_then(|t| t.parse::<i64>().ok()) {
         font.extra.lib.insert(attr("enccount"), plist::Value::Integer(n.into()));
@@ -1836,6 +1893,14 @@ fn write_single(font: &Font) -> String {
     };
     // Lookups, kerning classes, contextual and anchor classes; each glyph's
     // entries and kerning pairs go in its block.
+    // SFDDumpSplineSet on the guideline layer (cubic unless GridOrder2).
+    if let Some(grid) = attr("grid").and_then(plist::Value::as_string) {
+        let lines: Vec<&str> = grid.lines().collect();
+        let holder = Glyph { contours: splines(&lines, false), ..Default::default() };
+        o += "Grid\n";
+        o += &crate::splineutil::sfd_spline_text(&holder, false, false);
+        o += "EndSplineSet\n";
+    }
     let ot = crate::sfd_lookups::write(font);
     o += &ot.header;
     let newgids = sfd_new_gids(font);
@@ -1987,7 +2052,7 @@ fn write_single(font: &Font) -> String {
         o += "LayerCount: 2\n";
         if !g.background.is_empty() {
             o += "Back\nSplineSet\n";
-            o += &spline(&g.background.iter().flat_map(|c| c.path_ff()).collect::<Vec<_>>());
+            o += &crate::splineutil::sfd_spline_text(g, quadratic, true);
             o += "EndSplineSet\n";
         }
         // SFDDumpChar names a layer only when it holds something.
@@ -1996,7 +2061,7 @@ fn write_single(font: &Font) -> String {
         }
         if !g.contours.is_empty() {
             o += "SplineSet\n";
-            o += &spline(&g.contours.iter().flat_map(|c| c.path_ff()).collect::<Vec<_>>());
+            o += &crate::splineutil::sfd_spline_text(g, quadratic, false);
             o += "EndSplineSet\n";
         }
         let selected = gattr("refselected").and_then(plist::Value::as_array).cloned().unwrap_or_default();
