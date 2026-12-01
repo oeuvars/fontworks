@@ -235,10 +235,18 @@ pub fn encoding_slots(f: &crate::font::Font) -> Vec<i64> {
             };
             match slot.filter(|s| taken.insert(*s)) {
                 Some(s) => s,
-                None => {
-                    next += 1;
-                    next - 1
-                }
+                // An unencoded glyph keeps the slot its SFD gave it.
+                None => match g.lib.get(&attr).and_then(plist::Value::as_signed_integer).filter(|v| *v >= size && !taken.contains(v)) {
+                    Some(given) => {
+                        taken.insert(given);
+                        next = next.max(given + 1);
+                        given
+                    }
+                    None => {
+                        next += 1;
+                        next - 1
+                    }
+                },
             }
         })
         .collect()

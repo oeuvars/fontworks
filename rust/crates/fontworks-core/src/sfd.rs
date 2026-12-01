@@ -1045,6 +1045,10 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         crate::fontinfo::set(&mut font, "note", Some(plist::Value::String(text)));
     }
     let head_end = text.find("\nBeginChars:").unwrap_or(text.len());
+    // The encoding map's size as the file had it (map->enccount).
+    if let Some(n) = text[head_end..].lines().nth(1).and_then(|l| l.strip_prefix("BeginChars:")).and_then(|r| r.split_whitespace().next()).and_then(|t| t.parse::<i64>().ok()) {
+        font.extra.lib.insert(attr("enccount"), plist::Value::Integer(n.into()));
+    }
     if let Some(d) = pickle_in(&text[..head_end]) {
         font.extra.lib.insert(attr("persistent"), plist::Value::Data(d));
     }
@@ -1368,7 +1372,7 @@ mod tests {
             let file = dir.join("W.sfd");
             std::fs::write(&file, write(&font)).unwrap();
             let back = load(&file).unwrap();
-            assert_eq!(back.glyphs.len(), font.glyphs.len(), "{src}");
+            assert_eq!(back.glyphs.len(), sfd_new_gids(&font).iter().flatten().count(), "{src}");
             let segs = |f: &Font, n: &str| -> Vec<String> {
                 let mut v: Vec<String> = f.outline(f.index_of(n).unwrap()).iter().filter(|e| !matches!(e, PathEl::MoveTo(..) | PathEl::Close)).map(|e| format!("{e:?}")).collect();
                 v.sort();
@@ -1463,7 +1467,9 @@ mod tests {
 
     #[test]
     fn modern_sfd_lookups_round_trip() {
-        let glyph = |name: &str, gid: usize, uni: i64, extra: &str| format!("StartChar: {name}\nEncoding: {gid} {uni} {gid}\nWidth: 500\n{extra}EndChar\n");
+        // Flags: W, as FontForge writes them: an empty glyph without a set
+        // width is left out of a save (SFDOmit).
+        let glyph = |name: &str, gid: usize, uni: i64, extra: &str| format!("StartChar: {name}\nEncoding: {gid} {uni} {gid}\nWidth: 500\nFlags: W\n{extra}EndChar\n");
         let text = [
             "SplineFontDB: 3.0\nFontName: T\nFamilyName: T\nAscent: 800\nDescent: 200\n".to_string(),
             "Lookup: 4 0 1 \"ligs\" { \"ligs-1\" } ['liga' ('latn' <'dflt' > ) ]\n".into(),
@@ -1807,14 +1813,16 @@ fn write_single(font: &Font) -> String {
     }
     let encoding = attr("encoding").and_then(plist::Value::as_string).unwrap_or("Original");
     o += &format!("Encoding: {encoding}\nUnicodeInterp: none\nNameList: AGL For New Fonts\nDisplaySize: -48\nAntiAlias: 1\nFitToEm: 0\n");
+    // SFDDumpSplineSet in a double build: "%.12g".
+    let pt = |v: f64| crate::ffscript::format_g_prec(v, 12);
     let spline = |els: &[PathEl]| -> String {
         let mut s = String::new();
         els.iter().for_each(|e| match *e {
-            PathEl::MoveTo(x, y) => s += &format!("{} {} m 1\n", fmt(x), fmt(y)),
-            PathEl::LineTo(x, y) => s += &format!(" {} {} l 1\n", fmt(x), fmt(y)),
+            PathEl::MoveTo(x, y) => s += &format!("{} {} m 1\n", pt(x), pt(y)),
+            PathEl::LineTo(x, y) => s += &format!(" {} {} l 1\n", pt(x), pt(y)),
             // Order2 splines repeat the one control point.
-            PathEl::QuadTo(a, b, x, y) => s += &format!(" {} {} {} {} {} {} c 0\n", fmt(a), fmt(b), fmt(a), fmt(b), fmt(x), fmt(y)),
-            PathEl::CubicTo(a, b, c, d, x, y) => s += &format!(" {} {} {} {} {} {} c 0\n", fmt(a), fmt(b), fmt(c), fmt(d), fmt(x), fmt(y)),
+            PathEl::QuadTo(a, b, x, y) => s += &format!(" {} {} {} {} {} {} c 0\n", pt(a), pt(b), pt(a), pt(b), pt(x), pt(y)),
+            PathEl::CubicTo(a, b, c, d, x, y) => s += &format!(" {} {} {} {} {} {} c 0\n", pt(a), pt(b), pt(c), pt(d), pt(x), pt(y)),
             PathEl::Close => {}
         });
         s
@@ -1823,13 +1831,18 @@ fn write_single(font: &Font) -> String {
     // entries and kerning pairs go in its block.
     let ot = crate::sfd_lookups::write(font);
     o += &ot.header;
-    o += &format!("BeginChars: {} {}\n", font.glyphs.len(), font.glyphs.len());
+    let newgids = sfd_new_gids(font);
     let slots = crate::encoding::encoding_slots(font);
-    font.glyphs.iter().enumerate().for_each(|(gid, g)| {
+    // The map's size: past every slot, and at least the encoding's own.
+    let stored = attr("enccount").and_then(plist::Value::as_signed_integer).unwrap_or(0);
+    let enccount = crate::encoding::enc_count(font).max(font.glyphs.len() as i64).max(stored);
+    o += &format!("BeginChars: {enccount} {}\n", newgids.iter().flatten().count());
+    font.glyphs.iter().enumerate().filter(|(gid, _)| newgids[*gid].is_some()).for_each(|(old_gid, g)| {
+        let gid = newgids[old_gid].unwrap_or(old_gid);
         let uni = g.unicode().map_or(-1, |c| c as i64);
         let gattr = |k: &str| g.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
         // The glyph's slot in the font's encoding (EncMap), as written.
-        let slot = slots.get(gid).copied().unwrap_or(gid as i64);
+        let slot = slots.get(old_gid).copied().unwrap_or(old_gid as i64);
         let noprimary = gattr("noprimary").and_then(plist::Value::as_boolean) == Some(true);
         let uni = if noprimary { -1 } else { uni };
         o += &format!("\nStartChar: {}\nEncoding: {slot} {uni} {gid}\n", g.name);
@@ -1980,13 +1993,13 @@ fn write_single(font: &Font) -> String {
         }
         let selected = gattr("refselected").and_then(plist::Value::as_array).cloned().unwrap_or_default();
         g.components.iter().enumerate().for_each(|(k, c)| {
-            if let Some(t) = font.index_of(&c.base) {
+            if let Some(t) = font.index_of(&c.base).and_then(|t| newgids[t]) {
                 let [a, b, cc, d, e, f] = c.transform;
                 let s = if selected.get(k).and_then(plist::Value::as_boolean) == Some(true) { "S" } else { "N" };
                 let flags = gattr("refflags").and_then(plist::Value::as_array).and_then(|a| a.get(k)).and_then(plist::Value::as_array).map(|a| a.iter().filter_map(plist::Value::as_signed_integer).map(|v| v.to_string()).collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()).unwrap_or_else(|| "2".into());
                 // SFDDumpRefs writes the matrix with %g.
                 let g6 = crate::ffscript::format_g;
-                o += &format!("Refer: {t} {} {s} {} {} {} {} {} {} {flags}\n", font.glyphs[t].unicode().map_or(-1, |u| u as i64), g6(a), g6(b), g6(cc), g6(d), g6(e), g6(f));
+                o += &format!("Refer: {t} {} {s} {} {} {} {} {} {} {flags}\n", font.glyph(&c.base).and_then(|b| b.unicode()).map_or(-1, |u| u as i64), g6(a), g6(b), g6(cc), g6(d), g6(e), g6(f));
             }
         });
         if let Some(lines) = ot.glyph_lines.get(&g.name) {
@@ -2392,3 +2405,36 @@ fn points_diagonalable(em: f64, pts: &[(f64, f64); 4], bp: &mut [usize; 4]) -> O
     None
 }
 
+
+/// SFDOmit: a glyph with nothing in it and no width of its own is left out
+/// of a saved SFD (not in a CID-keyed font).
+fn sfd_omit(g: &Glyph) -> bool {
+    let a = |k: &str| g.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
+    if a("comment").is_some() || a("color").and_then(plist::Value::as_signed_integer).is_some_and(|c| c != -2) {
+        return false;
+    }
+    if !g.contours.is_empty() || !g.components.is_empty() || !g.background.is_empty() || g.layers.values().any(|l| !l.is_empty()) || g.image.is_some() {
+        return false;
+    }
+    a("widthset").and_then(plist::Value::as_boolean) == Some(false)
+}
+
+/// The glyph numbers an SFD save gives (SFDWrite's `newgids`): omitted
+/// glyphs get none and the rest close up.
+pub(crate) fn sfd_new_gids(font: &Font) -> Vec<Option<usize>> {
+    if font.cid.is_some() {
+        return (0..font.glyphs.len()).map(Some).collect();
+    }
+    let mut n = 0;
+    font.glyphs
+        .iter()
+        .map(|g| {
+            if sfd_omit(g) {
+                None
+            } else {
+                n += 1;
+                Some(n - 1)
+            }
+        })
+        .collect()
+}

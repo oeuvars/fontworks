@@ -787,6 +787,12 @@ pub fn cli(args: &[String]) -> Option<i32> {
 /// C's "%g": six significant digits, trailing zeros dropped, exponent form
 /// below 1e-4 or from 1e6.
 pub fn format_g(v: f64) -> String {
+    format_g_prec(v, 6)
+}
+
+/// C's "%.Pg": `p` significant digits, trailing zeros dropped, exponent
+/// form below 1e-4 or from 10^p.
+pub fn format_g_prec(v: f64, p: usize) -> String {
     if v == 0.0 {
         return if v.is_sign_negative() { "-0".into() } else { "0".into() };
     }
@@ -795,15 +801,15 @@ pub fn format_g(v: f64) -> String {
     }
     let exp = v.abs().log10().floor() as i32;
     // Rounding to six digits can carry into the next power of ten.
-    let e = format!("{:.5e}", v);
+    let e = format!("{:.*e}", p - 1, v);
     let exp = e.split('e').nth(1).and_then(|x| x.parse::<i32>().ok()).unwrap_or(exp);
     let trim = |s: String| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
-    if exp < -4 || exp >= 6 {
+    if exp < -4 || exp >= p as i32 {
         let (m, x) = e.split_once('e').unwrap();
         let m = trim(m.to_string());
         let x: i32 = x.parse().unwrap_or(0);
         format!("{m}e{}{:02}", if x < 0 { '-' } else { '+' }, x.abs())
     } else {
-        trim(format!("{:.*}", (5 - exp).max(0) as usize, v))
+        trim(format!("{:.*}", (p as i32 - 1 - exp).max(0) as usize, v))
     }
 }

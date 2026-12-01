@@ -1580,7 +1580,8 @@ pub(crate) fn write(font: &Font) -> Written {
     }
 
     // Per glyph: PSTs, then kerning pairs by glyph index.
-    let index: HashMap<&str, usize> = font.glyphs.iter().enumerate().map(|(i, g)| (g.name.as_str(), i)).collect();
+    let newgids = crate::sfd::sfd_new_gids(font);
+    let index: HashMap<&str, usize> = font.glyphs.iter().enumerate().filter_map(|(i, g)| newgids[i].map(|n| (g.name.as_str(), n))).collect();
     let mut glyph_lines: HashMap<String, String> = HashMap::new();
     let vr = |v: &[i32; 4]| format!("dx={} dy={} dh={} dv={}", v[0], v[1], v[2], v[3]);
     for (l, lk) in lookups.iter().enumerate() {
