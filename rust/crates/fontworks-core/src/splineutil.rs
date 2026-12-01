@@ -4749,11 +4749,8 @@ pub(crate) fn sfd_spline_text(g: &Glyph, order2: bool, background: bool) -> Stri
     };
     let f = |v: f64| crate::ffscript::format_g_prec(v, 12);
     // The file's other flag bits, per set, while its point count stands.
-    let kept: Vec<Vec<i64>> = if background {
-        Vec::new()
-    } else {
-        g.lib.get(&format!("{}ptbits", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_array).map_or(Vec::new(), |cs| cs.iter().map(|c| c.as_array().map_or(Vec::new(), |v| v.iter().filter_map(plist::Value::as_signed_integer).collect())).collect())
-    };
+    let key = if background { "ptflagsback" } else { "ptbits" };
+    let kept: Vec<Vec<i64>> = g.lib.get(&format!("{}{key}", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_array).map_or(Vec::new(), |cs| cs.iter().map(|c| c.as_array().map_or(Vec::new(), |v| v.iter().filter_map(plist::Value::as_signed_integer).collect())).collect());
     let mut o = String::new();
     for (si, ss) in sp.sets.iter().flatten().enumerate() {
         let open = sp.p[ss.first].prev.is_none();
@@ -4782,7 +4779,8 @@ pub(crate) fn sfd_spline_text(g: &Glyph, order2: bool, background: bool) -> Stri
                 flags |= 0x400;
             }
             if let Some(b) = bits.and_then(|b| pts.iter().position(|&q| q == p).map(|k| b[k])) {
-                flags |= b as u32;
+                // A background's kept flags stand for all but the open end.
+                flags = if background { (flags & 0x400) | b as u32 } else { flags | b as u32 };
             }
             o += &flags.to_string();
             if order2 {

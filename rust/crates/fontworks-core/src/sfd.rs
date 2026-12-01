@@ -60,6 +60,15 @@ fn index_lists(lists: &[Vec<usize>]) -> Option<plist::Value> {
 /// otherwise (default controls, rounding, acceptable extrema), per
 /// contour, one per point line (the closing repeat left out).
 fn point_bits(lines: &[&str]) -> Vec<Vec<i64>> {
+    point_flags_masked(lines, 0x278)
+}
+
+/// Every flag bit but the open-path end, per point line as [`point_bits`].
+fn point_flags_full(lines: &[&str]) -> Vec<Vec<i64>> {
+    point_flags_masked(lines, 0x3ff)
+}
+
+fn point_flags_masked(lines: &[&str], mask: i64) -> Vec<Vec<i64>> {
     let mut out: Vec<Vec<i64>> = Vec::new();
     let mut first: Option<(f64, f64)> = None;
     for line in lines {
@@ -78,7 +87,7 @@ fn point_bits(lines: &[&str]) -> Vec<Vec<i64>> {
             continue;
         }
         if let Some(c) = out.last_mut() {
-            c.push(flags & 0x278);
+            c.push(flags & mask);
         }
     }
     out
@@ -899,6 +908,12 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         others.iter().for_each(|(li, ls)| {
             let c = splines(ls, quadratic);
             if *li == 0 {
+                // The background's point flags in full (the model keeps no
+                // types or selection there), written back while they fit.
+                let flags = point_flags_full(ls);
+                if !c.is_empty() {
+                    raw.glyph.lib.insert(format!("{}ptflagsback", crate::ufo::ATTR_PREFIX), plist::Value::Array(flags.iter().map(|c| plist::Value::Array(c.iter().map(|b| plist::Value::Integer((*b).into())).collect())).collect()));
+                }
                 raw.glyph.background = c;
             } else if let Some(name) = layer_names.get(li) {
                 raw.glyph.layers.insert(name.clone(), c);
@@ -1950,7 +1965,14 @@ fn write_single(font: &Font) -> String {
             }
         }
         if let Some(code) = g.instructions.as_ref().filter(|c| !c.is_empty()) {
-            o += &format!("TtfInstrs: {}\n{}\nEndTtf\n", code.len(), encode85(code));
+            // SFDDumpTtfInstrs: the instructions as text, one per line.
+            let text = crate::hinting::ff_unparse(code);
+            o += "TtInstrs:\n";
+            o += &text;
+            if !text.ends_with('\n') {
+                o.push('\n');
+            }
+            o += "EndTTInstrs\n";
         }
         if let Some(c) = gattr("comment").and_then(plist::Value::as_string) {
             o += &format!("Comment: {}\n", utf7_quoted(c));
