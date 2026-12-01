@@ -397,6 +397,8 @@ pub struct Ctx<'a> {
     pub name: &'a str,
     pub xe: &'a Expr,
     pub ye: &'a Expr,
+    /// `c->pov_func`: a point function used instead of the expressions.
+    pub pov: Option<&'a dyn Fn(f64, f64) -> (f64, f64)>,
 }
 
 impl Ctx<'_> {
@@ -502,6 +504,9 @@ impl Ctx<'_> {
 
     /// Both expressions at (x, y).
     pub fn apply(&mut self, x: f64, y: f64) -> (f64, f64) {
+        if let Some(f) = self.pov {
+            return f(x, y);
+        }
         self.x = x;
         self.y = y;
         (self.nl(self.xe), self.nl(self.ye))
@@ -684,7 +689,7 @@ pub fn parse_pair(x: &str, y: &str) -> Result<(Expr, Expr), String> {
 pub fn trans_contours(g: &mut Glyph, order2: bool, xe: &Expr, ye: &Expr, everything: bool) {
     let name = g.name.clone();
     super::run(g, order2, |sp| {
-        let mut c = Ctx { x: 0.0, y: 0.0, name: &name, xe, ye };
+        let mut c = Ctx { x: 0.0, y: 0.0, name: &name, xe, ye, pov: None };
         (0..sp.sets.len()).for_each(|si| {
             if sp.sets[si].is_some() {
                 sp.nl_trans_set(si, &mut c, everything)
@@ -702,7 +707,7 @@ pub fn trans_glyph(g: &mut Glyph, order2: bool, xe: &Expr, ye: &Expr, only_layer
     }
     trans_contours(g, order2, xe, ye, true);
     let name = g.name.clone();
-    let mut c = Ctx { x: 0.0, y: 0.0, name: &name, xe, ye };
+    let mut c = Ctx { x: 0.0, y: 0.0, name: &name, xe, ye, pov: None };
     for r in &mut g.components {
         let (x, y) = c.apply(r.transform[4], r.transform[5]);
         r.transform[4] = x;
@@ -719,4 +724,165 @@ pub fn trans_glyph(g: &mut Glyph, order2: bool, xe: &Expr, ye: &Expr, only_layer
 /// and foreground.
 pub fn two_layers(f: &crate::font::Font) -> bool {
     f.layer_names().iter().all(|n| n == crate::BACKGROUND)
+}
+
+// ------------------------------------------------------------ point of view
+
+/// `enum origins` as FVPointOfView reads it (`or_lastpress` counts as 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Zero,
+    Center,
+    Value,
+}
+
+/// `struct pov_data`.
+#[derive(Clone, Copy, Debug)]
+pub struct Pov {
+    pub xorigin: Origin,
+    pub yorigin: Origin,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub direction: f64,
+    pub tilt: f64,
+    pub d: f64,
+}
+
+/// `BpPoV`.
+fn bp_pov(pov: &Pov, sintilt: f64, x: f64, y: f64) -> (f64, f64) {
+    let z = y.mul_add(sintilt, pov.z);
+    let div = z / pov.d;
+    if z < 0.000001 && z > -0.000001 {
+        return (if x < 0.0 { 32768.0 } else { 32767.0 }, if y < 0.0 { 32768.0 } else { 32767.0 });
+    }
+    let clamp = |v: f64| if v > 32767.0 { 32767.0 } else if v < -32768.0 { -32768.0 } else { v };
+    (clamp(x / div), clamp(y / div))
+}
+
+impl Splines {
+    /// `SPAverageCps`.
+    fn average_cps(&mut self, sp: Pid) {
+        let p = self.p[sp].clone();
+        let (Some(prev), Some(next)) = (p.prev, p.next) else { return };
+        let len = |a: Bp, b: Bp| (a.y - b.y).mul_add(a.y - b.y, (a.x - b.x) * (a.x - b.x)).sqrt();
+        if p.pointtype == Pt::Curve || p.pointtype == Pt::HvCurve {
+            let pf = self.p[self.s[prev].from].me;
+            let nt = self.p[self.s[next].to].me;
+            let mut pangle = if p.noprevcp { (p.me.y - pf.y).atan2(p.me.x - pf.x) } else { (p.me.y - p.prevcp.y).atan2(p.me.x - p.prevcp.x) };
+            let mut nangle = if p.nonextcp { (nt.y - p.me.y).atan2(nt.x - p.me.x) } else { (p.nextcp.y - p.me.y).atan2(p.nextcp.x - p.me.x) };
+            const FF_PI: f64 = 3.141_592_653_589_793_2;
+            if pangle < 0.0 && nangle > 0.0 && nangle - pangle >= FF_PI - 6e-8 {
+                pangle += 2.0 * FF_PI;
+            } else if pangle > 0.0 && nangle < 0.0 && pangle - nangle >= FF_PI - 6e-8 {
+                nangle += 2.0 * FF_PI;
+            }
+            let angle = (nangle + pangle) / 2.0;
+            let plen = -len(p.me, p.prevcp);
+            let nlen = len(p.nextcp, p.me);
+            let (c, s) = (angle.cos(), angle.sin());
+            let q = &mut self.p[sp];
+            q.nextcp = Bp::new(c.mul_add(nlen, p.me.x), s.mul_add(nlen, p.me.y));
+            q.prevcp = Bp::new(c.mul_add(plen, p.me.x), s.mul_add(plen, p.me.y));
+            self.refigure(prev);
+            self.refigure(next);
+        } else if p.pointtype == Pt::Tangent {
+            if !p.noprevcp {
+                let nt = self.p[self.s[next].to].me;
+                let nangle = (nt.y - p.me.y).atan2(nt.x - p.me.x);
+                let plen = -len(p.me, p.prevcp);
+                let (c, s) = (nangle.cos(), nangle.sin());
+                self.p[sp].prevcp = Bp::new(c.mul_add(plen, p.me.x), s.mul_add(plen, p.me.y));
+                self.refigure(prev);
+            }
+            if !p.nonextcp {
+                let pf = self.p[self.s[prev].from].me;
+                let pangle = (p.me.y - pf.y).atan2(p.me.x - pf.x);
+                let nlen = len(p.nextcp, p.me);
+                let (c, s) = (pangle.cos(), pangle.sin());
+                self.p[sp].nextcp = Bp::new(c.mul_add(nlen, p.me.x), s.mul_add(nlen, p.me.y));
+                self.refigure(next);
+            }
+        }
+    }
+}
+
+/// `SPLPoV` on every contour of a glyph (not only selected points).
+pub fn pov_contours(g: &mut Glyph, order2: bool, pov: &Pov) {
+    if pov.z == 0.0 || g.contours.is_empty() {
+        return;
+    }
+    let name = g.name.clone();
+    let (si, co) = (pov.direction.sin(), pov.direction.cos());
+    super::run(g, order2, |sp| {
+        let live = |sp: &Splines| sp.sets.iter().flatten().copied().collect::<Vec<_>>();
+        let sets = live(sp);
+        sp.transform_trim(&sets, &[co, si, -si, co, -pov.x, -pov.y]);
+        if pov.d == 0.0 || pov.tilt == 0.0 {
+            let k = pov.d / pov.z;
+            sp.transform_trim(&sets, &[k, 0.0, 0.0, k, 0.0, 0.0]);
+            return;
+        }
+        let sintilt = pov.tilt.sin();
+        let f = |x: f64, y: f64| bp_pov(pov, sintilt, x, y);
+        let dummy = Expr::new(Op::Value);
+        let mut c = Ctx { x: 0.0, y: 0.0, name: &name, xe: &dummy, ye: &dummy, pov: Some(&f) };
+        for i in 0..sp.sets.len() {
+            if sp.sets[i].is_some() {
+                sp.nl_trans_set(i, &mut c, true);
+            }
+        }
+        for ss in live(sp) {
+            for p in sp.set_points(ss) {
+                sp.average_cps(p);
+            }
+        }
+        let sets = live(sp);
+        sp.transform_trim(&sets, &[co, -si, si, co, pov.x, pov.y]);
+    });
+}
+
+/// `FVPointOfView` on the selected glyphs' foregrounds.
+pub fn point_of_view(font: &mut crate::font::Font, selected: &[bool], pov: &mut Pov) {
+    let order2 = crate::order2::is_quadratic_font(font);
+    for i in 0..font.glyphs.len() {
+        if !selected.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let (mut ox, mut oy) = (0.0, 0.0);
+        if pov.xorigin == Origin::Center || pov.yorigin == Origin::Center {
+            let (x0, y0, x1, y1) = font.exact_bounds(i).unwrap_or_default();
+            ox = (x0 + x1) / 2.0;
+            oy = (y0 + y1) / 2.0;
+        }
+        if pov.xorigin != Origin::Value {
+            pov.x = ox;
+        }
+        if pov.yorigin != Origin::Value {
+            pov.y = oy;
+        }
+        let p = *pov;
+        let g = &mut font.glyphs[i];
+        pov_contours(g, order2, &p);
+        g.mark_changed();
+    }
+}
+
+/// `CVYPerspective`: x moves toward the vanishing point as y rises.
+pub fn y_perspective(g: &mut Glyph, order2: bool, x_vanish: f64, y_vanish: f64) {
+    if y_vanish == 0.0 || g.contours.is_empty() {
+        return;
+    }
+    let name = g.name.clone();
+    let f = |x: f64, y: f64| (((y_vanish - y) / y_vanish).mul_add(x - x_vanish, x_vanish), y);
+    let dummy = Expr::new(Op::Value);
+    super::run(g, order2, |sp| {
+        let mut c = Ctx { x: 0.0, y: 0.0, name: &name, xe: &dummy, ye: &dummy, pov: Some(&f) };
+        for i in 0..sp.sets.len() {
+            if sp.sets[i].is_some() {
+                sp.nl_trans_set(i, &mut c, false);
+            }
+        }
+    });
+    g.mark_changed();
 }

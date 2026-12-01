@@ -321,7 +321,7 @@ mod tests {
         use crate::splineutil::nonlineartrans::{parse, Ctx};
         let eval = |e: &str, x: f64, y: f64| {
             let e = parse(e).unwrap();
-            Ctx { x: 0.0, y: 0.0, name: "", xe: &e, ye: &e }.apply(x, y).0
+            Ctx { x: 0.0, y: 0.0, name: "", xe: &e, ye: &e, pov: None }.apply(x, y).0
         };
         // Unary minus binds tighter than ^ in FontForge's grammar.
         assert_eq!(eval("x*2 + sin(0) - -y^2", 3.0, 2.0), 2.0);
