@@ -235,8 +235,19 @@ fn point_types(lines: &[&str], quadratic: bool) -> (Option<plist::Value>, Option
     let selected = all.iter().flatten().any(|t| *t >= 16).then(|| {
         plist::Value::Array(all.iter().map(|c| plist::Value::Array(std::iter::once(c.len()).chain(c.iter().enumerate().filter(|(_, t)| **t >= 16).map(|(i, _)| i)).map(|i| plist::Value::Integer((i as i64).into())).collect())).collect())
     });
+    // A curve point beside a line stays a curve in FontForge (only the
+    // categorizer makes it a tangent), so those files need their types too.
+    let ops: Vec<&str> = lines.iter().filter_map(|line| line.split_whitespace().find(|t| *t == "m" || *t == "l" || *t == "c")).collect();
+    let curve_by_line = ops.iter().enumerate().any(|(i, op)| {
+        let ty = lines.iter().filter(|l| l.split_whitespace().any(|t| t == "m" || t == "l" || t == "c")).nth(i).and_then(|l| {
+            let parts: Vec<&str> = l.split_whitespace().collect();
+            let at = parts.iter().position(|t| *t == "m" || *t == "l" || *t == "c")?;
+            parts.get(at + 1)?.split(',').next()?.parse::<i64>().ok()
+        });
+        ty.is_some_and(|t| t & 3 == 0) && (*op == "l" || ops.get(i + 1) == Some(&"l"))
+    });
     let types: Vec<Vec<i64>> = all.into_iter().map(|c| c.into_iter().map(|t| if t < 0 { t } else { t & 3 }).collect()).collect();
-    let needed = types.iter().flatten().any(|t| *t >= 2);
+    let needed = curve_by_line || types.iter().flatten().any(|t| *t >= 2);
     (needed.then(|| plist::Value::Array(types.into_iter().map(|c| plist::Value::Array(c.into_iter().map(|t| plist::Value::Integer(t.into())).collect())).collect())), selected)
 }
 
@@ -874,6 +885,21 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
             }
         }
         raw.glyph.contours = contours;
+        if quadratic {
+            // The file's TrueType point numbers, kept for an unedited glyph.
+            let nums: Vec<String> = fore
+                .iter()
+                .filter_map(|l| {
+                    let parts: Vec<&str> = l.split_whitespace().collect();
+                    let at = parts.iter().position(|t| *t == "m" || *t == "l" || *t == "c")?;
+                    let f = parts.get(at + 1).copied().unwrap_or("");
+                    Some(f.find(',').map_or(String::new(), |i| f[i..].to_string()))
+                })
+                .collect();
+            if nums.iter().any(|n| !n.is_empty()) {
+                raw.glyph.lib.insert(crate::splineutil::TTF_NUMS.to_string(), plist::Value::Array(nums.into_iter().map(plist::Value::String).collect()));
+            }
+        }
         let bits = point_bits(&fore);
         if bits.iter().flatten().any(|b| *b != 0) {
             raw.glyph.lib.insert(format!("{}ptbits", crate::ufo::ATTR_PREFIX), plist::Value::Array(bits.iter().map(|c| plist::Value::Array(c.iter().map(|b| plist::Value::Integer((*b).into())).collect())).collect()));
@@ -1018,6 +1044,9 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         })
     });
     font.lookups = ot.lookups;
+    if !ot.anchor_order.is_empty() {
+        font.extra.lib.insert(format!("{}anchorclassorder", crate::ufo::ATTR_PREFIX), plist::Value::Array(ot.anchor_order.iter().map(|n| plist::Value::String(n.clone())).collect()));
+    }
     // A "MarkAttachClasses: 1" header (class 0 only) is kept as an empty
     // list: FontForge's feature file writer tells it from no header.
     let empty_classes = head.iter().any(|l| l.trim_start() == "MarkAttachClasses: 1");
@@ -1236,6 +1265,13 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                 limits: [word(14), word(16), word(18), word(20), word(22), word(24)],
             });
         }
+        // ttf_tables keep file order; prep before fpgm is remembered.
+        let at = |t: &str| tables.iter().position(|(n, _)| n == t);
+        if let (Some(f), Some(p)) = (at("fpgm"), at("prep")) {
+            if p < f {
+                font.extra.lib.insert(format!("{}ttf.prepfirst", crate::ufo::ATTR_PREFIX), plist::Value::Boolean(true));
+            }
+        }
         if let Some(m) = get("maxp") {
             font.extra.lib.insert(format!("{}ttf.maxp", crate::ufo::ATTR_PREFIX), plist::Value::Data(m));
         }
@@ -1313,6 +1349,13 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
     // modification time).
     let mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
     let head: Vec<&str> = text.lines().take_while(|l| !l.starts_with("BeginChars:")).collect();
+    // Editor state SFD_Dump writes back (SaveEditorState): display size,
+    // anti-aliasing and fit-to-em.
+    for (key, field) in [("displaysize", "DisplaySize:"), ("antialias", "AntiAlias:"), ("fittoem", "FitToEm:")] {
+        if let Some(v) = head.iter().find_map(|l| l.strip_prefix(field)).and_then(|v| v.trim().parse::<i64>().ok()) {
+            font.extra.lib.insert(format!("{}{key}", crate::ufo::ATTR_PREFIX), plist::Value::Integer(v.into()));
+        }
+    }
     for (key, field) in [("creationtime", "CreationTime:"), ("modificationtime", "ModificationTime:")] {
         let v = head.iter().find_map(|l| l.strip_prefix(field)).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(mtime);
         font.extra.lib.insert(format!("{}{key}", crate::ufo::ATTR_PREFIX), plist::Value::Integer(v.into()));
@@ -1835,7 +1878,9 @@ fn write_single(font: &Font) -> String {
     o += &ot.header;
     // The font's TrueType programs and saved tables (SFDDumpTtfTable).
     if let Some(p) = &font.programs {
-        [("fpgm", &p.fpgm), ("prep", &p.prep)].iter().filter(|(_, c)| !c.is_empty()).for_each(|(t, c)| {
+        let prep_first = matches!(font.extra.lib.get(&format!("{}ttf.prepfirst", crate::ufo::ATTR_PREFIX)), Some(plist::Value::Boolean(true)));
+        let order = if prep_first { [("prep", &p.prep), ("fpgm", &p.fpgm)] } else { [("fpgm", &p.fpgm), ("prep", &p.prep)] };
+        order.iter().filter(|(_, c)| !c.is_empty()).for_each(|(t, c)| {
             let text = crate::hinting::ff_unparse(c);
             o += &format!("TtTable: {t}\n{text}{}EndTTInstrs\n", if text.ends_with('\n') { "" } else { "\n" });
         });
@@ -1864,13 +1909,6 @@ fn write_single(font: &Font) -> String {
     font.extra.tables.iter().for_each(|(t, d)| {
         o += &format!("TtfTable: {t:<4} {}\n{}\nEndTtf\n", d.len(), encode85(d));
     });
-    // The Private dictionary, every entry in order (SFDDumpPrivate).
-    let private = crate::psdict::entries(font);
-    if !private.is_empty() {
-        o += &format!("BeginPrivate: {}\n", private.len());
-        private.iter().for_each(|(k, v)| o += &format!("{k} {} {v}\n", v.len()));
-        o += "EndPrivate\n";
-    }
 
     if let Some(c) = &font.cid {
         o += &format!("CIDRegistry: {}\nCIDOrdering: {}\nCIDSupplement: {}\n", c.registry, c.ordering, c.supplement);
@@ -1907,7 +1945,20 @@ fn write_single(font: &Font) -> String {
         o += &format!("MATH:MinConnectorOverlap: {}\n", m.min_connector_overlap);
     }
     let encoding = attr("encoding").and_then(plist::Value::as_string).unwrap_or("Original");
-    o += &format!("Encoding: {encoding}\nUnicodeInterp: none\nNameList: AGL For New Fonts\nDisplaySize: -48\nAntiAlias: 1\nFitToEm: 0\n");
+    o += &format!("Encoding: {encoding}\nUnicodeInterp: none\nNameList: AGL For New Fonts\n");
+    // A display size of 0 is not written; the defaults are FontForge's.
+    let display = lib_int("displaysize").unwrap_or(-48);
+    if display != 0 {
+        o += &format!("DisplaySize: {display}\n");
+    }
+    o += &format!("AntiAlias: {}\nFitToEm: {}\n", lib_int("antialias").unwrap_or(1), lib_int("fittoem").unwrap_or(0));
+    // The Private dictionary, every entry in order (SFDDumpPrivate, after the editor state).
+    let private = crate::psdict::entries(font);
+    if !private.is_empty() {
+        o += &format!("BeginPrivate: {}\n", private.len());
+        private.iter().for_each(|(k, v)| o += &format!("{k} {} {v}\n", v.len()));
+        o += "EndPrivate\n";
+    }
     // SFDDumpSplineSet in a double build: "%.12g".
     let pt = |v: f64| crate::ffscript::format_g_prec(v, 12);
     let spline = |els: &[PathEl]| -> String {
@@ -1954,6 +2005,29 @@ fn write_single(font: &Font) -> String {
             o += &format!("AltUni2:{}\n", alts.iter().map(|u| format!(" {:06x}.{:06x}.0", *u as u32, u32::MAX)).collect::<String>());
         }
         o += &format!("Width: {}\n", fmt(g.advance));
+        if let Some(h) = g.height {
+            o += &format!("VWidth: {}\n", fmt(h));
+        }
+        let class = font.extra.lib.get("public.openTypeCategories").and_then(|v| v.as_dictionary()).and_then(|d| d.get(&g.name)).and_then(plist::Value::as_string);
+        if let Some(c) = class.and_then(|c| ["", "unassigned", "base", "ligature", "mark", "component"].iter().position(|k| *k == c)) {
+            o += &format!("GlyphClass: {c}\n");
+        }
+        if gattr("unlinkRmOvrlpSave").and_then(plist::Value::as_boolean) == Some(true) {
+            o += "UnlinkRmOvrlpSave: 1\n";
+        }
+        let on = |k: &str| gattr(k).and_then(plist::Value::as_boolean) == Some(true);
+        let flags: String = [(on("changedsincelasthinted"), 'H'), (on("manualHints"), 'M'), (gattr("widthset").and_then(plist::Value::as_boolean) != Some(false), 'W'), (on("instructions_out_of_date"), 'I')]
+            .iter()
+            .filter(|(b, _)| *b)
+            .map(|(_, c)| *c)
+            .collect();
+        if !flags.is_empty() {
+            o += &format!("Flags: {flags}\n");
+        }
+        let tex = |k: &str| gattr(k).and_then(plist::Value::as_signed_integer);
+        if tex("texheight").is_some() || tex("texdepth").is_some() {
+            o += &format!("TeX: {} {}\n", tex("texheight").unwrap_or(0x7fff), tex("texdepth").unwrap_or(0x7fff));
+        }
         if let Some(m) = &font.math {
             if let Some(v) = m.italics.get(&g.name) {
                 o += &format!("ItalicCorrection: {v}\n");
@@ -1978,48 +2052,6 @@ fn write_single(font: &Font) -> String {
                     o.push('\n');
                 }
             }
-        }
-        if let Some(code) = g.instructions.as_ref().filter(|c| !c.is_empty()) {
-            // SFDDumpTtfInstrs: the instructions as text, one per line.
-            let text = crate::hinting::ff_unparse(code);
-            o += "TtInstrs:\n";
-            o += &text;
-            if !text.ends_with('\n') {
-                o.push('\n');
-            }
-            o += "EndTTInstrs\n";
-        }
-        if let Some(c) = gattr("comment").and_then(plist::Value::as_string) {
-            o += &format!("Comment: {}\n", utf7_quoted(c));
-        }
-        if let Some(d) = gattr("persistent").and_then(plist::Value::as_data) {
-            o += &pickled(d);
-        }
-        if let Some(h) = g.height {
-            o += &format!("VWidth: {}\n", fmt(h));
-        }
-        let class = font.extra.lib.get("public.openTypeCategories").and_then(|v| v.as_dictionary()).and_then(|d| d.get(&g.name)).and_then(plist::Value::as_string);
-        if let Some(c) = class.and_then(|c| ["", "unassigned", "base", "ligature", "mark", "component"].iter().position(|k| *k == c)) {
-            o += &format!("GlyphClass: {c}\n");
-        }
-        if let Some(c) = gattr("color").and_then(plist::Value::as_signed_integer).filter(|c| *c >= 0) {
-            o += &format!("Colour: {c:x}\n");
-        }
-        let tex = |k: &str| gattr(k).and_then(plist::Value::as_signed_integer);
-        if tex("texheight").is_some() || tex("texdepth").is_some() {
-            o += &format!("TeX: {} {}\n", tex("texheight").unwrap_or(0x7fff), tex("texdepth").unwrap_or(0x7fff));
-        }
-        if gattr("unlinkRmOvrlpSave").and_then(plist::Value::as_boolean) == Some(true) {
-            o += "UnlinkRmOvrlpSave: 1\n";
-        }
-        let on = |k: &str| gattr(k).and_then(plist::Value::as_boolean) == Some(true);
-        let flags: String = [(on("changedsincelasthinted"), 'H'), (on("manualHints"), 'M'), (gattr("widthset").and_then(plist::Value::as_boolean) != Some(false), 'W'), (on("instructions_out_of_date"), 'I')]
-            .iter()
-            .filter(|(b, _)| *b)
-            .map(|(_, c)| *c)
-            .collect();
-        if !flags.is_empty() {
-            o += &format!("Flags: {flags}\n");
         }
         // SFDDumpHintList: start, width, G for a ghost, <instances>.
         let hints = |kind: &str, l: &[crate::splinesave::Stem]| {
@@ -2069,6 +2101,17 @@ fn write_single(font: &Font) -> String {
         if !counters.is_empty() {
             o += &format!("CounterMasks: {} {}\n", counters.len(), counters.join(" "));
         }
+        // SFDDumpTtfInstrs comes after the hints and counter masks.
+        if let Some(code) = g.instructions.as_ref().filter(|c| !c.is_empty()) {
+            // SFDDumpTtfInstrs: the instructions as text, one per line.
+            let text = crate::hinting::ff_unparse(code);
+            o += "TtInstrs:\n";
+            o += &text;
+            if !text.ends_with('\n') {
+                o.push('\n');
+            }
+            o += "EndTTInstrs\n";
+        }
         let kinds = crate::font::anchor_kinds(g);
         // Ligature carets are kept as caret_N anchors.
         let mut carets: Vec<(usize, f64)> = g.anchors.iter().filter_map(|a| Some((a.name.strip_prefix("caret_")?.parse().ok()?, a.x))).collect();
@@ -2112,6 +2155,9 @@ fn write_single(font: &Font) -> String {
                 o += &format!("Refer: {t} {} {s} {} {} {} {} {} {} {flags}\n", font.glyph(&c.base).and_then(|b| b.unicode()).map_or(-1, |u| u as i64), g6(a), g6(b), g6(cc), g6(d), g6(e), g6(f));
             }
         });
+        if let Some(d) = gattr("persistent").and_then(plist::Value::as_data) {
+            o += &pickled(d);
+        }
         // Kerning pairs, then the PST list with the carets where they were.
         let lines: Vec<&str> = ot.glyph_lines.get(&g.name).map_or(Vec::new(), |t| t.split_inclusive('\n').collect());
         let mut caret_at = gattr("caretpos").and_then(plist::Value::as_signed_integer).map_or(usize::MAX, |v| v as usize);
@@ -2131,6 +2177,13 @@ fn write_single(font: &Font) -> String {
             if let Some(c) = &caret_line {
                 o += c;
             }
+        }
+        // Comment and colour close the glyph (SFDDumpChar).
+        if let Some(c) = gattr("comment").and_then(plist::Value::as_string) {
+            o += &format!("Comment: {}\n", utf7_quoted(c));
+        }
+        if let Some(c) = gattr("color").and_then(plist::Value::as_signed_integer).filter(|c| *c >= 0) {
+            o += &format!("Colour: {c:x}\n");
         }
         o += "EndChar\n";
     });

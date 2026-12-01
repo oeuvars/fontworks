@@ -53,6 +53,8 @@ pub(crate) struct Read {
     /// Anchor classes split for ligatures (`ACDisassociateLigatures`): the
     /// class and its ligature twin.
     pub ligature_classes: Vec<(String, String)>,
+    /// Anchor class names in the font's order (sf->anchor).
+    pub anchor_order: Vec<String>,
 }
 
 /// The line kinds [`read`] wants from a glyph block.
@@ -1013,7 +1015,7 @@ pub(crate) fn read(header: &[&str], glyphs: &[GlyphIn], resolve: &dyn Fn(usize, 
     let names_of: HashMap<String, usize> = kcs.iter().enumerate().filter_map(|(k, kc)| kc.sub.map(|(l, s)| (lks[l].subs[s].name.clone().unwrap_or_default(), k))).collect();
     kern_tables.into_iter().for_each(|t| by_order.push((names_of.get(&t.subtable).copied().unwrap_or(usize::MAX), t)));
     by_order.sort_by_key(|(k, _)| *k);
-    Ok(Read { lookups, mark_classes, mark_sets, kern_tables: by_order.into_iter().map(|(_, t)| t).collect(), ligature_classes })
+    Ok(Read { lookups, mark_classes, mark_sets, kern_tables: by_order.into_iter().map(|(_, t)| t).collect(), ligature_classes, anchor_order: acs.iter().map(|a| a.name.clone()).collect() })
 }
 
 // ------------------------------------------------------------ sfd1.c
@@ -1578,9 +1580,16 @@ pub(crate) fn write(font: &Font) -> Written {
             h += "EndFPST\n";
         }
     }
-    let anchors: Vec<String> = lookups.iter().flat_map(|l| l.subtables.iter().flat_map(|s| s.anchor_classes.iter().map(move |a| format!("{} {}", q(a), q(&s.name))))).collect();
+    // In the font's anchor class order when the file gave one.
+    let order: Vec<String> = match font.extra.lib.get(&format!("{}anchorclassorder", crate::ufo::ATTR_PREFIX)) {
+        Some(plist::Value::Array(a)) => a.iter().filter_map(|v| v.as_string().map(str::to_string)).collect(),
+        _ => Vec::new(),
+    };
+    let mut anchors: Vec<(&String, &String)> = lookups.iter().flat_map(|l| l.subtables.iter().flat_map(|s| s.anchor_classes.iter().map(move |a| (a, &s.name)))).collect();
+    anchors.sort_by_key(|(a, _)| order.iter().position(|o| o == *a).unwrap_or(usize::MAX));
+    let anchors: Vec<String> = anchors.iter().map(|(a, s)| format!("{} {}", q(a), q(s))).collect();
     // SFD_Dump writes the anchor classes near the end of the header.
-    let anchor_header = if anchors.is_empty() { String::new() } else { format!("AnchorClass2: {} \n", anchors.join(" ")) };
+    let anchor_header = if anchors.is_empty() { String::new() } else { format!("AnchorClass2: {}\n", anchors.join(" ")) };
 
     // Per glyph: PSTs, then kerning pairs by glyph index.
     let newgids = crate::sfd::sfd_new_gids(font);
@@ -1609,16 +1618,19 @@ pub(crate) fn write(font: &Font) -> Written {
             }
         }
     }
-    // Kerns2 entries of one glyph share a line in FontForge's files.
+    // Kerns2 entries of one glyph share a line in FontForge's files, and
+    // SFDDumpChar writes the kerning lines before the PSTs.
     glyph_lines.values_mut().for_each(|text| {
-        let mut out = String::new();
+        let mut psts = String::new();
         let mut kerns: [Vec<String>; 2] = Default::default();
         text.lines().for_each(|l| match l.split_once(": ") {
             Some(("Kerns2", rest)) => kerns[0].push(rest.to_string()),
             Some(("VKerns2", rest)) => kerns[1].push(rest.to_string()),
-            _ => out += &format!("{l}\n"),
+            _ => psts += &format!("{l}\n"),
         });
+        let mut out = String::new();
         ["Kerns2", "VKerns2"].iter().zip(&kerns).filter(|(_, k)| !k.is_empty()).for_each(|(key, k)| out += &format!("{key}: {}\n", k.join(" ")));
+        out.push_str(&psts);
         *text = out;
     });
     Written { header: h, anchor_header, glyph_lines }

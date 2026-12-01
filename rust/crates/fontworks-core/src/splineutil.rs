@@ -4411,6 +4411,7 @@ fn set_glyph(g: &mut Glyph, sp: &Splines) {
         }
     }
     g.lib.remove(POINT_SELECTED);
+    g.lib.remove(TTF_NUMS);
     if g.lib.contains_key(POINT_TYPES) {
         let list = sp.sets.iter().flatten().map(|ss| plist::Value::Array(sp.point_types(*ss).into_iter().map(|t| plist::Value::Integer(t.into())).collect())).collect();
         g.lib.insert(POINT_TYPES.to_string(), plist::Value::Array(list));
@@ -4752,6 +4753,7 @@ pub(crate) fn sfd_spline_text(g: &Glyph, order2: bool, background: bool) -> Stri
     let key = if background { "ptflagsback" } else { "ptbits" };
     let kept: Vec<Vec<i64>> = g.lib.get(&format!("{}{key}", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_array).map_or(Vec::new(), |cs| cs.iter().map(|c| c.as_array().map_or(Vec::new(), |v| v.iter().filter_map(plist::Value::as_signed_integer).collect())).collect());
     let mut o = String::new();
+    let mut lines: Vec<(String, String)> = Vec::new();
     for (si, ss) in sp.sets.iter().flatten().enumerate() {
         let open = sp.p[ss.first].prev.is_none();
         let pts = sp.set_points(*ss);
@@ -4783,14 +4785,15 @@ pub(crate) fn sfd_spline_text(g: &Glyph, order2: bool, background: bool) -> Stri
                 flags = if background { (flags & 0x400) | b as u32 } else { flags | b as u32 };
             }
             o += &flags.to_string();
+            let mut nums = String::new();
             if order2 {
                 let (t, n) = (ttf.get(p).copied().unwrap_or(0xfffe), ncp.get(p).copied().unwrap_or(0xfffe));
                 if t != 0xfffe && n != 0xfffe {
-                    o += &format!(",{}", if t == 0xffff { "-1".to_string() } else { t.to_string() });
-                    o += &format!(",{}", if n == 0xffff { "-1".to_string() } else { n.to_string() });
+                    nums += &format!(",{}", if t == 0xffff { "-1".to_string() } else { t.to_string() });
+                    nums += &format!(",{}", if n == 0xffff { "-1".to_string() } else { n.to_string() });
                 }
             }
-            o += "\n";
+            lines.push((std::mem::take(&mut o), nums));
             if Some(p) == first {
                 break;
             }
@@ -4799,5 +4802,15 @@ pub(crate) fn sfd_spline_text(g: &Glyph, order2: bool, background: bool) -> Stri
             p = sp.s[n].to;
         }
     }
-    o
+    // An unedited glyph keeps the file's TrueType numbers (FontForge only
+    // renumbers through SCNumberPoints).
+    let kept_nums: Option<Vec<String>> = (order2 && !background && !g.edited)
+        .then(|| g.lib.get(TTF_NUMS)?.as_array().map(|a| a.iter().filter_map(|v| v.as_string().map(str::to_string)).collect()))
+        .flatten()
+        .filter(|k: &Vec<String>| k.len() == lines.len());
+    lines.into_iter().enumerate().map(|(k, (line, nums))| format!("{line}{}\n", kept_nums.as_ref().map_or(nums.as_str(), |n| n[k].as_str()))).collect()
 }
+
+/// The `,ttfindex,nextcpindex` suffix of each point line an `.sfd` file gave
+/// an order 2 glyph.
+pub const TTF_NUMS: &str = "com.fontworks.attr.ttfNums";
