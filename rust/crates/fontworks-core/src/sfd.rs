@@ -14,6 +14,7 @@ use crate::font::{Component, Font, Format, Glyph, Source};
 use crate::info::Info;
 use crate::kerning::Kerning;
 use crate::outline::{Contour, Point, PointType};
+use crate::splinesave::{merge_dstem, DStem};
 use crate::LoadError;
 
 /// A glyph as read, before references and kerning are resolved to names.
@@ -652,12 +653,17 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
                             rest = tail;
                         }
                     } else {
+                        // The C reads each stem's points into the same four
+                        // slots through pointers PointsDiagonalable reorders,
+                        // and never resets them: a stem's points are taken
+                        // in the order the stem before it left.
+                        let mut bp = [0, 1, 2, 3];
                         v.chunks(8).filter(|c| c.len() == 8).for_each(|c| {
-                            let mut bp = [(c[0], c[1]), (c[2], c[3]), (c[4], c[5]), (c[6], c[7])];
-                            if let Some(unit) = points_diagonalable(upm as f64, &mut bp) {
-                                let mut cur = DStem { left: bp[0], right: bp[1], unit, r#where: Vec::new() };
-                                let off = |p: (f64, f64)| (p.0 - cur.left.0) * unit.0 + (p.1 - cur.left.1) * unit.1;
-                                let (rs, re, le) = (off(cur.right), off(bp[2]), off(bp[3]));
+                            let pts = [(c[0], c[1]), (c[2], c[3]), (c[4], c[5]), (c[6], c[7])];
+                            if let Some(unit) = points_diagonalable(upm as f64, &pts, &mut bp) {
+                                let mut cur = DStem { left: pts[bp[0]], right: pts[bp[1]], unit, r#where: Vec::new() };
+                                let off = |p: (f64, f64)| (p.0 - cur.left.0).mul_add(unit.0, (p.1 - cur.left.1) * unit.1);
+                                let (rs, re, le) = (off(cur.right), off(pts[bp[2]]), off(pts[bp[3]]));
                                 cur.r#where = vec![(if rs > 0.0 { rs } else { 0.0 }, if re > le { le } else { re })];
                                 merge_dstem(upm as f64, &mut stems, cur);
                             }
@@ -2327,35 +2333,29 @@ fn kern_classes(tables: &[crate::sfd_lookups::KernTable], pairs: &mut Pairs, gro
     }
 }
 
-/// A diagonal stem: its left and right edge points, the edges' unit
-/// vector and where along it the stem applies.
-struct DStem {
-    left: (f64, f64),
-    right: (f64, f64),
-    unit: (f64, f64),
-    r#where: Vec<(f64, f64)>,
-}
-
 /// FontForge's PointsDiagonalable: whether four points make two parallel
-/// diagonal edges, reordered to left start, right start, left end, right
-/// end, with the edges' unit vector.
-fn points_diagonalable(em: f64, bp: &mut [(f64, f64); 4]) -> Option<(f64, f64)> {
+/// diagonal edges. `bp` are the C's point pointers, indices into `pts`,
+/// reordered to left start, right start, left end, right end; returns the
+/// edges' unit vector.
+fn points_diagonalable(em: f64, pts: &[(f64, f64); 4], bp: &mut [usize; 4]) -> Option<(f64, f64)> {
     let dist_error_diag = 0.0065 * em;
     let base = bp[0];
     for i in 1..4 {
         let mut line1 = [base, bp[i]];
-        let others: Vec<(f64, f64)> = (1..4).filter(|j| *j != i).map(|j| bp[j]).collect();
+        let others: Vec<usize> = (1..4).filter(|j| *j != i).map(|j| bp[j]).collect();
         let mut line2 = [others[0], others[1]];
-        let mut u1 = (line1[1].0 - line1[0].0, line1[1].1 - line1[0].1);
-        let mut u2 = (line2[1].0 - line2[0].0, line2[1].1 - line2[0].1);
+        let p = |k: usize| pts[k];
+        let mut u1 = (p(line1[1]).0 - p(line1[0]).0, p(line1[1]).1 - p(line1[0]).1);
+        let mut u2 = (p(line2[1]).0 - p(line2[0]).0, p(line2[1]).1 - p(line2[0]).1);
         if u1.0 == 0.0 || u1.1 == 0.0 || u2.0 == 0.0 || u2.1 == 0.0 {
             continue;
         }
-        let len1 = (u1.0.powi(2) + u1.1.powi(2)).sqrt();
-        let len2 = (u2.0.powi(2) + u2.1.powi(2)).sqrt();
+        // pow(x, 2) is x*x; the sum of two pow calls is not fused.
+        let len1 = (u1.0 * u1.0 + u1.1 * u1.1).sqrt();
+        let len2 = (u2.0 * u2.0 + u2.1 * u2.1).sqrt();
         u1 = (u1.0 / len1, u1.1 / len1);
         u2 = (u2.0 / len2, u2.1 / len2);
-        let dot = u1.0 * u2.1 - u1.1 * u2.0;
+        let dot = u1.0.mul_add(u2.1, -(u1.1 * u2.0));
         if dot <= -0.05 || dot >= 0.05 {
             continue;
         }
@@ -2367,8 +2367,8 @@ fn points_diagonalable(em: f64, bp: &mut [(f64, f64); 4]) -> Option<(f64, f64)> 
             line2.swap(0, 1);
             u2 = (-u2.0, -u2.1);
         }
-        let off1 = (line1[1].0 - line1[0].0) * u2.1 - (line1[1].1 - line1[0].1) * u2.0;
-        let off2 = (line2[1].0 - line2[0].0) * u1.1 - (line2[1].1 - line2[0].1) * u1.0;
+        let off1 = (p(line1[1]).0 - p(line1[0]).0).mul_add(u2.1, -((p(line1[1]).1 - p(line1[0]).1) * u2.0));
+        let off2 = (p(line2[1]).0 - p(line2[0]).0).mul_add(u1.1, -((p(line2[1]).1 - p(line2[0]).1) * u1.0));
         let unit = if len1 > len2 && off2.abs() < 2.0 * dist_error_diag {
             u1
         } else if off1.abs() < 2.0 * dist_error_diag {
@@ -2376,7 +2376,7 @@ fn points_diagonalable(em: f64, bp: &mut [(f64, f64); 4]) -> Option<(f64, f64)> 
         } else {
             continue;
         };
-        let width = (line2[0].0 - line1[0].0) * unit.1 - (line2[0].1 - line1[0].1) * unit.0;
+        let width = (p(line2[0]).0 - p(line1[0]).0).mul_add(unit.1, -((p(line2[0]).1 - p(line1[0]).1) * unit.0));
         if width.abs() > len1 || width.abs() > len2 {
             continue;
         }
@@ -2390,59 +2390,3 @@ fn points_diagonalable(em: f64, bp: &mut [(f64, f64); 4]) -> Option<(f64, f64)> 
     None
 }
 
-/// FontForge's MergeDStemInfo: adds a diagonal stem unless an equal or
-/// colinear one is there (which takes it as one more instance, or is
-/// replaced by it), keeping stems ordered left to right.
-fn merge_dstem(em: f64, ds: &mut Vec<DStem>, test: DStem) {
-    if ds.is_empty() {
-        ds.push(test);
-        return;
-    }
-    let dist_error_diag = em * 0.0065;
-    for k in 0..ds.len() {
-        let dn = &ds[k];
-        if test.unit == dn.unit && test.left == dn.left && test.right == dn.right {
-            return;
-        }
-        let dot = test.unit.0 * dn.unit.1 - test.unit.1 * dn.unit.0;
-        if dot <= -0.5 || dot >= 0.5 {
-            continue;
-        }
-        let loff = (test.left.0 - dn.left.0) * dn.unit.1 - (test.left.1 - dn.left.1) * dn.unit.0;
-        let roff = (test.right.0 - dn.right.0) * dn.unit.1 - (test.right.1 - dn.right.1) * dn.unit.0;
-        if loff <= -dist_error_diag || loff >= dist_error_diag || roff <= -dist_error_diag || roff >= dist_error_diag {
-            continue;
-        }
-        let soff = (test.left.0 - dn.left.0) * dn.unit.0 + (test.left.1 - dn.left.1) * dn.unit.1;
-        let (mut ibegin, mut iend) = (0.0, 0.0);
-        let overlap = if !dn.r#where.is_empty() && test.r#where.len() == 1 {
-            ibegin = test.r#where[0].0 + soff;
-            iend = test.r#where[0].1 + soff;
-            dn.r#where.iter().any(|&(b, e)| (b <= ibegin && ibegin <= e) || (b <= iend && iend <= e) || (ibegin <= b && e <= iend))
-        } else {
-            true
-        };
-        if !overlap {
-            ds[k].r#where.push((ibegin, iend));
-        } else {
-            ds[k] = test;
-        }
-        return;
-    }
-    // Ordered by the left edge's key point: x, then y downwards.
-    let key = |d: &DStem| if d.unit.1 < 0.0 { d.right } else { d.left };
-    let b = key(&test);
-    let first = key(&ds[0]);
-    if b.0 < first.0 || (b.0 == first.0 && b.1 >= first.1) {
-        ds.insert(0, test);
-        return;
-    }
-    for k in 0..ds.len() {
-        let p = key(&ds[k]);
-        let next = ds.get(k + 1).map(key);
-        if (p.0 < b.0 || (p.0 == b.0 && p.1 >= b.1)) && next.is_none_or(|n| b.0 < n.0 || (b.0 == n.0 && b.1 >= n.1)) {
-            ds.insert(k + 1, test);
-            return;
-        }
-    }
-}

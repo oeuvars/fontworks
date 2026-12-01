@@ -17,12 +17,31 @@ use super::splineoverlap::{Mid, Ov};
 use super::*;
 use crate::font::Font;
 
-/// `hint_diagonal_ends`, `hint_diagonal_intersections`,
-/// `hint_bounding_boxes` and `detect_diagonal_stems` (stemdb.c's globals).
+/// `hint_diagonal_ends`, `hint_diagonal_intersections` and
+/// `hint_bounding_boxes` (stemdb.c's globals).
 pub(crate) const HINT_DIAGONAL_ENDS: bool = false;
 pub(crate) const HINT_DIAGONAL_INTERSECTIONS: bool = false;
 pub(crate) const HINT_BOUNDING_BOXES: bool = true;
-pub(crate) const DETECT_DIAGONAL_STEMS: bool = false;
+
+thread_local! {
+    /// Set while [`with_detect_diagonal_stems`] runs.
+    static DETECT_DIAGONAL_OVERRIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `detect_diagonal_stems` (stemdb.c's global): the DetectDiagonalStems
+/// preference, or on inside [`with_detect_diagonal_stems`].
+pub(crate) fn detect_diagonal_stems() -> bool {
+    DETECT_DIAGONAL_OVERRIDE.get() || !matches!(crate::prefs::get("DetectDiagonalStems"), None | Some(crate::prefs::Pref::Int(0)))
+}
+
+/// Runs `f` with `detect_diagonal_stems` on, as MakeItalic and
+/// ChangeXHeight set it around their work.
+pub(crate) fn with_detect_diagonal_stems<R>(f: impl FnOnce() -> R) -> R {
+    let old = DETECT_DIAGONAL_OVERRIDE.replace(true);
+    let r = f();
+    DETECT_DIAGONAL_OVERRIDE.set(old);
+    r
+}
 
 /// 2.9 degrees: `stem_slope_error` (a float in the C).
 const STEM_SLOPE_ERROR: f64 = 0.050_614_548_307_835_56_f32 as f64;
@@ -5174,7 +5193,7 @@ pub(super) fn ttf_number_points(sp: &Splines, cp_first: &[bool], has_refs: bool)
 /// `GlyphDataBuild`, from the glyph's own hints when `existing` is given.
 pub(super) fn glyph_data_build_with(font: &Font, index: usize, bd: &BlueData, existing: Option<&Existing>) -> Option<GlyphData> {
     let use_existing = existing.is_some();
-    let only_hv = !DETECT_DIAGONAL_STEMS && (!use_existing || existing.is_some_and(|e| e.dstem.is_empty()));
+    let only_hv = !detect_diagonal_stems() && (!use_existing || existing.is_some_and(|e| e.dstem.is_empty()));
     let mut gd = glyph_data_init(font, index, bd, only_hv)?;
     let g = &font.glyphs[index];
     glyph_data_build_rest(&mut gd, existing);
@@ -5615,7 +5634,7 @@ impl GlyphData {
 
 // ------------------------------------------- autohint.c's PostScript hints
 
-use crate::splinesave::{Sc, Stem};
+use crate::splinesave::{merge_dstem, DStem, Sc, Stem};
 
 /// `StemAddHIFromActive`: the stem's active zones as hint instances.
 fn stem_add_hi_from_active(st: &StemData, major: usize) -> Vec<(f64, f64)> {
@@ -5630,6 +5649,31 @@ fn stem_add_hi_from_active(st: &StemData, major: usize) -> Vec<(f64, f64)> {
         } else {
             head.insert(0, (maxo, mino));
         }
+    }
+    head
+}
+
+/// `DStemAddHIFromActive`: a diagonal stem's active zones as they are.
+fn dstem_add_hi_from_active(st: &StemData) -> Vec<(f64, f64)> {
+    st.active.iter().take(st.activecnt).map(|a| (a.start, a.end)).collect()
+}
+
+/// `GDFindDStems`: the glyph's diagonal stems, ordered left to right.
+/// `em` is the font's ascent + descent.
+fn gd_find_dstems(gd: &GlyphData, em: f64) -> Vec<DStem> {
+    let mut head: Vec<DStem> = Vec::new();
+    for st in &gd.stems {
+        if st.toobig != 0 {
+            continue;
+        }
+        if (st.unit.y > -0.05 && st.unit.y < 0.05) || (st.unit.x > -0.05 && st.unit.x < 0.05) {
+            continue;
+        }
+        if st.lpcnt < 2 || st.rpcnt < 2 {
+            continue;
+        }
+        let cur = DStem { left: (st.left.x, st.left.y), right: (st.right.x, st.right.y), unit: (st.unit.x, st.unit.y), r#where: dstem_add_hi_from_active(st) };
+        merge_dstem(em, &mut head, cur);
     }
     head
 }
@@ -5746,6 +5790,32 @@ fn ref_hints_merge(into: &mut Vec<Stem>, rh: &[Stem], mul: f64, offset: f64, omu
             }
             None => into.insert(at, Stem { start, width, ghost: r.ghost, r#where: hi_copy_trans(&r.r#where, omul, oofset), hasconflicts: false }),
         }
+    }
+}
+
+/// `RefDHintsMerge`: a reference's diagonal hints, moved and scaled, into
+/// the glyph's.
+fn ref_dhints_merge(em: f64, into: &mut Vec<DStem>, rh: &[DStem], xmul: f64, xoffset: f64, ymul: f64, yoffset: f64) {
+    for r in rh {
+        let mut new = r.clone();
+        new.left.0 = xmul.mul_add(new.left.0, xoffset);
+        new.right.0 = xmul.mul_add(new.right.0, xoffset);
+        new.left.1 = ymul.mul_add(new.left.1, yoffset);
+        new.right.1 = ymul.mul_add(new.right.1, yoffset);
+        if (xmul < 0.0 && ymul > 0.0) || (xmul > 0.0 && ymul < 0.0) {
+            new.unit.1 = -new.unit.1;
+        }
+        new.unit.0 *= xmul.abs();
+        new.unit.1 *= ymul.abs();
+        // pow(x, 2) is x*x; the C's sum of two pow calls is not fused.
+        let mut dmul = (new.unit.0 * new.unit.0 + new.unit.1 * new.unit.1).sqrt();
+        new.unit.0 /= dmul;
+        new.unit.1 /= dmul;
+        if xmul < 0.0 {
+            dmul = -dmul;
+        }
+        new.r#where = hi_copy_trans(&r.r#where, dmul, 0.0);
+        merge_dstem(em, into, new);
     }
 }
 
@@ -6068,13 +6138,19 @@ struct HintState {
 fn spline_char_autohint(font: &Font, scs: &mut [Sc], st: &mut HintState, bd: &BlueData, i: usize) {
     scs[i].vstem.clear();
     scs[i].hstem.clear();
+    scs[i].dstem.clear();
     scs[i].countermasks.clear();
     st.changed[i] = false;
     st.manual[i] = false;
     st.hinted[i] = true;
+    // MergeDStemInfo's `sf->ascent + sf->descent`.
+    let em = (font.info.units_per_em as i32) as f64;
     if let Some(gd) = glyph_data_build(font, i, bd) {
         scs[i].vstem = gd_find_stems(&gd, 1);
         scs[i].hstem = gd_find_stems(&gd, 0);
+        if !gd.only_hv {
+            scs[i].dstem = gd_find_dstems(&gd, em);
+        }
     }
     // Widths a hair off 20 or 21 are ghost widths.
     let clamp = |exact: f64, fluffy: f64| if exact - 0.005 < fluffy && fluffy < exact + 0.005 { exact } else { fluffy };
@@ -6090,17 +6166,19 @@ fn spline_char_autohint(font: &Font, scs: &mut [Sc], st: &mut HintState, bd: &Bl
                 full_autohint(font, scs, st, bd, r);
             }
             if is_alnum(scs[r].unicode) {
-                let (rh, rv) = (scs[r].hstem.clone(), scs[r].vstem.clone());
+                let (rh, rv, rd) = (scs[r].hstem.clone(), scs[r].vstem.clone(), scs[r].dstem.clone());
                 ref_hints_merge(&mut scs[i].hstem, &rh, t[3], t[5], t[0], t[4]);
                 ref_hints_merge(&mut scs[i].vstem, &rv, t[0], t[4], t[3], t[5]);
+                ref_dhints_merge(em, &mut scs[i].dstem, &rd, t[0], t[4], t[3], t[5]);
             }
         }
     }
     for &(r, t) in &refs {
         if t[1] == 0.0 && t[2] == 0.0 && !is_alnum(scs[r].unicode) {
-            let (rh, rv) = (scs[r].hstem.clone(), scs[r].vstem.clone());
+            let (rh, rv, rd) = (scs[r].hstem.clone(), scs[r].vstem.clone(), scs[r].dstem.clone());
             ref_hints_merge(&mut scs[i].hstem, &rh, t[3], t[5], t[0], t[4]);
             ref_hints_merge(&mut scs[i].vstem, &rv, t[0], t[4], t[3], t[5]);
+            ref_dhints_merge(em, &mut scs[i].dstem, &rd, t[0], t[4], t[3], t[5]);
         }
     }
     scs[i].vconflicts = crate::splinesave::mark_conflicts(&mut scs[i].vstem);

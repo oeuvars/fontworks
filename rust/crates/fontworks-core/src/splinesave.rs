@@ -220,6 +220,76 @@ pub(crate) struct Stem {
     pub hasconflicts: bool,
 }
 
+/// A DStemInfo: its left and right edge points, the edges' unit vector
+/// and where along it the stem applies.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DStem {
+    pub left: (f64, f64),
+    pub right: (f64, f64),
+    pub unit: (f64, f64),
+    pub r#where: Vec<(f64, f64)>,
+}
+
+/// `MergeDStemInfo`: adds a diagonal stem unless an equal or colinear one
+/// is there (which takes it as one more instance, or is replaced by it),
+/// keeping stems ordered left to right. `em` is ascent + descent.
+pub(crate) fn merge_dstem(em: f64, ds: &mut Vec<DStem>, test: DStem) {
+    if ds.is_empty() {
+        ds.push(test);
+        return;
+    }
+    let dist_error_diag = em * 0.0065;
+    for k in 0..ds.len() {
+        let dn = &ds[k];
+        if test.unit == dn.unit && test.left == dn.left && test.right == dn.right {
+            return;
+        }
+        let dot = test.unit.0.mul_add(dn.unit.1, -(test.unit.1 * dn.unit.0));
+        if dot <= -0.5 || dot >= 0.5 {
+            continue;
+        }
+        let loff = (test.left.0 - dn.left.0).mul_add(dn.unit.1, -((test.left.1 - dn.left.1) * dn.unit.0));
+        let roff = (test.right.0 - dn.right.0).mul_add(dn.unit.1, -((test.right.1 - dn.right.1) * dn.unit.0));
+        if loff <= -dist_error_diag || loff >= dist_error_diag || roff <= -dist_error_diag || roff >= dist_error_diag {
+            continue;
+        }
+        let soff = (test.left.0 - dn.left.0).mul_add(dn.unit.0, (test.left.1 - dn.left.1) * dn.unit.1);
+        let (mut ibegin, mut iend) = (0.0, 0.0);
+        let overlap = if !dn.r#where.is_empty() && test.r#where.len() == 1 {
+            ibegin = test.r#where[0].0 + soff;
+            iend = test.r#where[0].1 + soff;
+            dn.r#where.iter().any(|&(b, e)| (b <= ibegin && ibegin <= e) || (b <= iend && iend <= e) || (ibegin <= b && e <= iend))
+        } else {
+            true
+        };
+        // A colinear stem with instances elsewhere (as older SFDs have
+        // them) is one more instance; a close one replaces the older.
+        if !overlap {
+            ds[k].r#where.push((ibegin, iend));
+        } else {
+            ds[k] = test;
+        }
+        return;
+    }
+    // Ordered by the left edge's key point: x, then y downwards. The C
+    // drops a stem it finds no place for.
+    let key = |d: &DStem| if d.unit.1 < 0.0 { d.right } else { d.left };
+    let b = key(&test);
+    let first = key(&ds[0]);
+    if b.0 < first.0 || (b.0 == first.0 && b.1 >= first.1) {
+        ds.insert(0, test);
+        return;
+    }
+    for k in 0..ds.len() {
+        let p = key(&ds[k]);
+        let next = ds.get(k + 1).map(key);
+        if (p.0 < b.0 || (p.0 == b.0 && p.1 >= b.1)) && next.is_none_or(|n| b.0 < n.0 || (b.0 == n.0 && b.1 >= n.1)) {
+            ds.insert(k + 1, test);
+            return;
+        }
+    }
+}
+
 /// StemListAnyConflicts: marks overlapping stems.
 pub(crate) fn mark_conflicts(stems: &mut [Stem]) -> bool {
     stems.iter_mut().for_each(|s| s.hasconflicts = false);
@@ -260,6 +330,7 @@ pub(crate) struct Sc {
     pub width: i32,
     pub hstem: Vec<Stem>,
     pub vstem: Vec<Stem>,
+    pub dstem: Vec<DStem>,
     pub hconflicts: bool,
     pub vconflicts: bool,
     pub countermasks: Vec<HintMask>,
@@ -485,6 +556,34 @@ pub(crate) fn glyph_counter_masks(g: &Glyph) -> Vec<String> {
     glyph_hints(g).2.iter().map(mask_hex).collect()
 }
 
+/// A glyph's diagonal stems (`sc->dstem`) with their instances.
+fn glyph_dstems(g: &Glyph) -> Vec<DStem> {
+    let num = |v: &plist::Value| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)).unwrap_or(0.0);
+    let wh = g.lib.get(&format!("{}{}", crate::ufo::ATTR_PREFIX, crate::sfd::DHINT_WHERE)).and_then(plist::Value::as_array);
+    let where_of = |i: usize| -> Vec<(f64, f64)> {
+        let w: Vec<f64> = wh.and_then(|w| w.get(i)).and_then(plist::Value::as_array).map_or(Vec::new(), |a| a.iter().map(num).collect());
+        w.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0], c[1])).collect()
+    };
+    crate::fvtrans::dhints(g).unwrap_or_default().iter().enumerate().map(|(i, d)| DStem { left: (d[0], d[1]), right: (d[2], d[3]), unit: (d[4], d[5]), r#where: where_of(i) }).collect()
+}
+
+/// Sets a glyph's diagonal stems and their instances, as the SFD reader
+/// keeps them (no instance list when no stem has one).
+fn set_glyph_dstems(g: &mut Glyph, ds: &[DStem]) {
+    use plist::Value;
+    let (dkey, wkey) = (format!("{}dhints", crate::ufo::ATTR_PREFIX), format!("{}{}", crate::ufo::ATTR_PREFIX, crate::sfd::DHINT_WHERE));
+    g.lib.remove(&dkey);
+    g.lib.remove(&wkey);
+    if ds.is_empty() {
+        return;
+    }
+    let p = |a: (f64, f64)| Value::Array(vec![Value::Real(a.0), Value::Real(a.1)]);
+    g.lib.insert(dkey, Value::Array(ds.iter().map(|d| Value::Array(vec![p(d.left), p(d.right), p(d.unit)])).collect()));
+    if ds.iter().any(|d| !d.r#where.is_empty()) {
+        g.lib.insert(wkey, Value::Array(ds.iter().map(|d| Value::Array(d.r#where.iter().flat_map(|w| [Value::Real(w.0), Value::Real(w.1)]).collect())).collect()));
+    }
+}
+
 fn glyph_hints(g: &Glyph) -> (Vec<Stem>, Vec<Stem>, Vec<HintMask>, Vec<(usize, usize, HintMask)>) {
     let from_stems = |l: &[(f64, f64)]| -> Vec<Stem> { l.iter().map(|&(a, w)| Stem { start: a, width: (w.abs()), ghost: w < 0.0, r#where: Vec::new(), hasconflicts: false }).collect() };
     let fallback = (from_stems(&g.stems.h), from_stems(&g.stems.v), Vec::new(), Vec::new());
@@ -663,9 +762,10 @@ fn autohint_into(font: &mut Font, which: crate::splineutil::stemdb::Which) {
         sc.hstem.iter().for_each(|x| stems.add(true, x.start, if x.ghost { -x.width } else { x.width }));
         sc.vstem.iter().for_each(|x| stems.add(false, x.start, if x.ghost { -x.width } else { x.width }));
         g.stems = stems;
-        for k in ["changedsincelasthinted", "manualHints", "dhints", crate::sfd::DHINT_WHERE] {
+        for k in ["changedsincelasthinted", "manualHints"] {
             g.lib.remove(&format!("{}{k}", crate::ufo::ATTR_PREFIX));
         }
+        set_glyph_dstems(g, &sc.dstem);
     }
 }
 
@@ -724,6 +824,7 @@ pub(crate) fn build(font: &Font) -> Vec<Sc> {
                 width: g.advance.round() as i32,
                 hstem,
                 vstem,
+                dstem: glyph_dstems(g),
                 hconflicts,
                 vconflicts,
                 countermasks,
@@ -1790,6 +1891,7 @@ fn notdef_glyph(width: i32, ascent: i32, descent: i32) -> Sc {
         width,
         hstem: vec![st(0.0), st(ymax - stem)],
         vstem: vec![st(stem), st(w - 2.0 * stem)],
+        dstem: Vec::new(),
         hconflicts: false,
         vconflicts: false,
         countermasks: Vec::new(),
@@ -3013,7 +3115,7 @@ pub(crate) fn type1(scs: &mut Vec<Sc>, glyphs: &[Option<usize>], subrs: &mut Vec
         let w = match g {
             Some(i) => splinechar2ps(scs, *i, round, iscjk, cid, subrs, &mut gi),
             None => {
-                scs.push(Sc { name: ".notdef".into(), width: notdef_width, splines: Vec::new(), refs: Vec::new(), hstem: Vec::new(), vstem: Vec::new(), hconflicts: false, vconflicts: false, countermasks: Vec::new(), unicode: -1, worth: true, fd: 0, anyflexes: false });
+                scs.push(Sc { name: ".notdef".into(), width: notdef_width, splines: Vec::new(), refs: Vec::new(), hstem: Vec::new(), vstem: Vec::new(), dstem: Vec::new(), hconflicts: false, vconflicts: false, countermasks: Vec::new(), unicode: -1, worth: true, fd: 0, anyflexes: false });
                 let i = scs.len() - 1;
                 let w = splinechar2ps(scs, i, round, iscjk, cid, subrs, &mut gi);
                 scs.pop();
