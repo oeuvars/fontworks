@@ -82,10 +82,41 @@ fn encoding_slots(f: &Font) -> Vec<i64> {
     fontworks_core::encoding::encoding_slots(f)
 }
 
+/// Selected empty encoding slots: all of them (`all`) except those in
+/// `flip`, or only those in `flip`.
+#[derive(Default)]
+struct EmptySelection {
+    all: bool,
+    flip: std::collections::BTreeSet<i64>,
+}
+
+impl EmptySelection {
+    fn get(&self, slot: i64) -> bool {
+        self.all != self.flip.contains(&slot)
+    }
+    fn set(&mut self, slot: i64, on: bool) {
+        if self.all != on {
+            self.flip.insert(slot);
+        } else {
+            self.flip.remove(&slot);
+        }
+    }
+    fn clear(&mut self, all: bool) {
+        self.all = all;
+        self.flip.clear();
+    }
+}
+
 /// An open font, its selection, and what the Python API keeps beside it.
 struct State {
     font: Font,
     selected: Vec<bool>,
+    /// The selection of encoding slots no glyph fills (FontForge selects
+    /// slots, glyph or not).
+    empty_selected: EmptySelection,
+    /// The splines references hold (FontForge makes them when a reference
+    /// is read or made, not when its glyph changes).
+    ref_cache: fontworks_core::splineutil::fvcomposite::RefCache,
     /// `font.temporary`, `font.persistent` and `font.userdata`.
     objects: std::collections::HashMap<String, Py<PyAny>>,
     /// The same per glyph: (glyph, attribute).
@@ -1204,11 +1235,15 @@ impl PyGlyph {
             _ => Ok(()),
         }
     }
-    fn build(&self) -> PyResult<()> {
-        let built = self.with(|f, i| fontworks_core::ops::build_composite(f, &f.glyphs[i].name.clone()))?;
-        if let Some(b) = built {
-            self.edit(|_, g, _| (g.contours, g.components, g.advance) = (b.contours, b.components, b.advance))?;
-        }
+    /// PyFFGlyph_Build: SCBuildComposit when the glyph is buildable.
+    #[pyo3(signature = (accent_hint = None))]
+    fn build(&self, accent_hint: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+        // Only True itself asks for the user decomposition's accents.
+        let hint = accent_hint.is_some_and(|h| h.is(&*pyo3::types::PyBool::new(h.py(), true)));
+        let mut s = self.f.lock().unwrap();
+        let i = s.font.index_of(&self.name).ok_or_else(|| PyKeyError::new_err(format!("no glyph {}", self.name)))?;
+        let State { font, ref_cache, .. } = &mut *s;
+        fontworks_core::splineutil::fvcomposite::glyph_build(font, i, hint, ref_cache);
         Ok(())
     }
     fn clear(&self) -> PyResult<()> {
@@ -1477,7 +1512,7 @@ struct PyFont {
 
 fn shared(font: Font) -> Shared {
     let n = font.glyphs.len();
-    let f = Arc::new(Mutex::new(State { font, selected: vec![false; n], objects: Default::default(), glyph_objects: Default::default(), undo: Default::default(), active_layer: 1, cid_subfont: 0, new: false, closed: false, py_font: None }));
+    let f = Arc::new(Mutex::new(State { ref_cache: fontworks_core::splineutil::fvcomposite::RefCache::of(&font), font, selected: vec![false; n], empty_selected: EmptySelection::default(), objects: Default::default(), glyph_objects: Default::default(), undo: Default::default(), active_layer: 1, cid_subfont: 0, new: false, closed: false, py_font: None }));
     api_module::register(&f);
     f
 }
@@ -2067,13 +2102,19 @@ struct PySelection {
 #[pymethods]
 impl PySelection {
     fn all(&self) {
-        self.f.lock().unwrap().selected.iter_mut().for_each(|b| *b = true);
+        let mut s = self.f.lock().unwrap();
+        s.selected.iter_mut().for_each(|b| *b = true);
+        s.empty_selected.clear(true);
     }
     fn none(&self) {
-        self.f.lock().unwrap().selected.iter_mut().for_each(|b| *b = false);
+        let mut s = self.f.lock().unwrap();
+        s.selected.iter_mut().for_each(|b| *b = false);
+        s.empty_selected.clear(false);
     }
     fn invert(&self) {
-        self.f.lock().unwrap().selected.iter_mut().for_each(|b| *b = !*b);
+        let mut s = self.f.lock().unwrap();
+        s.selected.iter_mut().for_each(|b| *b = !*b);
+        s.empty_selected.all = !s.empty_selected.all;
     }
     /// PyFFSelection_select: names, glyphs and integers (encoding slots, or
     /// code points after the "unicode" flag), with flag tuples ("more",
@@ -2087,8 +2128,9 @@ impl PySelection {
         let (mut less, mut unicode, mut ranges) = (false, false, false);
         let mut range_first: Option<i64> = None;
         let mut mark = |s: &mut State, enc: i64, less: bool| {
-            if let Some(i) = slots.iter().position(|e| *e == enc) {
-                s.selected[i] = !less;
+            match slots.iter().position(|e| *e == enc) {
+                Some(i) => s.selected[i] = !less,
+                None => s.empty_selected.set(enc, !less),
             }
         };
         for (k, item) in items.iter().enumerate() {
@@ -2103,6 +2145,7 @@ impl PySelection {
                     less = has("less");
                 } else if k == 0 {
                     s.selected.iter_mut().for_each(|b| *b = false);
+                    s.empty_selected.clear(false);
                 }
                 if has("unicode") || has("encoding") {
                     unicode = has("unicode");
@@ -2115,13 +2158,16 @@ impl PySelection {
             }
             if k == 0 {
                 s.selected.iter_mut().for_each(|b| *b = false);
+                s.empty_selected.clear(false);
             }
+            // SFFindSlot: a glyph's slot, else the slot of the name's (or
+            // number's) code point.
             let enc: i64 = if let Ok(name) = item.extract::<String>() {
-                s.font.index_of(&name).map_or(-1, |i| slots[i])
+                s.font.index_of(&name).map_or_else(|| fontworks_core::agl_unicode(&name).map_or(-1, |c| slot_of_unicode(&s.font, &slots, c as i64)), |i| slots[i])
             } else if let Ok(g) = item.extract::<PyRef<PyGlyph>>() {
                 s.font.index_of(&g.name).map_or(-1, |i| slots[i])
             } else if let Ok(n) = item.extract::<i64>() {
-                if unicode { char::from_u32(n as u32).and_then(|c| s.font.index_of_char(c)).map_or(-1, |i| slots[i]) } else { n }
+                if unicode { char::from_u32(n as u32).and_then(|c| s.font.index_of_char(c)).map_or_else(|| slot_of_unicode(&s.font, &slots, n), |i| slots[i]) } else { n }
             } else {
                 return Err(pyo3::exceptions::PyTypeError::new_err("Unexpected argument type"));
             };
@@ -2147,9 +2193,33 @@ impl PySelection {
     /// The selected encoding slots, in order.
     fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let s = self.f.lock().unwrap();
-        let idx: Vec<i64> = selected_by_slot(&s).into_iter().map(|(e, _)| e).collect();
+        let idx: Vec<i64> = selected_slots(&s).into_iter().map(|(e, _)| e).collect();
         Ok(pyo3::types::PyList::new(py, idx)?.call_method0("__iter__")?.unbind())
     }
+}
+
+/// The empty slot an encoding has for a code point (SFFindSlot), or -1.
+fn slot_of_unicode(f: &Font, slots: &[i64], uni: i64) -> i64 {
+    let size = encoding_size(f);
+    // A Unicode encoding's slot is the code point.
+    let candidates: Vec<i64> = if size > 256 { vec![uni] } else { (0..size).collect() };
+    candidates.into_iter().find(|e| (0..size).contains(e) && fontworks_core::encoding::slot_unicode(f, *e) == uni && !slots.contains(e)).unwrap_or(-1)
+}
+
+/// The selected encoding slots in order, with their glyph (None for an
+/// empty slot).
+fn selected_slots(s: &State) -> Vec<(i64, Option<usize>)> {
+    let slots = encoding_slots(&s.font);
+    let mut v: Vec<(i64, Option<usize>)> = s.selected.iter().enumerate().filter(|(_, b)| **b).map(|(i, _)| (slots[i], Some(i))).collect();
+    let used: std::collections::HashSet<i64> = slots.iter().copied().collect();
+    let count = fontworks_core::encoding::enc_count(&s.font);
+    if s.empty_selected.all {
+        v.extend((0..count).filter(|e| !used.contains(e) && s.empty_selected.get(*e)).map(|e| (e, None)));
+    } else {
+        v.extend(s.empty_selected.flip.iter().filter(|e| (0..count).contains(*e) && !used.contains(e)).map(|e| (*e, None)));
+    }
+    v.sort();
+    v
 }
 
 /// Selected glyphs as (encoding slot, glyph index), by slot.

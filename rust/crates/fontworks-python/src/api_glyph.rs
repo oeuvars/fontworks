@@ -956,36 +956,24 @@ impl PyGlyph {
             }
         })
     }
-    /// Adds an accent as a reference above or below the glyph: on the
-    /// matching anchors when both have them, else centred over the ink.
+    /// PyFFGlyph_appendAccent: SCAppendAccent, the accent placed as Build
+    /// Accented would place it on the glyph's base reference.
     #[pyo3(signature = (name = None, unicode = -1, pos = -1))]
     fn appendAccent(&self, name: Option<String>, unicode: i64, pos: i64) -> PyResult<()> {
-        let mut s = self.f.lock().unwrap();
-        let accent = match name {
-            Some(n) => s.font.index_of(&n),
-            None => char::from_u32(unicode as u32).and_then(|c| s.font.index_of_char(c)),
+        if name.is_none() && unicode == -1 {
+            return Err(pyo3::exceptions::PyValueError::new_err("You must specify either a name of a unicode code point"));
         }
-        .ok_or_else(|| PyKeyError::new_err("no such accent glyph"))?;
-        let base = s.font.index_of(&self.name).ok_or_else(|| PyKeyError::new_err("no such glyph"))?;
-        let (ab, bb) = (s.font.bounds(accent).unwrap_or_default(), s.font.bounds(base).unwrap_or_default());
-        let em = s.font.info.units_per_em;
-        let a = &s.font.glyphs[accent];
-        let anchored = a.anchors.iter().find_map(|m| {
-            let class = m.name.strip_prefix('_')?;
-            s.font.glyphs[base].anchors.iter().find(|b| b.name == class).map(|b| (b.x - m.x, b.y - m.y))
-        });
-        let below = pos >= 0 && pos & 0x200 != 0 || pos < 0 && ab.3 <= 0.0;
-        let (dx, dy) = anchored.unwrap_or_else(|| {
-            let dx = (bb.0 + bb.2) / 2.0 - (ab.0 + ab.2) / 2.0;
-            let gap = em * 0.06;
-            let dy = if below { bb.1 - gap - ab.3 } else { bb.3 + gap - ab.1 };
-            (dx, dy)
-        });
-        let accent_name = a.name.clone();
-        let g = &mut s.font.glyphs[base];
-        g.components.push(fontworks_core::Component { base: accent_name, transform: [1.0, 0.0, 0.0, 1.0, dx.round(), dy.round()] });
-        g.mark_changed();
-        Ok(())
+        let r = {
+            let mut s = self.f.lock().unwrap();
+            let i = s.font.index_of(&self.name).ok_or_else(|| PyKeyError::new_err(format!("no glyph {}", self.name)))?;
+            let crate::State { font, ref_cache, .. } = &mut *s;
+            fontworks_core::splineutil::fvcomposite::append_accent(font, i, name.as_deref(), unicode, pos as u32, ref_cache)
+        };
+        match r {
+            Err(1) => Err(pyo3::exceptions::PyValueError::new_err("No base character reference found")),
+            Err(_) => Err(pyo3::exceptions::PyValueError::new_err("Could not find that accent")),
+            Ok(()) => Ok(()),
+        }
     }
     /// Reads SVG, EPS/PS, GLIF or an image into the glyph: outlines go to
     /// the foreground, images become the background image.

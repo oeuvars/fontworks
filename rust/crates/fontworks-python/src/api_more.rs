@@ -305,22 +305,26 @@ impl PyFont {
         });
         out.into_inner()
     }
+    /// PyFFFont_Build: FVBuildAccent on the selected encoding slots, which
+    /// makes the glyph of a buildable empty slot.
     fn build(&self) {
-        let targets: Vec<String> = {
-            let s = self.f.lock().unwrap();
-            let any = s.selected.iter().any(|b| *b);
-            s.font.glyphs.iter().enumerate().filter(|(i, _)| !any || s.selected[*i]).map(|(_, g)| g.name.clone()).collect()
-        };
         let mut s = self.f.lock().unwrap();
-        let snapshot = s.font.clone();
-        targets.iter().for_each(|n| {
-            if let Some(b) = fontworks_core::ops::build_composite(&snapshot, n) {
-                let i = s.font.index_of(n).unwrap();
-                let g = &mut s.font.glyphs[i];
-                (g.contours, g.components, g.advance) = (b.contours, b.components, b.advance);
-                    g.mark_changed();
-            }
-        });
+        let slots: Vec<(i64, Option<usize>, i64, String)> = crate::selected_slots(&s)
+            .into_iter()
+            .map(|(e, i)| match i {
+                Some(i) => (e, Some(i), -1, String::new()),
+                None => {
+                    let (u, n) = fontworks_core::splineutil::fvcomposite::dummy_for_slot(&s.font, e);
+                    (e, None, u, n)
+                }
+            })
+            .collect();
+        let crate::State { font, ref_cache, .. } = &mut *s;
+        let made = fontworks_core::splineutil::fvcomposite::build_accent(font, &slots, false, ref_cache);
+        // A glyph made in a selected slot is selected.
+        let n = s.font.glyphs.len();
+        s.selected.resize(n, false);
+        made.into_iter().for_each(|(i, _)| s.selected[i] = true);
     }
     fn canonicalStart(&self) {
         self.each_selected(|_, g, q| splineutil::canonical_start(g, q));

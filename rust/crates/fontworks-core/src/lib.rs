@@ -42,6 +42,7 @@ pub mod legacy;
 pub mod lookups;
 pub mod prefs;
 pub mod uninames;
+pub mod utype;
 pub mod namelist;
 pub mod langfreq;
 pub mod mm;

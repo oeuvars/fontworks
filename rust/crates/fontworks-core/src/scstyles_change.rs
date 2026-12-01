@@ -1710,37 +1710,22 @@ pub fn small_caps_find_constants(font: &mut Font) -> SmallCaps {
     small
 }
 
+/// FontForge's `islower`, `isupper`, `tolower`, `toupper` and `isaccent`
+/// (its own Unicode tables).
 fn is_lower(u: i32) -> bool {
-    u >= 0 && char::from_u32(u as u32).is_some_and(char::is_lowercase)
+    crate::utype::is_lower(u as i64)
 }
 fn is_upper(u: i32) -> bool {
-    u >= 0 && char::from_u32(u as u32).is_some_and(char::is_uppercase)
+    crate::utype::is_upper(u as i64)
 }
-/// FontForge's `tolower`: the simple mapping (İ lowers to i).
 fn to_lower(u: i32) -> i32 {
-    let Some(c) = u32::try_from(u).ok().and_then(char::from_u32) else { return u };
-    c.to_lowercase().next().map_or(u, |l| l as i32)
+    crate::utype::to_lower(u as i64) as i32
 }
-/// FontForge's `toupper`: the simple mapping (ß and the ligatures stay).
 fn to_upper(u: i32) -> i32 {
-    let Some(c) = u32::try_from(u).ok().and_then(char::from_u32) else { return u };
-    let mut up = c.to_uppercase();
-    match (up.next(), up.next()) {
-        (Some(x), None) => x as i32,
-        _ => u,
-    }
+    crate::utype::to_upper(u as i64) as i32
 }
-
-/// `isaccent`.
 fn is_accent(u: i32) -> bool {
-    let combining = u32::try_from(u).ok().and_then(char::from_u32).is_some_and(|c| icu_properties::props::GeneralCategoryGroup::Mark.contains(icu_properties::CodePointMapData::<icu_properties::props::GeneralCategory>::new().get(c)));
-    combining
-        || (0x2b0..0x2ff).contains(&u)
-        || [b'.' as i32, b',' as i32, 0x60, 0x5e, 0x7e, 0xa8, 0xaf, 0xb8, 0x384, 0x385].contains(&u)
-        || (0x1fbd..=0x1fc1).contains(&u)
-        || (0x1fcd..=0x1fcf).contains(&u)
-        || (0x1fed..=0x1fef).contains(&u)
-        || (0x1ffd..=0x1fff).contains(&u)
+    crate::splineutil::fvcomposite::is_accent(u as i64)
 }
 
 fn uni(g: &Glyph) -> i32 {
@@ -2139,8 +2124,12 @@ pub fn add_small_caps(font: &mut Font, selected: &[bool], gc: &mut GenericChange
             None => small_cap_glyph_slot(font, sc, script, &c2sc, &smcp, gc),
         };
         ticked.resize(font.glyphs.len(), false);
-        // FontForge builds a decomposable glyph with SCBuildComposit,
-        // which is not ported: such glyphs take their references below.
+        // BuildComposite places a decomposable glyph's accents; the rest
+        // take their references scaled below.
+        let me = crate::splineutil::fvcomposite::Sc::of(font, sc);
+        if crate::splineutil::fvcomposite::get_alternate(font, me.uni, Some(&me), false).is_some() {
+            crate::splineutil::fvcomposite::build_composit(font, sc_sc, false);
+        }
         if font.glyphs[sc_sc].components.is_empty() {
             let refs = font.glyphs[sc].components.clone();
             let mut out = Vec::new();
@@ -2276,7 +2265,11 @@ pub fn generic_change(font: &mut Font, selected: &[bool], gc: &mut GenericChange
                     Some(x) => x,
                     None => sub_sup_glyph_slot(font, i, feature.as_deref(), &ext),
                 };
-                // (SCBuildComposit for decomposable glyphs is not ported.)
+                // BuildComposite can place accents better than scaling.
+                let me = crate::splineutil::fvcomposite::Sc::of(font, i);
+                if font.glyphs[i].contours.is_empty() && crate::splineutil::fvcomposite::get_alternate(font, me.uni, Some(&me), false).is_some() {
+                    crate::splineutil::fvcomposite::build_composit(font, sc_sc, false);
+                }
                 if font.glyphs[sc_sc].components.is_empty() {
                     let mut out = Vec::new();
                     for (k, r) in font.glyphs[i].components.clone().into_iter().enumerate() {

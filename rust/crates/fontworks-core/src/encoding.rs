@@ -252,6 +252,38 @@ pub fn encoding_slots(f: &crate::font::Font) -> Vec<i64> {
         .collect()
 }
 
+/// `UniFromEnc`: the code point the font's encoding gives `slot`, -1 for
+/// none (custom encodings, slots past the encoding).
+pub fn slot_unicode(f: &crate::font::Font, slot: i64) -> i64 {
+    let name = encoding_name(f);
+    let low = name.to_lowercase();
+    if low.starts_with("unicode") || low.starts_with("iso10646") {
+        return if (0..encoding_size(f)).contains(&slot) { slot } else { -1 };
+    }
+    if !(0..256).contains(&slot) {
+        return -1;
+    }
+    // FontForge's encoding names (iso8859_1, mac, win, adobestandard...).
+    let squashed: String = low.chars().filter(char::is_ascii_alphanumeric).collect();
+    if squashed == "adobestandard" {
+        return crate::agl::standard_encoding(slot as usize).and_then(crate::agl::unicode).map_or(-1, |c| c as i64);
+    }
+    if ["iso88591", "isolatin1", "latin1"].contains(&squashed.as_str()) {
+        return slot;
+    }
+    let label = match squashed.as_str() {
+        "mac" | "macroman" => "macintosh".to_string(),
+        "win" => "windows-1252".to_string(),
+        s if s.starts_with("iso8859") => format!("iso-8859-{}", &s[7..]),
+        _ => low,
+    };
+    let Some(enc) = encoding_rs::Encoding::for_label(label.as_bytes()) else { return -1 };
+    if slot < 0x20 {
+        return slot;
+    }
+    enc.decode_without_bom_handling_and_without_replacement(&[slot as u8]).and_then(|s| s.chars().next()).map_or(-1, |c| c as i64)
+}
+
 /// FontForge's map->enccount: the encoding's slots, or past the last
 /// glyph's slot when unencoded glyphs follow them.
 pub fn enc_count(f: &crate::font::Font) -> i64 {

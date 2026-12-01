@@ -2034,17 +2034,40 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
         }
 
         // ---- composites ----
-        "BuildComposit" | "BuildComposite" | "BuildAccented" | "AddAccent" => {
+        "BuildComposit" | "BuildComposite" | "BuildAccented" => {
+            // FVBuildAccent over the selected glyphs, in encoding order
+            // (BuildAccented only where an accent goes on).
             let open = session.font()?;
-            let snapshot = open.font.clone();
-            for i in selected(open) {
-                let gname = open.font.glyphs[i].name.clone();
-                let built = if name == "BuildAccented" { crate::ops::build_accented(&snapshot, &gname) } else { crate::ops::build_composite(&snapshot, &gname) };
-                if let Some(b) = built {
-                    let g = &mut open.font.glyphs[i];
-                    (g.contours, g.components, g.advance) = (b.contours, b.components, b.advance);
-                    g.mark_changed();
-                }
+            let slots = crate::encoding::encoding_slots(&open.font);
+            let mut sel: Vec<(i64, Option<usize>, i64, String)> = selected(open).into_iter().map(|i| (slots[i], Some(i), -1, String::new())).collect();
+            sel.sort_by_key(|s| s.0);
+            let mut cache = crate::splineutil::fvcomposite::RefCache::of(&open.font);
+            crate::splineutil::fvcomposite::build_accent(&mut open.font, &sel, name == "BuildAccented", &mut cache);
+            open.changed = true;
+            Ok(Value::Void)
+        }
+        "AddAccent" => {
+            // bAppendAccent: SCAppendAccent on the selected glyph.
+            if !(1..=2).contains(&a.len()) {
+                return Err("Wrong number of arguments".into());
+            }
+            let (glyph_name, uni) = match arg(0) {
+                Some(Value::Str(n)) => (Some(n.clone()), -1),
+                Some(Value::Int(i)) => (None, *i as i64),
+                Some(Value::Unicode(u)) => (None, *u as i64),
+                _ => return Err("Bad argument type".into()),
+            };
+            let pos = match arg(1) {
+                None => u32::MAX,
+                Some(Value::Int(p)) => *p as u32,
+                _ => return Err("Bad argument type".into()),
+            };
+            let (open, i) = one(session)?;
+            let mut cache = crate::splineutil::fvcomposite::RefCache::of(&open.font);
+            match crate::splineutil::fvcomposite::append_accent(&mut open.font, i, glyph_name.as_deref(), uni, pos, &mut cache) {
+                Err(1) => return Err("No base character reference found".into()),
+                Err(_) => return Err("Could not find that accent".into()),
+                Ok(()) => {}
             }
             open.changed = true;
             Ok(Value::Void)

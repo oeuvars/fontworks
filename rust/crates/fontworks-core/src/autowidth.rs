@@ -1519,6 +1519,23 @@ fn find_existing(font: &Font, u: u32) -> Option<usize> {
     worth_outputting(font, i).then_some(i)
 }
 
+/// `SFGuessItalicAngle`: the slant of the left edge of the first serif
+/// capital of IBDEFHKLNPR, in degrees (0 when within a degree of upright).
+/// `bounds` is SplineCharFindBounds as (miny, maxy).
+pub(crate) fn guess_italic_angle(font: &Font, bounds: impl Fn(usize) -> (f64, f64)) -> f64 {
+    let Some(si) = "IBDEFHKLNPR".chars().find_map(|c| find_existing(font, c as u32)) else { return 0.0 };
+    let (miny, maxy) = bounds(si);
+    let r#as = maxy - miny;
+    let shape = Shape::of(font, si, Layer::Fore);
+    let topx = min_x_at_y(&shape, 2.0 * r#as / 3.0 + miny).0;
+    let bottomx = min_x_at_y(&shape, r#as / 3.0 + miny).0;
+    if topx == bottomx {
+        return 0.0;
+    }
+    let angle = (r#as / 3.0).atan2(topx - bottomx) * 180.0 / std::f64::consts::PI - 90.0;
+    if angle < 1.0 && angle > -1.0 { 0.0 } else { angle }
+}
+
 /// The font parameters `AW_FindFontParameters` derives that kerning uses.
 struct WidthInfo {
     spacing: f64,

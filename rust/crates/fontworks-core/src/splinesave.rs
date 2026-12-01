@@ -557,7 +557,7 @@ pub(crate) fn glyph_counter_masks(g: &Glyph) -> Vec<String> {
 }
 
 /// A glyph's diagonal stems (`sc->dstem`) with their instances.
-fn glyph_dstems(g: &Glyph) -> Vec<DStem> {
+pub(crate) fn glyph_dstems(g: &Glyph) -> Vec<DStem> {
     let num = |v: &plist::Value| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)).unwrap_or(0.0);
     let wh = g.lib.get(&format!("{}{}", crate::ufo::ATTR_PREFIX, crate::sfd::DHINT_WHERE)).and_then(plist::Value::as_array);
     let where_of = |i: usize| -> Vec<(f64, f64)> {
