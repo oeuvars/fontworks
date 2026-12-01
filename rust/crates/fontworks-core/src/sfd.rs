@@ -555,6 +555,13 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
         let mut others: BTreeMap<i64, Vec<&str>> = BTreeMap::new();
         let mut in_fore = false;
         let mut layer = 1;
+        // Where the carets sat among the glyph's PST lines (FontForge keeps
+        // its PST list, carets included, in file order).
+        const PSTS: [&str; 12] = ["Position2:", "PairPos2:", "Substitution2:", "AlternateSubs2:", "MultipleSubs2:", "Ligature2:", "Position:", "PairPos:", "Substitution:", "AlternateSubs:", "MultipleSubs:", "Ligature:"];
+        if let Some(at) = block.iter().position(|l| l.starts_with("LCarets")) {
+            let before = block[..at].iter().filter(|l| PSTS.iter().any(|k| l.starts_with(k))).count();
+            raw.glyph.lib.insert(format!("{}caretpos", crate::ufo::ATTR_PREFIX), plist::Value::Integer((before as i64).into()));
+        }
         block.iter().for_each(|l| {
             let key = l.split(':').next().unwrap_or("");
             if crate::sfd_lookups::is_glyph_line(key) && l.contains(':') {
@@ -1964,9 +1971,7 @@ fn write_single(font: &Font) -> String {
         // Ligature carets are kept as caret_N anchors.
         let mut carets: Vec<(usize, f64)> = g.anchors.iter().filter_map(|a| Some((a.name.strip_prefix("caret_")?.parse().ok()?, a.x))).collect();
         carets.sort_by_key(|c| c.0);
-        if !carets.is_empty() {
-            o += &format!("LCarets2: {} {}\n", carets.len(), carets.iter().map(|c| format!("{}", c.1.round() as i64)).collect::<Vec<_>>().join(" "));
-        }
+        let caret_line = (!carets.is_empty()).then(|| format!("LCarets2: {} {}\n", carets.len(), carets.iter().map(|c| format!("{}", c.1.round() as i64)).collect::<Vec<_>>().join(" ")));
         g.anchors.iter().zip(&kinds).filter(|(a, _)| !a.name.starts_with("caret_")).for_each(|(a, (kind, index))| {
             let name = a.name.strip_prefix('_').unwrap_or(&a.name);
             let kind = match kind.as_str() {
@@ -1985,7 +1990,10 @@ fn write_single(font: &Font) -> String {
             o += &spline(&g.background.iter().flat_map(|c| c.path_ff()).collect::<Vec<_>>());
             o += "EndSplineSet\n";
         }
-        o += "Fore\n";
+        // SFDDumpChar names a layer only when it holds something.
+        if !g.contours.is_empty() || !g.components.is_empty() {
+            o += "Fore\n";
+        }
         if !g.contours.is_empty() {
             o += "SplineSet\n";
             o += &spline(&g.contours.iter().flat_map(|c| c.path_ff()).collect::<Vec<_>>());
@@ -2002,8 +2010,25 @@ fn write_single(font: &Font) -> String {
                 o += &format!("Refer: {t} {} {s} {} {} {} {} {} {} {flags}\n", font.glyph(&c.base).and_then(|b| b.unicode()).map_or(-1, |u| u as i64), g6(a), g6(b), g6(cc), g6(d), g6(e), g6(f));
             }
         });
-        if let Some(lines) = ot.glyph_lines.get(&g.name) {
-            o += lines;
+        // Kerning pairs, then the PST list with the carets where they were.
+        let lines: Vec<&str> = ot.glyph_lines.get(&g.name).map_or(Vec::new(), |t| t.split_inclusive('\n').collect());
+        let mut caret_at = gattr("caretpos").and_then(plist::Value::as_signed_integer).map_or(usize::MAX, |v| v as usize);
+        let mut psts_seen = 0;
+        for l in lines {
+            let is_pst = !l.starts_with("Kerns2:") && !l.starts_with("VKerns2:");
+            if is_pst && psts_seen == caret_at {
+                if let Some(c) = &caret_line {
+                    o += c;
+                }
+                caret_at = usize::MAX - 1;
+            }
+            psts_seen += usize::from(is_pst);
+            o += l;
+        }
+        if caret_at != usize::MAX - 1 {
+            if let Some(c) = &caret_line {
+                o += c;
+            }
         }
         o += "EndChar\n";
     });
