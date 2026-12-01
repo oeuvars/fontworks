@@ -1285,6 +1285,7 @@ fn assign(a: &mut Assign, glyphs: &[GlyphIn], psts: &mut [Vec<OldPst>], kerns: &
 /// then per glyph its PST and kerning lines (`glyph_lines`).
 pub(crate) struct Written {
     pub header: String,
+    pub anchor_header: String,
     pub glyph_lines: HashMap<String, String>,
 }
 
@@ -1442,11 +1443,13 @@ pub(crate) fn write(font: &Font) -> Written {
         });
         h += &format!("Lookup: {} {flags} {} {} {{ ", type_of(&lk.kind), lk.store_in_afm as u8, q(&lk.name));
         lk.subtables.iter().for_each(|s| {
+            // Name, space, the optional suffix, space (SFD_Dump).
             h += &q(&s.name);
             h += " ";
             if lk.kind == "gpos_pair" && s.vertical {
-                h += "(1) ";
+                h += "(1)";
             }
+            h += " ";
         });
         h += "} [";
         lk.features.iter().for_each(|(t, scripts)| {
@@ -1478,6 +1481,7 @@ pub(crate) fn write(font: &Font) -> Written {
             h += &format!("{} {} {g}\n", q(n), g.len());
         });
     }
+    h += "DEI: 91125\n";
     // Kerning classes, horizontal then vertical.
     for vertical in [false, true] {
         lookups.iter().enumerate().for_each(|(l, lk)| {
@@ -1575,9 +1579,8 @@ pub(crate) fn write(font: &Font) -> Written {
         }
     }
     let anchors: Vec<String> = lookups.iter().flat_map(|l| l.subtables.iter().flat_map(|s| s.anchor_classes.iter().map(move |a| format!("{} {}", q(a), q(&s.name))))).collect();
-    if !anchors.is_empty() {
-        h += &format!("AnchorClass2: {} \n", anchors.join(" "));
-    }
+    // SFD_Dump writes the anchor classes near the end of the header.
+    let anchor_header = if anchors.is_empty() { String::new() } else { format!("AnchorClass2: {} \n", anchors.join(" ")) };
 
     // Per glyph: PSTs, then kerning pairs by glyph index.
     let newgids = crate::sfd::sfd_new_gids(font);
@@ -1618,5 +1621,5 @@ pub(crate) fn write(font: &Font) -> Written {
         ["Kerns2", "VKerns2"].iter().zip(&kerns).filter(|(_, k)| !k.is_empty()).for_each(|(key, k)| out += &format!("{key}: {}\n", k.join(" ")));
         *text = out;
     });
-    Written { header: h, glyph_lines }
+    Written { header: h, anchor_header, glyph_lines }
 }

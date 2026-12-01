@@ -1309,6 +1309,14 @@ fn parse(text: &str, path: &Path) -> Result<Font, LoadError> {
             }
         }
     }
+    // The font's times, else the file's (SFTimesFromFile gives both its
+    // modification time).
+    let mtime = std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+    let head: Vec<&str> = text.lines().take_while(|l| !l.starts_with("BeginChars:")).collect();
+    for (key, field) in [("creationtime", "CreationTime:"), ("modificationtime", "ModificationTime:")] {
+        let v = head.iter().find_map(|l| l.strip_prefix(field)).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(mtime);
+        font.extra.lib.insert(format!("{}{key}", crate::ufo::ATTR_PREFIX), plist::Value::Integer(v.into()));
+    }
     Ok(font)
 }
 
@@ -1745,7 +1753,7 @@ fn real_g(v: f64) -> String {
 /// blended default (`mm->normal`) last, then `EndMMFonts`.
 fn write_mm(font: &Font, mm: &crate::mm::Mm) -> String {
     let axis_count = mm.family.axes.len();
-    let mut o = String::from("SplineFontDB: 3.0\n");
+    let mut o = String::from("SplineFontDB: 3.2\n");
     o += &format!("MMCounts: {} {axis_count} {} {}\n", mm.masters.len(), mm.apple as u8, mm.named_instances.len());
     o += "MMAxis:";
     mm.family.axes.iter().for_each(|a| o += &format!(" {}", a.name));
@@ -1773,7 +1781,7 @@ fn write_mm(font: &Font, mm: &crate::mm::Mm) -> String {
     o += &format!("BeginMMFonts: {} {max}\n", mm.masters.len() + 1);
     mm.masters.iter().chain(std::iter::once(font)).for_each(|f| {
         let body = write_single(f);
-        o += body.strip_prefix("SplineFontDB: 3.0\n").unwrap_or(&body);
+        o += body.strip_prefix("SplineFontDB: 3.2\n").unwrap_or(&body);
     });
     o += "EndMMFonts\n";
     o
@@ -1792,7 +1800,7 @@ fn write_single(font: &Font) -> String {
     // %g, which keeps the sign of a negative zero.
     let fmt = |v: f64| if v == 0.0 && v.is_sign_negative() { "-0".to_string() } else if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") };
     let ps = if i.postscript_name.is_empty() { format!("{}-{}", i.family, i.style).replace(' ', "") } else { i.postscript_name.clone() };
-    let mut o = String::from("SplineFontDB: 3.0\n");
+    let mut o = String::from("SplineFontDB: 3.2\n");
     let text = |k: &str| crate::fontinfo::get(font, k).and_then(|v| v.as_string().map(str::to_string));
     let number = |k: &str| crate::fontinfo::get(font, k).and_then(|v| v.as_real().or_else(|| v.as_signed_integer().map(|i| i as f64)));
     let full = text("postscriptFullName").or_else(|| font.extra.lib.get(&format!("{}fullname", crate::ufo::ATTR_PREFIX)).and_then(|v| v.as_string().map(str::to_string))).unwrap_or_else(|| format!("{} {}", i.family, i.style));
@@ -1807,16 +1815,24 @@ fn write_single(font: &Font) -> String {
     let em = i.units_per_em as f64;
     let (upos, uwidth) = (number("postscriptUnderlinePosition").unwrap_or(-em / 10.0), number("postscriptUnderlineThickness").unwrap_or(em / 20.0));
     o += &format!("Version: {}\nItalicAngle: {}\nUnderlinePosition: {}\nUnderlineWidth: {}\nAscent: {ascent}\nDescent: {descent}\n", i.version, fmt(i.italic_angle), g(upos), g(uwidth));
-    o += &format!("Order2: {}\nLayerCount: 2\nLayer: 0 {} \"Back\" 1\nLayer: 1 {} \"Fore\" 0\n", quadratic as u8, quadratic as u8, quadratic as u8);
+    // The order lives in the Layer lines; InvalidEm is FontForge's flag for
+    // an em it could not use (never set here).
+    o += &format!("InvalidEm: 0\nLayerCount: 2\nLayer: 0 {} \"Back\" 1\nLayer: 1 {} \"Fore\" 0\n", quadratic as u8, quadratic as u8);
     if let Some(v) = number("postscriptUniqueID").filter(|v| *v != 0.0) {
         o += &format!("UniqueID: {}\n", v as i64);
     }
     let lib_int = |k: &str| font.extra.lib.get(&format!("{}{k}", crate::ufo::ATTR_PREFIX)).and_then(plist::Value::as_signed_integer);
     let wwso = crate::fontinfo::get(font, "openTypeOS2Selection").and_then(|v| v.as_array().map(|a| a.iter().any(|b| b.as_signed_integer() == Some(8)))).unwrap_or(false);
-    o += &crate::pfminfo::sfd_lines(&crate::pfminfo::output_state(font), (lib_int("os2_version").unwrap_or(0) as i32, wwso, i.use_typo_metrics), "");
+    // CreationTime, and ModificationTime as SaveEditorState is on.
+    let times = format!("CreationTime: {}\nModificationTime: {}\n", lib_int("creationtime").unwrap_or(0), lib_int("modificationtime").unwrap_or(0));
+    o += &crate::pfminfo::sfd_lines(&crate::pfminfo::output_state(font), (lib_int("os2_version").unwrap_or(0) as i32, wwso, i.use_typo_metrics), &times);
     if let Some(v) = lib_int("macstyle").filter(|v| *v != -1) {
         o += &format!("MacStyle: {v}\n");
     }
+    // Lookups, mark classes, DEI, kerning classes and contextual rules
+    // (SFD_DumpSplineFontHeader writes them before the tables).
+    let ot = crate::sfd_lookups::write(font);
+    o += &ot.header;
     // The font's TrueType programs and saved tables (SFDDumpTtfTable).
     if let Some(p) = &font.programs {
         [("fpgm", &p.fpgm), ("prep", &p.prep)].iter().filter(|(_, c)| !c.is_empty()).for_each(|(t, c)| {
@@ -1916,8 +1932,7 @@ fn write_single(font: &Font) -> String {
         o += &crate::splineutil::sfd_spline_text(&holder, false, false);
         o += "EndSplineSet\n";
     }
-    let ot = crate::sfd_lookups::write(font);
-    o += &ot.header;
+    o += &ot.anchor_header;
     let newgids = sfd_new_gids(font);
     let slots = crate::encoding::encoding_slots(font);
     // The map's size: past every slot, and at least the encoding's own.
@@ -2135,35 +2150,61 @@ fn read_text(path: &Path) -> std::io::Result<String> {
 /// A string as FontForge's SFD writes it: quoted, with characters past
 /// ASCII (and +) in UTF-7 runs of base64 UTF-16.
 pub(crate) fn utf7_quoted(text: &str) -> String {
+    // utf8toutf7_copy: UTF-16 units, base 64 in 24-bit groups, the last
+    // group padded to four characters, and no closing '-' at the end.
     const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let enc = |out: &mut String, v: u32| [18, 12, 6, 0].iter().for_each(|s| out.push(B64[(v >> s & 63) as usize] as char));
+    let in_base64 = |c: u16| c < 128 && ((c as u8).is_ascii_alphanumeric() || c == u16::from(b'+') || c == u16::from(b'/'));
     let mut out = String::from("\"");
-    let mut pending: Vec<u16> = Vec::new();
-    let flush = |pending: &mut Vec<u16>, out: &mut String| {
-        if pending.is_empty() {
-            return;
+    let (mut prev_cnt, mut prev, mut inb) = (0u8, 0u32, false);
+    for ch in text.encode_utf16() {
+        if ch == 0 {
+            break;
         }
-        let bytes: Vec<u8> = pending.iter().flat_map(|u| u.to_be_bytes()).collect();
-        out.push('+');
-        bytes.chunks(3).for_each(|c| {
-            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-            let k = [4, 2, 3, 4][c.len()];
-            (0..k).for_each(|i| out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char));
-        });
-        out.push('-');
-        pending.clear();
-    };
-    for c in text.chars() {
-        if c.is_ascii() && c != '+' && c != '"' && c != '\\' && c != '\n' {
-            flush(&mut pending, &mut out);
-            out.push(c);
-        } else if c == '+' && pending.is_empty() {
+        if ch < 127 && !b"\n\r\\~+=\"".contains(&(ch as u8)) {
+            if prev_cnt != 0 {
+                prev <<= if prev_cnt == 1 { 16 } else { 8 };
+                enc(&mut out, prev);
+                prev_cnt = 0;
+                prev = 0;
+            }
+            if inb {
+                if in_base64(ch) || ch == u16::from(b'-') {
+                    out.push('-');
+                }
+                inb = false;
+            }
+            out.push(ch as u8 as char);
+        } else if ch == u16::from(b'+') && !inb {
             out.push_str("+-");
+        } else if prev_cnt == 0 {
+            if !inb {
+                out.push('+');
+                inb = true;
+            }
+            prev = u32::from(ch);
+            prev_cnt = 2;
+        } else if prev_cnt == 2 {
+            prev <<= 8;
+            prev += u32::from(ch >> 8) & 0xff;
+            enc(&mut out, prev);
+            prev = u32::from(ch) & 0xff;
+            prev_cnt = 1;
         } else {
-            let mut b = [0u16; 2];
-            pending.extend_from_slice(c.encode_utf16(&mut b));
+            prev <<= 16;
+            prev |= u32::from(ch);
+            enc(&mut out, prev);
+            prev_cnt = 0;
+            prev = 0;
         }
     }
-    flush(&mut pending, &mut out);
+    if prev_cnt == 2 {
+        prev <<= 8;
+        enc(&mut out, prev);
+    } else if prev_cnt == 1 {
+        prev <<= 16;
+        enc(&mut out, prev);
+    }
     out.push('"');
     out
 }
