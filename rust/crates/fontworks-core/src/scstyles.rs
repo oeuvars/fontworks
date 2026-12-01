@@ -5,6 +5,9 @@
 //! baseline and x- or cap-height are scaled, stems keep their width, and
 //! the side bearings are scaled on their own.
 
+#[path = "scstyles_italic.rs"]
+pub mod italic;
+
 use super::stemdb::{quick_blues_layer, BlueData};
 use super::{Bp, Pid, Splines, Ss};
 use crate::font::{Font, Glyph};

@@ -1984,7 +1984,9 @@ fn write_single(font: &Font) -> String {
                 let [a, b, cc, d, e, f] = c.transform;
                 let s = if selected.get(k).and_then(plist::Value::as_boolean) == Some(true) { "S" } else { "N" };
                 let flags = gattr("refflags").and_then(plist::Value::as_array).and_then(|a| a.get(k)).and_then(plist::Value::as_array).map(|a| a.iter().filter_map(plist::Value::as_signed_integer).map(|v| v.to_string()).collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()).unwrap_or_else(|| "2".into());
-                o += &format!("Refer: {t} {} {s} {} {} {} {} {} {} {flags}\n", font.glyphs[t].unicode().map_or(-1, |u| u as i64), fmt(a), fmt(b), fmt(cc), fmt(d), fmt(e), fmt(f));
+                // SFDDumpRefs writes the matrix with %g.
+                let g6 = crate::ffscript::format_g;
+                o += &format!("Refer: {t} {} {s} {} {} {} {} {} {} {flags}\n", font.glyphs[t].unicode().map_or(-1, |u| u as i64), g6(a), g6(b), g6(cc), g6(d), g6(e), g6(f));
             }
         });
         if let Some(lines) = ot.glyph_lines.get(&g.name) {

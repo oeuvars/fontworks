@@ -1077,7 +1077,7 @@ fn contour_of(o: &Set, order: &[usize], closed: bool, quadratic: bool) -> Contou
 }
 
 /// `SSttfApprox`: a contour as quadratic splines.
-fn ss_ttf_approx(c: &Contour, numbers: Option<&Numbers>) -> Contour {
+pub(crate) fn ss_ttf_approx(c: &Contour, numbers: Option<&Numbers>) -> Contour {
     let Some((o, closed)) = ss_ttf_approx_set(c, numbers) else { return c.clone() };
     contour_of(&o, &o.walk(), closed, true)
 }

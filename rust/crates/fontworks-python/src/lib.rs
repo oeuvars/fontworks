@@ -1963,15 +1963,91 @@ impl PyFont {
         let all = !sel.is_empty() && sel.iter().all(|b| *b);
         fontworks_core::splinesave::auto_instr_selected(&mut s.font, &sel, all);
     }
-    /// Slants the font; FontForge's keyword options (condensing, serif
-    /// and stem changes) are taken, and `italic_angle` sets the slant.
-    #[pyo3(signature = (angle = None, **kw))]
-    fn italicize(&self, angle: Option<f64>, kw: Option<&Bound<'_, PyDict>>) {
-        let angle = angle.or_else(|| kw.and_then(|k| k.get_item("italic_angle").ok().flatten()).and_then(|v| v.extract().ok())).unwrap_or(-13.0).abs();
+    /// MakeItalic with Parse_ItalicArgs's arguments (positional in its
+    /// keyword order; FontForge binds `descent_serifs` to the diagonal
+    /// serif flag and `diagonal_serifs` to deserifing descenders).
+    #[pyo3(signature = (*args, **kw))]
+    fn italicize(&self, args: &Bound<'_, pyo3::types::PyTuple>, kw: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        use fontworks_core::splineutil::scstyles::italic::{make_italic, ItalicInfo, SerifType, Squash};
+        const KEYS: [&str; 26] = [
+            "italic_angle", "ia", "lc_condense", "lc", "uc_condense", "uc", "symbol_condense", "symbol", "deserif_flat", "deserif_slant", "deserif_pen", "baseline_serifs", "xheight_serifs", "ascent_serifs", "descent_serifs",
+            "diagonal_serifs", "a", "f", "u0444", "u0438", "u043f", "u0442", "u0448", "u0452", "u045f", "xheight_percent",
+        ];
+        if args.len() > KEYS.len() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!("function takes at most {} arguments ({} given)", KEYS.len(), args.len())));
+        }
+        let mut vals: Vec<Option<Bound<'_, PyAny>>> = vec![None; KEYS.len()];
+        for (i, a) in args.iter().enumerate() {
+            vals[i] = Some(a);
+        }
+        if let Some(kw) = kw {
+            for (k, v) in kw.iter() {
+                let k: String = k.extract()?;
+                let Some(i) = KEYS.iter().position(|n| *n == k) else {
+                    return Err(pyo3::exceptions::PyTypeError::new_err(format!("'{k}' is an invalid keyword argument for this function")));
+                };
+                vals[i] = Some(v);
+            }
+        }
+        let mut ii = ItalicInfo::default();
+        let get_f = |i: usize| -> PyResult<Option<f64>> { vals[i].as_ref().map(|v| v.extract::<f64>()).transpose() };
+        let get_i = |i: usize| -> PyResult<Option<i64>> { vals[i].as_ref().map(|v| v.extract::<i64>()).transpose() };
+        for i in [0, 1] {
+            if let Some(v) = get_f(i)? {
+                ii.italic_angle = v;
+            }
+        }
+        let squash = |v: &Bound<'_, PyAny>| -> PyResult<Squash> {
+            if let Ok(f) = v.cast::<pyo3::types::PyFloat>() {
+                return Ok(Squash::all(f.value()));
+            }
+            let (lsb, stem, counter, rsb): (f64, f64, f64, f64) = v.extract()?;
+            Ok(Squash { lsb, stem, counter, rsb })
+        };
+        for (pair, slot) in [((2, 3), 0), ((4, 5), 1), ((6, 7), 2)] {
+            let v = vals[pair.1].as_ref().or(vals[pair.0].as_ref());
+            if let Some(v) = v {
+                let q = squash(v)?;
+                match slot {
+                    0 => ii.lc = q,
+                    1 => ii.uc = q,
+                    _ => ii.neither = q,
+                }
+            }
+        }
+        let flag = |i: usize, d: bool| -> PyResult<bool> { Ok(get_i(i)?.map_or(d, |v| v != 0)) };
+        let (flat, slant, pen) = (flag(8, false)?, flag(9, false)?, flag(10, false)?);
+        if flat {
+            ii.secondary_serif = SerifType::Flat;
+        } else if slant {
+            ii.secondary_serif = SerifType::SimpleSlant;
+        } else if pen {
+            ii.secondary_serif = SerifType::ComplexSlant;
+        }
+        let d = ItalicInfo::default();
+        ii.transform_bottom_serifs = flag(11, d.transform_bottom_serifs)?;
+        ii.transform_top_xh_serifs = flag(12, d.transform_top_xh_serifs)?;
+        ii.transform_top_as_serifs = flag(13, d.transform_top_as_serifs)?;
+        ii.transform_diagon_serifs = flag(14, d.transform_diagon_serifs)?;
+        ii.pq_deserif = flag(15, d.pq_deserif)?;
+        ii.a_from_d = flag(16, d.a_from_d)?;
+        let f = get_i(17)?.unwrap_or(if d.f_long_tail { 2 } else if d.f_rotate_top { 1 } else { 0 });
+        ii.f_long_tail = f == 2;
+        ii.f_rotate_top = f == 1;
+        ii.cyrl_phi = flag(18, d.cyrl_phi)?;
+        ii.cyrl_i = flag(19, d.cyrl_i)?;
+        ii.cyrl_pi = flag(20, d.cyrl_pi)?;
+        ii.cyrl_te = flag(21, d.cyrl_te)?;
+        ii.cyrl_sha = flag(22, d.cyrl_sha)?;
+        ii.cyrl_dje = flag(23, d.cyrl_dje)?;
+        ii.cyrl_dzhe = flag(24, d.cyrl_dzhe)?;
+        if let Some(v) = get_f(25)? {
+            ii.xheight_percent = v;
+        }
         let mut s = self.f.lock().unwrap();
-        let (glyphs, info) = fontworks_core::italic::italicize(&s.font, angle as f64);
-        s.font.glyphs = glyphs;
-        s.font.set_info(info);
+        let sel = s.selected.clone();
+        make_italic(&mut s.font, &sel, &mut ii);
+        Ok(())
     }
     fn __repr__(&self) -> String {
         format!("<fontforge.font {}>", self.f.lock().unwrap().font.info.postscript_name)

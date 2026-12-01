@@ -1313,12 +1313,82 @@ pub fn call(session: &mut Session, name: &str, a: Vec<Value>) -> R {
             Ok(Value::Void)
         }
         "Italic" => {
-            let angle = n(arg(0), 13.0) as f64;
+            // bItalic: its settings live in a static ItalicInfo, so each
+            // argument stays for later calls in the same process.
+            use crate::splineutil::scstyles::italic::{make_italic, ItalicInfo, SerifType};
+            static NATIVE_II: std::sync::Mutex<Option<ItalicInfo>> = std::sync::Mutex::new(None);
+            if a.len() > 9 {
+                return Err("Wrong number of arguments".into());
+            }
+            let mut guard = NATIVE_II.lock().unwrap();
+            let ii = guard.get_or_insert_with(ItalicInfo::default);
+            let num = |v: &Value| match v {
+                Value::Int(i) => Some(*i as f64),
+                Value::Real(r) => Some(*r),
+                _ => None,
+            };
+            for (k, v) in a.iter().enumerate() {
+                let i = k + 1;
+                let ok = match i {
+                    1 => num(v).map(|x| ii.italic_angle = x).is_some(),
+                    2 => num(v).map(|x| ii.xheight_percent = x).is_some(),
+                    3 => match v {
+                        Value::Int(flags) => {
+                            if *flags >= 0 {
+                                let b = |m: i64| flags & m != 0;
+                                ii.transform_bottom_serifs = b(0x1);
+                                ii.transform_top_xh_serifs = b(0x2);
+                                ii.transform_top_as_serifs = b(0x4);
+                                ii.transform_diagon_serifs = b(0x8);
+                                ii.a_from_d = b(0x10);
+                                ii.f_long_tail = b(0x20);
+                                ii.f_rotate_top = b(0x40);
+                                ii.pq_deserif = b(0x80);
+                                ii.cyrl_phi = b(0x100);
+                                ii.cyrl_i = b(0x200);
+                                ii.cyrl_pi = b(0x400);
+                                ii.cyrl_te = b(0x800);
+                                ii.cyrl_sha = b(0x1000);
+                                ii.cyrl_dje = b(0x2000);
+                                ii.cyrl_dzhe = b(0x4000);
+                            }
+                            true
+                        }
+                        _ => false,
+                    },
+                    4 => match v {
+                        Value::Int(t) => {
+                            match t {
+                                1 => ii.secondary_serif = SerifType::Flat,
+                                2 => ii.secondary_serif = SerifType::SimpleSlant,
+                                3 => ii.secondary_serif = SerifType::ComplexSlant,
+                                _ => {}
+                            }
+                            true
+                        }
+                        _ => false,
+                    },
+                    5 => num(v)
+                        .map(|x| {
+                            for q in [&mut ii.lc, &mut ii.uc, &mut ii.neither] {
+                                q.lsb = x;
+                                q.rsb = x;
+                            }
+                        })
+                        .is_some(),
+                    6 => num(v).map(|x| [&mut ii.lc, &mut ii.uc, &mut ii.neither].into_iter().for_each(|q| q.stem = x)).is_some(),
+                    7 => num(v).map(|x| [&mut ii.lc, &mut ii.uc, &mut ii.neither].into_iter().for_each(|q| q.counter = x)).is_some(),
+                    8 => num(v).map(|x| ii.lc.stem = x).is_some(),
+                    9 => num(v).map(|x| ii.lc.counter = x).is_some(),
+                    _ => false,
+                };
+                if !ok {
+                    return Err(format!("Bad argument {i} type in Italic"));
+                }
+            }
             let open = session.font()?;
-            let (glyphs, info) = crate::italic::italicize(&open.font, angle);
-            let sel = selected(open);
-            sel.iter().for_each(|&i| open.font.glyphs[i] = glyphs[i].clone());
-            open.font.set_info(info);
+            let sel = open.selected.clone();
+            make_italic(&mut open.font, &sel, ii);
             open.changed = true;
             Ok(Value::Void)
         }

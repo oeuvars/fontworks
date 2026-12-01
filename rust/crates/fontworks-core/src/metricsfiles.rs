@@ -552,6 +552,19 @@ pub fn cap_and_x_height(font: &Font) -> (Option<f64>, Option<f64>) {
     (standard_height(font, true, CAPHEIGHT), standard_height(font, true, XHEIGHT))
 }
 
+/// SFXHeight, SFAscender and SFDescender without their errors: FontForge's
+/// defaults (from the ascent, in `int` arithmetic) when no glyph is there.
+pub(crate) fn sf_xheight(font: &Font) -> f64 {
+    standard_height(font, true, XHEIGHT).unwrap_or_else(|| ((6 * crate::pfminfo::ascent(font)) / 10) as f64)
+}
+pub(crate) fn sf_ascender(font: &Font) -> f64 {
+    standard_height(font, true, ASCENDER).unwrap_or_else(|| ((81 * crate::pfminfo::ascent(font)) / 100) as f64)
+}
+pub(crate) fn sf_descender(font: &Font) -> f64 {
+    let descent = font.info.units_per_em as i32 - crate::pfminfo::ascent(font);
+    standard_height(font, false, DESCENDER).unwrap_or((-descent / 2) as f64)
+}
+
 /// SFStandardHeight: the mode of the flat tops (or bottoms) of the listed
 /// characters, else the mean of the curved ones, snapped to the bottom of
 /// the closest blue zone within an em/100. None when no glyph is there.
